@@ -25,6 +25,7 @@ function buildStaticSite({ rootDir = path.resolve(__dirname, ".."), env = proces
   const root = fs.realpathSync(rootDir);
   const out = path.join(root, "dist");
   const config = browserConfig(env);
+  if (env.MANIMAN_ENABLE_PDF_CONVERSION === "true" && config.supabaseUrl) config.statementConversion = true;
   const sources = [...PUBLIC_FILES].filter((file) => file !== "config.js");
   // Validate every input before replacing an existing generated artifact.
   for (const file of sources) {

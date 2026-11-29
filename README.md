@@ -20,7 +20,7 @@ The server binds to loopback by default. Non-loopback hosting requires `MANIMAN_
 
 ## Local PDF conversion and statement JSON import
 
-The first implementation increment adds a local converter, a versioned statement contract, a staged importer, and encrypted persistence. The converter currently supports a tested generic explicit-column bank layout; it does not yet claim support for every bank PDF.
+The statement workflow includes a local converter, a versioned statement contract, a staged importer, and encrypted persistence. The converter supports tested generic explicit-column statements, ruled Value Date/Post Date grids, and a bounded HDFC Date/Narration native-text bank layout. The HDFC profile retains cross-page narration and requires a reconciling final statement summary. It does not claim support for every bank PDF or HDFC/card layout.
 
 ```sh
 python3 -m venv .venv-converter

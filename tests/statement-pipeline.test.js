@@ -7,11 +7,34 @@ const vm = require("node:vm");
 const { spawnSync } = require("node:child_process");
 const vault = require("../lib/secure-storage.js");
 
-test("local converter JSON flows through reviewed import, encrypted persistence, reload and undo", async () => {
+for (const scenario of [
+  { fixture: "synthetic-bank.txt", amounts: [80000, 2000000] },
+  { fixture: "synthetic-value-post.txt", amounts: [12345, 50000] },
+  { fixture: "hdfc-savings", pdf: true, amounts: [50000, 20000, 12000, 12000, 100000, 4999] }
+]) test(`local converter ${scenario.fixture} flows through reviewed import, encrypted persistence, reload and undo`, async (t) => {
   const root = path.resolve(__dirname, "..");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "maniman-pipeline-"));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
   const output = path.join(temp, "statement.json");
-  const process = spawnSync("python3", ["-m", "tools.statement_converter", "tests/fixtures/converter/synthetic-bank.txt", "--text-input", "-o", output], { cwd: root, encoding: "utf8" });
+  let python = "python3";
+  let input = `tests/fixtures/converter/${scenario.fixture}`;
+  if (scenario.pdf) {
+    const localPython = path.join(root, ".venv-converter/bin/python");
+    if (fs.existsSync(localPython)) python = localPython;
+    const available = spawnSync(python, ["-c", "import pdfplumber"], { cwd: root, encoding: "utf8" });
+    if (available.status !== 0) return t.skip("optional pdfplumber dependency not installed");
+    input = path.join(temp, "synthetic-hdfc.pdf");
+    const generated = spawnSync(python, ["-c", [
+      "import json, sys",
+      "from pathlib import Path",
+      "sys.path.insert(0, 'tests')",
+      "from helpers.hdfc_savings_pdf import render_pdf",
+      "layout = json.loads(Path('tests/fixtures/converter/hdfc-savings/layout.json').read_text())",
+      "Path(sys.argv[1]).write_bytes(render_pdf(layout))"
+    ].join("\n"), input], { cwd: root, encoding: "utf8" });
+    assert.equal(generated.status, 0, generated.stderr);
+  }
+  const process = spawnSync(python, ["-m", "tools.statement_converter", input, ...(scenario.pdf ? [] : ["--text-input"]), "-o", output], { cwd: root, encoding: "utf8" });
   assert.equal(process.status, 0, process.stderr);
   const source = JSON.parse(fs.readFileSync(output, "utf8"));
   const context = vm.createContext({ console, document: { addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; } }, setTimeout() {}, clearTimeout() {} });
@@ -27,9 +50,19 @@ test("local converter JSON flows through reviewed import, encrypted persistence,
     return JSON.stringify(buildStatementImportPlan(document, before, configuration));
   })()`, context));
   assert.equal(plan.valid, true, JSON.stringify(plan.errors));
-  assert.equal(plan.nextState.transactions.length, 2);
-  assert.equal(plan.nextState.transactions[0].amountMinor, 80000);
-  assert.equal(plan.nextState.transactions[1].amountMinor, 2000000);
+  assert.equal(plan.nextState.transactions.length, scenario.amounts.length);
+  assert.deepEqual(plan.nextState.transactions.map((tx) => tx.amountMinor), scenario.amounts);
+  if (scenario.fixture === "synthetic-value-post.txt") {
+    assert.equal(plan.nextState.transactions[0].date, "2026-02-03");
+    assert.equal(source.statements[0].transactions[0].valueDate, "2026-02-02");
+  }
+  if (scenario.pdf) {
+    assert.equal(source.source.profile, "hdfc-bank-columns-v1");
+    assert.equal(source.statements[0].transactions[1].description, "SYNTHETIC REFUND RETURN REFERENCE 009988776655");
+    assert.equal(source.statements[0].transactions[4].description, "SYNTHETIC OWN ACCOUNT TRANSFER DESCRIPTION 1234567890");
+    assert.equal(plan.nextState.transactions[2].description, plan.nextState.transactions[3].description);
+    assert.notEqual(plan.nextState.transactions[2].id, plan.nextState.transactions[3].id);
+  }
   const values = new Map();
   const manager = vault.createManager({ async get(key) { return values.get(key); }, async set(key, value) { values.set(key, structuredClone(value)); } });
   await manager.begin();
@@ -38,7 +71,7 @@ test("local converter JSON flows through reviewed import, encrypted persistence,
   assert.equal(JSON.stringify([...values.values()]).includes("EXAMPLE GROCER"), false);
   manager.lock();
   const restored = await manager.unlock("synthetic pipeline passphrase");
-  assert.equal(restored.statementObservations.length, 2);
+  assert.equal(restored.statementObservations.length, scenario.amounts.length);
   context.restored = JSON.stringify(restored);
   context.batchId = plan.batch.id;
   const undone = JSON.parse(vm.runInContext('JSON.stringify(undoStatementImportBatch(JSON.parse(restored), batchId))', context));

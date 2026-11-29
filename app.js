@@ -69,6 +69,7 @@ let secureServerRevision = 0;
 let secureRemoteConflict = false;
 let secureInactivityTimer = null;
 let pendingStatementImport = null;
+let pendingPdfConversion = null;
 let secureAuthEpoch = 0;
 let secureServerSyncQueue = Promise.resolve();
 let vaultOperationDepth = 0;
@@ -1208,8 +1209,9 @@ function renderTransactions() {
 function renderImports() {
   return `
     ${pageHeader("Imports & review", "Bring your statements together, one confirmed transaction at a time.", "")}
-    <div class="imports-intro card"><ol class="import-steps"><li><strong>1. Convert locally</strong><span>PDF → statement JSON</span></li><li><strong>2. Review</strong><span>Accounts, dates and overlaps</span></li><li><strong>3. Save</strong><span>Into your encrypted ledger</span></li></ol><p class="muted">Statement JSON opens a review before saving. Legacy CSV and text imports use the selected default account and import directly.</p></div>
+    <div class="imports-intro card"><ol class="import-steps"><li><strong>1. Convert PDF</strong><span>PDF → statement JSON</span></li><li><strong>2. Review</strong><span>Accounts, dates and overlaps</span></li><li><strong>3. Save</strong><span>Into your encrypted ledger</span></li></ol><p class="muted">Statement JSON opens a review before saving. Legacy CSV and text imports use the selected default account and import directly.</p></div>
     <div class="stack">
+      ${renderPdfConversion()}
       <article class="card">
         <div class="card-header">
           <h2 class="card-title">Upload statement JSON</h2>
@@ -1231,7 +1233,7 @@ function renderImports() {
           </label>
           <div class="import-dropzone span-12">
             <strong>Choose a converted statement</strong>
-            <p class="muted">PDFs stay on your device. Convert them with the local tool, then upload the JSON here.</p>
+            <p class="muted">For offline conversion, use the local PDF converter and import its JSON here.</p>
             <label class="button file-button" for="bulkFile">Choose JSON, CSV or text file</label>
             <input id="bulkFile" class="sr-only" type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json">
           </div>
@@ -1247,6 +1249,30 @@ function renderImports() {
       ${renderStatementImportHistory()}
 
     </div>`;
+}
+
+function renderPdfConversion() {
+  if (window.MANIMAN_CONFIG?.statementConversion !== true || !cloud.user) return "";
+  return `<article class="card">
+    <h2 class="card-title">Convert a bank statement PDF</h2>
+    <p class="muted">Maniman temporarily reads the PDF on its server. Review the extracted transactions before saving them to your encrypted vault.</p>
+    <form id="pdfConversionForm" class="form-grid">
+      <label class="field span-4"><span class="field-label">Bank and statement type</span>
+        <select id="pdfConversionProfile" class="control" required disabled><option value="">Loading supported statements…</option></select>
+      </label>
+      <label class="field span-4"><span class="field-label">Statement PDF</span>
+        <input id="pdfConversionFile" class="control" type="file" accept=".pdf,application/pdf" required>
+      </label>
+      <label class="field span-4"><span class="field-label">PDF password (optional)</span>
+        <input id="pdfConversionPassword" class="control" type="password" autocomplete="off" maxlength="256">
+      </label>
+      <div class="span-12 row-actions">
+        <button id="pdfConversionSubmit" class="button" type="submit" disabled>Convert PDF</button>
+        <button id="pdfConversionCancel" class="button ghost" type="button" ${pendingPdfConversion ? "" : "hidden"}>Cancel conversion</button>
+      </div>
+      <p id="pdfConversionStatus" class="muted span-12" role="status">${pendingPdfConversion ? "Converting statement…" : ""}</p>
+    </form>
+  </article>`;
 }
 
 function renderStatementCoverage(month) {
@@ -1971,7 +1997,155 @@ function bindTransactionEvents() {
 
 }
 
+function cancelPdfConversion() {
+  pendingPdfConversion?.abort();
+  pendingPdfConversion = null;
+  for (const selector of ["#pdfConversionFile", "#pdfConversionPassword"]) {
+    const input = document.querySelector(selector);
+    if (input) input.value = "";
+  }
+}
+
+async function readConversionJson(response, limit) {
+  if (!response.body || !response.headers.get("Content-Type")?.startsWith("application/json")) {
+    throw new Error("Invalid conversion response.");
+  }
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let size = 0;
+  let text = "";
+  let complete = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > limit) throw new Error("Conversion response exceeds the size limit.");
+      text += decoder.decode(value, { stream: true });
+    }
+    complete = true;
+    return JSON.parse(text + decoder.decode());
+  } finally {
+    if (!complete) void reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function statementConversionToken(owner) {
+  const { data, error } = await cloud.client.auth.getSession();
+  if (error || !vaultContextMatches(owner) || data?.session?.user?.id !== owner.ownerId || !data.session.access_token) {
+    throw new Error("Sign in again to convert a PDF.");
+  }
+  return data.session.access_token;
+}
+
+function bindPdfConversion() {
+  const form = document.querySelector("#pdfConversionForm");
+  if (!form) return;
+  const profile = form.querySelector("#pdfConversionProfile");
+  const fileInput = form.querySelector("#pdfConversionFile");
+  const passwordInput = form.querySelector("#pdfConversionPassword");
+  const submit = form.querySelector("#pdfConversionSubmit");
+  const cancel = form.querySelector("#pdfConversionCancel");
+  const status = form.querySelector("#pdfConversionStatus");
+  const owner = captureVaultContext();
+  let limits;
+
+  async function loadProfiles() {
+    try {
+      const token = await statementConversionToken(owner);
+      const response = await fetch("/api/statements/profiles", {
+        headers: { Authorization: `Bearer ${token}` }, cache: "no-store", redirect: "error",
+        signal: AbortSignal.timeout(10_000)
+      });
+      if (!response.ok) throw new Error();
+      const value = await readConversionJson(response, 16 * 1024);
+      const supported = Array.isArray(value.profiles) && value.profiles.length === 1 && value.profiles[0];
+      if (!supported || supported.id !== "hdfc-bank-columns-v1" ||
+          !Number.isSafeInteger(supported.maxPdfBytes) || supported.maxPdfBytes < 1 ||
+          supported.maxPdfBytes > 25 * 1024 * 1024) throw new Error();
+      if (!form.isConnected || !vaultContextMatches(owner)) return;
+      limits = supported;
+      profile.options[0].value = supported.id;
+      profile.options[0].textContent = "HDFC Bank · Savings (tested layout)";
+      profile.disabled = false;
+      submit.disabled = Boolean(pendingPdfConversion);
+    } catch {
+      if (!form.isConnected || !vaultContextMatches(owner)) return;
+      profile.options[0].textContent = "Conversion unavailable";
+      status.textContent = "PDF conversion is unavailable. You can still import statement JSON below.";
+    }
+  }
+
+  cancel.addEventListener("click", () => {
+    cancelPdfConversion();
+    render();
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const file = fileInput.files[0];
+    if (!file || !limits || pendingPdfConversion || !vaultContextMatches(owner)) return;
+    if (file.size > limits.maxPdfBytes) {
+      status.textContent = `Choose a PDF no larger than ${limits.maxPdfBytes / 1048576} MiB.`;
+      fileInput.value = "";
+      passwordInput.value = "";
+      return;
+    }
+    const previewAtSubmit = pendingStatementImport;
+    const operation = new AbortController();
+    pendingPdfConversion = operation;
+    submit.disabled = true;
+    cancel.hidden = false;
+    status.textContent = "Converting statement…";
+    const body = new FormData();
+    body.append("statement", file, "statement.pdf");
+    if (passwordInput.value) body.append("pdfPassword", passwordInput.value);
+    fileInput.value = "";
+    passwordInput.value = "";
+    const current = () => pendingPdfConversion === operation && vaultContextMatches(owner);
+    try {
+      const token = await statementConversionToken(owner);
+      if (!current()) return;
+      const response = await fetch("/api/statements/convert", {
+        method: "POST", body, cache: "no-store", redirect: "error",
+        headers: { Authorization: `Bearer ${token}`, "X-Maniman-Profile": limits.id },
+        signal: AbortSignal.any([operation.signal, AbortSignal.timeout(95_000)])
+      });
+      const value = await readConversionJson(response, 8 * 1024 * 1024);
+      if (!current()) return;
+      if (!response.ok) {
+        status.textContent = typeof value.error?.message === "string" && value.error.message.length <= 200
+          ? value.error.message : "Conversion failed. Choose the PDF again to retry.";
+        return;
+      }
+      if (previewAtSubmit !== pendingStatementImport) {
+        showToast("Another statement is open for review. Choose the PDF again when ready.");
+        return;
+      }
+      if (!window.ManimanStatement?.validateStatementDocument(value).valid || statementIssueErrors(value).length) {
+        status.textContent = "The conversion result could not be verified.";
+        return;
+      }
+      pendingPdfConversion = null;
+      stageStatementImport(value, { createCheckpoint: false });
+    } catch {
+      if (current()) status.textContent = "Conversion could not finish. Choose the PDF again to retry.";
+    } finally {
+      body.delete("statement");
+      body.delete("pdfPassword");
+      if (current()) {
+        pendingPdfConversion = null;
+        submit.disabled = false;
+        cancel.hidden = true;
+        if (!form.isConnected && activeView === "imports") render();
+      }
+    }
+  });
+  void loadProfiles();
+}
+
 function bindImportEvents() {
+  bindPdfConversion();
   const bulkText = document.querySelector("#bulkText");
   const bulkTextBtn = document.querySelector("#bulkTextBtn");
   const bulkFile = document.querySelector("#bulkFile");
@@ -2891,6 +3065,7 @@ function confirmedStatementMappingAccount(currentState, key) {
 
 if (typeof window.addEventListener === "function") {
   window.addEventListener("maniman-vault-locked", clearStatementImport);
+  window.addEventListener("maniman-vault-locked", cancelPdfConversion);
 }
 
 function statementMatchCandidates(row, accountId, currentState) {

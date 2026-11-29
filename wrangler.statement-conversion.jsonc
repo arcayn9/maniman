@@ -1,0 +1,32 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "maniman-statement-conversion",
+  "main": "./worker/index.mjs",
+  "compatibility_date": "2026-11-21",
+  "compatibility_flags": ["nodejs_compat", "enable_request_signal"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "build": { "command": "npm run build" },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": { "STATEMENT_CONVERSION_ENABLED": "false" },
+  "observability": { "enabled": false },
+  "durable_objects": {
+    "bindings": [
+      { "name": "STATEMENT_JOBS", "class_name": "StatementJob" },
+      { "name": "STATEMENT_LIMITS", "class_name": "StatementLimits" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["StatementJob", "StatementLimits"] }],
+  "containers": [{
+    "name": "statement-job",
+    "class_name": "StatementJob",
+    "scheduling_policy": "durable_object",
+    "images": { "base": { "dockerfile": "./services/statement_converter/Dockerfile", "build_context": "." } },
+    "observability": { "enabled": false }
+  }]
+}

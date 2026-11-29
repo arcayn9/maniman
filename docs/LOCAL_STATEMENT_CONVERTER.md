@@ -32,7 +32,10 @@ The converter refuses an existing output path and creates a new output file with
 
 ## Supported profile and limits
 
-The initial deterministic profile is **generic-bank-columns-v1**, not a claim of universal HDFC/ICICI/SBI/card support. It recognizes explicit headers separated by pipes, tabs or two or more spaces:
+The converter has three deterministic profiles: **generic-bank-columns-v1**,
+**value-post-grid-v1** and **hdfc-bank-columns-v1**. These are tested layouts,
+not universal HDFC/ICICI/SBI/card support. The generic profile recognizes explicit
+headers separated by pipes, tabs or two or more spaces:
 
 ```text
 Bank: Example Bank
@@ -46,17 +49,74 @@ Date | Description | Debit | Credit | Balance | Reference
 
 Date/description and either separate debit/credit columns or amount/direction columns are required. Bank-style header aliases such as Narration, Withdrawal, Deposit, Txn Date and Running Balance are supported. Optional labeled opening/closing balances are checked against extracted movements when the sign convention is known. Dates are ISO or explicitly day-first with a four-digit year. An unrecognized or wrapped table row becomes an exclusion requiring review instead of silently disappearing.
 
+### Value Date / Post Date grid profile
+
+Version 0.2.0 adds the seven-column layout from the cropped reference screenshot:
+
+```text
+Value Date | Post Date | Details | Ref No/Cheque No | ₹ Debit | ₹ Credit | Balance
+```
+
+For ruled, selectable-text PDFs, the converter reads cell boundaries to preserve empty debit/credit cells and joins wrapped header, narration and reference text within each cell. It handles repeated headers and headerless continuation tables only when their seven column boundaries match an already recognized table. Unknown grids, orphan wrapped rows, literal pipe characters inside cells and ambiguous movements remain exclusions requiring review. It does not guess direction from the running balance. Borderless/OCR variants still need separate layout validation.
+
+**Post Date becomes transactionDate** (the ledger booking date); both postingDate and valueDate are retained. Paired ₹/INR/Rs debit and credit headings supply explicit INR evidence; conflicting overrides are rejected. The standalone text “State Bank of India” is recognized only when present in the extracted document. The layout or filename does not establish bank identity; missing bank/account details must be supplied in the app review. Statement From supplies declared coverage independently of transaction dates.
+
+The profile was built and tested using invented text and real synthetic grid PDFs. The private PDF was not read, and existing private JSON output was not modified. Rerun locally with the same input and password/OCR flags but a **new output filename**; existing output is never overwritten. If extraction remains partial/failed, preserve that result and share only sanitized diagnostic codes or synthetic layout examples. Source locations identify page and normalized logical row, rather than the original visual text-line number.
+
 Institution, account kind, masked identifier and declared period come from explicit headers. Missing metadata stays null/unknown; the converter never substitutes transaction bounds for statement coverage. It exports at most the last four account digits. Multiple account sections, conflicting currencies and ambiguous account types are rejected for local splitting/review; multi-account documents require a future dedicated profile. The JSON contract itself can represent multiple statement sections.
 
 Every candidate transaction row is either extracted or recorded in `excludedRows` with a page/row and reason. Unsupported layouts and zero extraction generate a failed review document, not an apparently complete empty statement. Source hashes and page/row observation IDs support repeat imports; cross-source identity still requires Maniman reconciliation.
 
-Resource limits: 25 MiB input, 200 pages (lower with `--max-pages`), two million extracted characters, a page-dimension check before text layout/rendering, 40 million OCR pixels per page and a 45-second OCR subprocess timeout. PDF parsing itself runs in the local process; use trusted local files and keep PDF dependencies updated. Files, paths, content and instructions inside statements are never executed. Future bank profiles should be tested against sanitized fixtures before being advertised as supported.
+Resource limits: 25 MiB input, 200 pages (lower with `--max-pages`), two million extracted characters, a page-dimension check before text layout/rendering, 40 million OCR pixels per page a 5,000-edge limit before ruled-table detection, and a 45-second OCR subprocess timeout. PDF parsing itself runs in the local process; use trusted local files and keep PDF dependencies updated. Files, paths, content and instructions inside statements are never executed. Future bank profiles should be tested against sanitized fixtures before being advertised as supported.
+
+### HDFC Date / Narration bank-table profile
+
+Converter 0.3.0 adds `hdfc-bank-columns-v1` for native-text PDFs with this exact
+seven-column order:
+
+```text
+Date | Narration | Chq./Ref.No. | Value Dt | Withdrawal Amt. | Deposit Amt. | Closing Balance
+```
+
+The reader recognizes the bank in page furniture and verifies seven vertical
+column bands. Dates inside the Date column anchor transactions; physical lines
+inside Narration/Reference are continuation text, including numeric-only lines.
+It does not need horizontal rules between transactions. Matching headerless
+pages and repeated headers are supported, with continuation text carried across
+page boundaries. Changed page/column geometry, orphan fragments and ambiguous
+cell overlaps fail closed. A narration word may occupy unused reference-column
+padding only when a separate non-overlapping reference proves its placement.
+
+The Date column supplies `transactionDate`; Value Dt is retained separately.
+Two-digit years are resolved from the explicit full-year statement period,
+without a runtime century cutoff. Missing/invalid dates or an ambiguous century
+are rejected. Metadata is read from the header region; unknown account kind is
+not invented. Account output retains at most the last four digits.
+
+The final printed statement summary is required. Its opening/closing balances,
+debit/credit counts and totals must agree with extracted movements, and every
+running-balance transition must reconcile. A missing last page, conflicting
+direction or inconsistent amount raises a safe conversion error instead of
+producing a seemingly complete import. No JSON is written for such failures.
+No economic expense/income/refund classification is inferred from narration.
+
+Validation includes a hand-authored six-movement, three-page invented fixture
+and an optional user-designated 29-page sample containing 399 movements. The
+sample's printed summary provides an independent aggregate oracle; that alone
+does not certify every narration, reference or date. Exact text and reference
+attachment are checked on the invented fixture. The sample PDF is not committed.
+See `tests/fixtures/converter/hdfc-savings/README.md` for commands and limits.
+
+This profile does not cover scanned HDFC statements, credit-card statements or
+other HDFC layouts. ICICI/SBI and other card profiles still need independent
+fixtures. The deferred 0.2.1 table-edge draft has not been restored: the existing
+5,000-edge limit remains in force.
 
 ## Implementation and validation
 
-- Source: `tools/statement_converter/converter.py` and `__main__.py`.
+- Source: `tools/statement_converter/converter.py`, `hdfc_savings.py` and `__main__.py`.
 - Contract: `schemas/statement-v1.schema.json`, `lib/statement-contract.js` and `docs/STATEMENT_JSON_FORMAT.md`.
 - Tests: synthetic text fixtures, exact minor units, missing coverage/currency, invalid/ambiguous rows, multi-account refusal, stable evidence IDs, CLI permissions/no-overwrite/privacy, and real PDF extraction when the optional dependency is installed.
 - This script emits extraction observations only. Maniman assigns the user's vault/account, classifies transactions and reconciles duplicates/transfers. A source account identifier never authorizes access to another user's data.
 
-Dependency reference: [pdfplumber's official documentation](https://github.com/jsvine/pdfplumber) and [official package metadata](https://pypi.org/project/pdfplumber/) were checked on 2026-11-17. The direct PDF dependency is pinned in `requirements-converter.txt`; `requirements-converter.lock` records the verified transitive environment. Retest the lock on each supported Python/platform combination.
+Dependency reference: [pdfplumber's official documentation](https://github.com/jsvine/pdfplumber) and [official package metadata](https://pypi.org/project/pdfplumber/) were checked on 2026-11-17; the table extraction/cell APIs were rechecked on 2026-11-21. The direct PDF dependency is pinned in `requirements-converter.txt`; `requirements-converter.lock` records the verified transitive environment. Retest the lock on each supported Python/platform combination.

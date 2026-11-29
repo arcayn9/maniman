@@ -108,7 +108,7 @@ mkdir -p private-statements
 .venv-converter/bin/python -m tools.statement_converter private-statements/statement.pdf -o private-statements/statement.json
 ```
 
-Current support is a generic explicit-column layout, not every bank's PDF. PDFs with several accounts may need splitting locally. No remote OCR or model fallback is used. Converter JSON is ordinary sensitive plaintext until imported; manage its storage and retention separately from the encrypted vault.
+Current converter support includes generic explicit columns, ruled Value Date/Post Date grids and a bounded HDFC Date/Narration native-text bank layout. The HDFC profile retains cross-page narration and requires a final summary whose counts, totals and running balances reconcile. In Value/Post grids, Post Date supplies the ledger date; in the HDFC layout, Date supplies it and Value Dt is retained separately. This does not cover every bank PDF, HDFC/card layout or scanned variation. PDFs with several accounts may need splitting locally. No remote OCR or model fallback is used. Converter JSON is ordinary sensitive plaintext until imported; manage its storage and retention separately from the encrypted vault.
 
 ## Review a statement's institution, account and dates
 

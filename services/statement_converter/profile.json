@@ -1,0 +1,10 @@
+{
+  "id": "hdfc-bank-columns-v1",
+  "bank": "HDFC Bank",
+  "statementType": "Savings",
+  "maxPdfBytes": 26214400,
+  "maxRequestBytes": 26279936,
+  "maxPages": 100,
+  "maxPasswordBytes": 1024,
+  "maxResultBytes": 8388608
+}

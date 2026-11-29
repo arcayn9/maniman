@@ -1,0 +1,16 @@
+{
+  "basis": "Hand-authored from invented events, independently of converter output",
+  "institution": "HDFC BANK LIMITED",
+  "maskedIdentifier": "XXXX2222",
+  "currency": "INR",
+  "period": {"start": "2026-10-01", "end": "2026-10-31"},
+  "summary": {"openingMinor": 1000000, "debitCount": 5, "creditCount": 1, "debitsMinor": 178999, "creditsMinor": 20000, "closingMinor": 841001},
+  "transactions": [
+    {"transactionDate": "2026-10-02", "valueDate": "2026-10-03", "direction": "debit", "amountMinor": 50000, "runningBalanceMinor": 950000, "description": "NEFT SYNTHETIC BENEFICIARY ACCOUNT 001122334455 REFERENCE 987654321000", "reference": "000000000001", "anchorPage": 1, "narrationPages": [1]},
+    {"transactionDate": "2026-10-03", "valueDate": "2026-10-03", "direction": "credit", "amountMinor": 20000, "runningBalanceMinor": 970000, "description": "SYNTHETIC REFUND RETURN REFERENCE 009988776655", "reference": "000000000002", "anchorPage": 1, "narrationPages": [1, 2]},
+    {"transactionDate": "2026-10-04", "valueDate": "2026-10-04", "direction": "debit", "amountMinor": 12000, "runningBalanceMinor": 958000, "description": "SYNTHETIC COFFEE", "reference": "000000000003", "anchorPage": 2, "narrationPages": [2]},
+    {"transactionDate": "2026-10-04", "valueDate": "2026-10-04", "direction": "debit", "amountMinor": 12000, "runningBalanceMinor": 946000, "description": "SYNTHETIC COFFEE", "reference": "000000000004", "anchorPage": 2, "narrationPages": [2]},
+    {"transactionDate": "2026-10-05", "valueDate": "2026-10-05", "direction": "debit", "amountMinor": 100000, "runningBalanceMinor": 846000, "description": "SYNTHETIC OWN ACCOUNT TRANSFER DESCRIPTION 1234567890", "reference": "000000000005", "anchorPage": 2, "narrationPages": [2, 3]},
+    {"transactionDate": "2026-10-06", "valueDate": "2026-10-06", "direction": "debit", "amountMinor": 4999, "runningBalanceMinor": 841001, "description": "SYNTHETIC PURCHASE 2 ITEMS", "reference": "000000000006", "anchorPage": 3, "narrationPages": [3]}
+  ]
+}
