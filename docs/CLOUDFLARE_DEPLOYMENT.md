@@ -47,3 +47,49 @@ Sources: [Workers Static Assets](https://developers.cloudflare.com/workers/stati
 
 
 Account/vault repair validation: the updated artifact includes the account-access, vault-session and RAM broker scripts. All 15 public assets were served by the local Cloudflare runtime; 9 checked private/API paths remained unavailable and no writable state API was exposed. The updated suite has 107 Node tests and 20 Python converter tests. Dry-run builds intentionally used local-only configuration; production builds must retain the existing public Supabase build variables. No production upload or activation was performed for these checks.
+
+## Hosted HDFC PDF conversion candidate
+
+The optional worker in `wrangler.statement-conversion.jsonc` serves the same app
+and routes `/api/statements/*` to the conversion gateway. The existing static
+deployment remains the default entry point. The candidate configuration defaults
+to disabled. The Imports form requires both a build with
+`MANIMAN_ENABLE_PDF_CONVERSION=true` and an available authenticated endpoint.
+The worker verifies access tokens with the configured Supabase Auth project.
+Set runtime `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` to match the public build
+configuration. The job receives only the selected profile and multipart body.
+
+The gateway admits two simultaneous requests globally, one per user. It holds
+bounded uploads in memory and sends each to a fresh VM. The private Python job
+accepts one upload, rejects unsupported layouts, and returns bounded statement
+JSON. The gateway validates it and confirms the job has been closed before
+returning it for review. Conversion itself writes no ledger entries. The caller
+reviews and explicitly saves to the encrypted vault.
+
+Local validation from the repository root:
+
+```sh
+npm test
+.venv-converter/bin/python -m unittest discover -s tests -p 'test_*.py'
+docker build -f services/statement_converter/Dockerfile -t maniman-statement-job:local .
+python3 tests/verify_statement_job.py
+npx --no-install wrangler deploy --dry-run --containers-rollout none --config wrangler.statement-conversion.jsonc
+```
+
+The image test uses the generated HDFC fixture and verifies the HTTP response,
+invalid form and document rejection, process exit, quiet logs, and the local
+Docker isolation settings. Run it with `--password-check` and test-only
+`pypdf==7.2.0` plus `cryptography` available to the host Python to verify an
+invented AES-256 PDF and a wrong password. Wrangler's dry run checks the bundle and
+bindings. Validate a combined build with Buildx on the target architecture
+before releasing. The allowlisted root `.dockerignore` protects the Docker build
+context, independently of the browser asset allowlist.
+
+Before enabling real uploads, verify the exact hosted environment with synthetic
+statements. Confirm authentication, ingress and crash retention, no plaintext in
+logs or storage, blocked egress and metadata access, cleanup after an interrupted
+request and job timeout, and actual limits on cold and warm jobs. Repeat the
+review/save flow on supported phones and desktops. Keep conversion disabled
+until these checks pass. Disable the runtime flag to stop new requests and
+remove the browser build flag to hide the form. Files already saved through
+review use the existing encrypted vault and import undo.

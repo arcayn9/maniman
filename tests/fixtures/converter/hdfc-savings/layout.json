@@ -1,0 +1,44 @@
+{
+  "purpose": "Invented HDFC-style layout; no user statement content",
+  "columns": ["Date", "Narration", "Chq./Ref.No.", "Value Dt", "Withdrawal Amt.", "Deposit Amt.", "Closing Balance"],
+  "boundaries": [24, 64, 264, 349, 389, 469, 549, 629],
+  "metadata": [
+    "HDFC BANK LIMITED",
+    "SYNTHETIC FIXTURE - NOT A BANK STATEMENT",
+    "Account No : 000011112222",
+    "Account Type : savings",
+    "Currency : INR",
+    "From : 01/10/2026                       To : 31/10/2026"
+  ],
+  "pages": [
+    {
+      "headers": true,
+      "segments": [
+        {"top": 270, "cells": ["02/10/26", "NEFT SYNTHETIC BENEFICIARY\nACCOUNT 001122334455\nREFERENCE 987654321000", "000000000001", "03/10/26", "500.00", "", "9,500.00"]},
+        {"top": 350, "cells": ["03/10/26", "SYNTHETIC REFUND\nRETURN REFERENCE", "000000000002", "03/10/26", "", "200.00", "9,700.00"]}
+      ]
+    },
+    {
+      "headers": false,
+      "segments": [
+        {"top": 250, "cells": ["", "009988776655", "", "", "", "", ""]},
+        {"top": 290, "cells": ["04/10/26", "SYNTHETIC COFFEE", "000000000003", "04/10/26", "120.00", "", "9,580.00"]},
+        {"top": 350, "cells": ["04/10/26", "SYNTHETIC COFFEE", "000000000004", "04/10/26", "120.00", "", "9,460.00"]},
+        {"top": 410, "cells": ["05/10/26", "SYNTHETIC OWN ACCOUNT\nTRANSFER DESCRIPTION", "000000000005", "05/10/26", "1,000.00", "", "8,460.00"]}
+      ]
+    },
+    {
+      "headers": false,
+      "segments": [
+        {"top": 250, "cells": ["", "1234567890", "", "", "", "", ""]},
+        {"top": 290, "cells": ["06/10/26", "SYNTHETIC PURCHASE 2 ITEMS", "000000000006", "06/10/26", "49.99", "", "8,410.01"]}
+      ],
+      "summary": [
+        "STATEMENT SUMMARY",
+        "Opening Balance 10,000.00   Dr Count 5   Cr Count 1",
+        "Debits 1,789.99   Credits 200.00   Closing Balance 8,410.01"
+      ]
+    }
+  ],
+  "footer": "SYNTHETIC HELPDESK 555001 - PAGE FURNITURE - NOT A TRANSACTION"
+}

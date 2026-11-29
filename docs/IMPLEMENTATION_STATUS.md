@@ -103,3 +103,30 @@ Converter 0.2.0 adds `value-post-grid-v1` from the user-provided cropped column 
 Synthetic tests cover actual grid PDFs, repeated headers, headerless/changed-column continuations, multiline narration, blank debit/credit cells, currency conflict and invalid rows. The new profile also passes converter → app reviewed import → encrypted persistence → reload → undo validation. The user's private PDF was not read, existing private JSON was not modified, and private files/screenshots were not copied into fixtures; actual bank-file validation is a user-run local step. This local-tool change requires no hosted-app deployment.
 
 Validation for this increment: 108 Node tests and 28 Python converter tests pass, including actual synthetic grid PDFs and negative extraction cases. The app pipeline validates the new profile through import, encrypted persistence, reload and undo.
+
+## HDFC native-text bank-table adapter — 2026-11-28
+
+Converter 0.3.0 adds `hdfc-bank-columns-v1` for the verified seven-column
+Date/Narration/Chq.-Ref./Value Dt/Withdrawal/Deposit/Closing Balance layout.
+It uses column geometry and booking-date anchors, preserves headerless-page
+and cross-page narration/reference continuations, resolves two-digit years
+against the declared period and validates the final summary plus every running
+balance. Ambiguous rows, metadata changes, shifted columns, missing final pages
+and inconsistent amounts fail closed without writing import JSON.
+
+Independent fixtures cover six invented movements, exact narration/reference
+attachment, leading zeros and genuine identical purchases. The user-designated
+29-page sample yields all 399 movements, matching its printed debit/credit
+counts, totals and closing balance. Whole-column narration/reference token
+conservation is checked separately; it does not prove every real-sample
+attachment or economic classification. The sample PDF and its extracted rows
+remain outside the repository. Unknown source account kind stays unknown and
+requires review; it is not guessed from the bank name or filename.
+
+The former expected-failure acceptance markers are removed. The synthetic PDF
+also passes the CLI → reviewed statement import → encrypted persistence →
+reload → batch undo path. Scope remains this native-text layout, not scanned
+HDFC statements, credit cards, ICICI/SBI profiles or universal bank support.
+The deferred TD-002 edge-normalization/diagnostics stash was not restored, and
+the existing 5,000-edge limit remains. No hosted deployment or real vault change
+was performed. Tracking and verification evidence: YouTrack MAN-16 / MAN-A-29.
