@@ -1,0 +1,13 @@
+{
+  "basis": "Counts and amounts independently read from the user-designated sample's printed final-page summary, not generated from the extraction probe",
+  "sha256": "d05523d6ea5856b434996c938cdbeac3bb60ca72525aa0e0e0e09f92647d9c6a",
+  "pageCount": 29,
+  "transactionCount": 399,
+  "openingMinor": 376450,
+  "debitCount": 335,
+  "creditCount": 64,
+  "debitsMinor": 419009050,
+  "creditsMinor": 418881500,
+  "closingMinor": 248900,
+  "limits": "Aggregate and running-balance oracle only; does not certify narration, references, individual dates or economic treatment. The source PDF is external and not committed."
+}

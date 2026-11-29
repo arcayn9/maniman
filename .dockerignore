@@ -1,0 +1,12 @@
+**
+!requirements-converter.lock
+!tools/
+!tools/statement_converter/
+!tools/statement_converter/__init__.py
+!tools/statement_converter/converter.py
+!tools/statement_converter/hdfc_savings.py
+!services/
+!services/statement_converter/
+!services/statement_converter/requirements.txt
+!services/statement_converter/job.py
+!services/statement_converter/profile.json
