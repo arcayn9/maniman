@@ -173,7 +173,7 @@ Set the opening balance at the right date for each account you track.
 4. Choose a color and select the plus icon. Use Account activity to inspect that account's movements and Balances to check its total.
 5. To remove an unused account, select its trash icon. At least one account must remain; accounts referenced by transactions or bills cannot be deleted until those references are moved or removed.
 
-Use a negative opening balance for an amount you owe on a credit card; purchases make it more negative and repayments increase it toward zero. Imported account metadata can be reviewed during statement import. An alias/funding-relationship management screen is a future feature, so use recognizable names today.
+Use a negative opening balance for an amount you owe on a credit card; purchases make it more negative and repayments increase it toward zero. For an eligible bank account, you can enter a bank account number when adding the account or update it from the account row. The vault stores the full number encrypted and displays the last four digits. Enter bank account numbers only. During statement review, a full number can suggest the other account. Masked endings are clues to check. Link a confirmed matching debit or credit to the existing transfer to record both sides together. An alias/funding-relationship management screen is a future feature, so use recognizable names today.
 
 ## Create an account category
 

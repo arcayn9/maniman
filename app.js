@@ -275,6 +275,8 @@ function validateBackupState(value) {
     optionalFields(account, path, ["name", "categoryId", "institution", "kind", "maskedIdentifier", "currency", "type"], string);
     optionalFields(account, path, ["categoryId"], token);
     optionalFields(account, path, ["openingBalance"], numeric);
+    if (account.bankAccountNumber !== undefined &&
+        (!isBankAccount(account) || !isBankAccountNumber(account.bankAccountNumber))) fail(`${path}.bankAccountNumber`);
     if (account.openingBalanceDate && !date(account.openingBalanceDate)) fail(`${path}.openingBalanceDate`);
     colors(account, path);
     list(account.balanceCheckpoints, `${path}.balanceCheckpoints`, checkpoint);
@@ -778,12 +780,25 @@ function normalizeAccountCategories(categories) {
   return Array.from(byName.values());
 }
 
+function isBankAccount(account) {
+  return account.kind ? ["savings", "current", "checking"].includes(account.kind) : account.categoryId === "acctcat_savings";
+}
+
+function isBankAccountNumber(value) {
+  return typeof value === "string" && /^[0-9]{5,34}$/.test(value);
+}
+
+function maskNarratedAccountNumbers(description) {
+  return description.replace(/(\b(?:a\/c|acct|account)\s*(?:no\.?|number|#)?\s*[:#=-]?\s*)([0-9]{5,34})(?![\w])/gi,
+    (_, label, number) => label + "••••" + number.slice(-4));
+}
+
 function normalizeAccounts(accounts, accountCategories) {
   const defaultCategoryId = accountCategories[0]?.id || "acctcat_savings";
   const normalized = (Array.isArray(accounts) ? accounts : []).map((account) => {
     const openingBalance = Number(account.openingBalance || 0);
     const openingBalanceDate = normalizeOptionalDate(account.openingBalanceDate || "");
-    return {
+    const normalizedAccount = {
       id: account.id || uid("account"),
       name: account.name || "Account",
       institution: typeof account.institution === "string" ? account.institution : "",
@@ -796,6 +811,10 @@ function normalizeAccounts(accounts, accountCategories) {
       balanceCheckpoints: normalizeBalanceCheckpoints(account.balanceCheckpoints || []),
       color: account.color || findAccountCategory(account.categoryId, accountCategories)?.color || "#0f766e"
     };
+    if (isBankAccount(normalizedAccount) && isBankAccountNumber(account.bankAccountNumber)) {
+      normalizedAccount.bankAccountNumber = account.bankAccountNumber;
+    }
+    return normalizedAccount;
   });
 
   if (normalized.length) return normalized;
@@ -1424,6 +1443,10 @@ function renderAccounts() {
             <select id="accountCategory" class="control" required>
               ${accountCategoryOptions()}
             </select>
+          </label>
+          <label id="accountNumberField" class="field span-6" hidden>
+            <span class="field-label">Bank account number (optional)</span>
+            <input id="accountNumber" class="control" type="password" inputmode="numeric" autocomplete="off" maxlength="34">
           </label>
           <label class="field span-6">
             <span class="field-label">Opening balance</span>
@@ -2240,14 +2263,27 @@ function bindBudgetEvents() {
 }
 
 function bindAccountEvents() {
-  document.querySelector("#accountForm").addEventListener("submit", (event) => {
+  const categoryInput = document.querySelector("#accountCategory");
+  const numberInput = document.querySelector("#accountNumber");
+  const updateNumberField = () => {
+    const eligible = isBankAccount({ categoryId: categoryInput.value });
+    document.querySelector("#accountNumberField").hidden = !eligible;
+    numberInput.disabled = !eligible;
+    if (!eligible) numberInput.value = "";
+  };
+  categoryInput.addEventListener("change", updateNumberField);
+  updateNumberField();
+  document.querySelector("#accountForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const category = findAccountCategory(document.querySelector("#accountCategory").value);
     const openingBalance = Number(document.querySelector("#accountOpening").value || 0);
     const openingBalanceDate = document.querySelector("#accountOpeningDate").value || todayIso();
-    state.accounts.push({
+    const bankAccountNumber = isBankAccount({ categoryId: category?.id }) ? numberInput.value.trim() : "";
+    if (bankAccountNumber && !isBankAccountNumber(bankAccountNumber)) return showToast("Enter 5 to 34 digits for the bank account number.");
+    const next = { ...state, accounts: [...state.accounts, {
       id: uid("account"),
       name: document.querySelector("#accountName").value.trim(),
+      ...(bankAccountNumber ? { bankAccountNumber } : {}),
       categoryId: category?.id || state.accountCategories[0]?.id || "",
       openingBalance,
       openingBalanceDate,
@@ -2260,10 +2296,9 @@ function bindAccountEvents() {
         note: "Account starting balance"
       }],
       color: document.querySelector("#accountColor").value || category?.color || "#0f766e"
-    });
-    saveState();
-    showToast("Account added.");
-    render();
+    }] };
+    numberInput.value = "";
+    await saveAccountChange(next, "Account added.");
   });
 
   document.querySelector("#checkpointForm").addEventListener("submit", (event) => {
@@ -2339,6 +2374,31 @@ function bindAccountEvents() {
     document.querySelector("#accountActivityList").innerHTML = renderAccountActivity(selectedActivityAccountId);
   });
 
+  document.querySelectorAll("[data-bank-account-number]").forEach((form) => {
+    const input = form.querySelector("input");
+    const saveNumber = async (number) => {
+      const account = findAccount(form.dataset.bankAccountNumber);
+      if (!account || !isBankAccount(account)) return;
+      if (number && !isBankAccountNumber(number)) return showToast("Enter 5 to 34 digits for the bank account number.");
+      const updated = { ...account };
+      if (number) updated.bankAccountNumber = number;
+      else delete updated.bankAccountNumber;
+      input.value = "";
+      await saveAccountChange({ ...state, accounts: state.accounts.map(item => item.id === account.id ? updated : item) },
+        number ? "Bank account number saved." : "Bank account number removed.");
+    };
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const number = input.value.trim();
+      if (number) return saveNumber(number);
+      showToast("Enter the new bank account number.");
+    });
+    form.querySelector("[data-remove-bank-number]")?.addEventListener("click", () => saveNumber(""));
+    form.closest("details").addEventListener("toggle", event => {
+      if (!event.currentTarget.open) input.value = "";
+    });
+  });
+
   document.querySelectorAll("[data-delete-account]").forEach((button) => {
     button.addEventListener("click", () => {
       const accountId = button.dataset.deleteAccount;
@@ -2369,6 +2429,24 @@ function bindAccountEvents() {
       render();
     });
   });
+}
+
+async function saveAccountChange(next, message) {
+  if (!window.ManimanSecureStorage?.isUnlocked() || vaultOperationDepth) return;
+  const owner = captureVaultContext();
+  setVaultOperationBusy(true);
+  try {
+    await window.ManimanSecureStorage.save(next);
+    if (!vaultContextMatches(owner)) return;
+    state = next;
+    render();
+    showToast(message);
+    void syncEncryptedState();
+  } catch (_) {
+    if (vaultContextMatches(owner)) showToast("The account change could not be saved. Try again.");
+  } finally {
+    setVaultOperationBusy(false);
+  }
 }
 
 function bindGoalEvents() {
@@ -2775,6 +2853,18 @@ function renderAccountRow(account) {
           <span>${escapeHtml(category?.name || "Account")}</span>
           ${checkpoint ? `<span>${checkpointLabel(checkpoint)}</span>` : `<span>Opening ${formatMoney(account.openingBalance)}</span>`}
         </div>
+        ${isBankAccount(account) ? `<details class="format-help">
+          <summary>${account.bankAccountNumber ? `Bank account ending in ${escapeHtml(account.bankAccountNumber.slice(-4))}` : "Add bank account number"}</summary>
+          <form class="form-grid" data-bank-account-number="${escapeHtml(account.id)}">
+            <label class="field span-12"><span class="field-label">Bank account number</span>
+              <input class="control" type="password" inputmode="numeric" autocomplete="off" maxlength="34">
+            </label>
+            <div class="row-actions span-12">
+              <button class="button ghost" type="submit">Save number</button>
+              ${account.bankAccountNumber ? '<button class="button ghost" type="button" data-remove-bank-number>Remove number</button>' : ""}
+            </div>
+          </form>
+        </details>` : ""}
       </div>
       <div class="row-actions">
         <span class="amount">${formatMoney(accountBalance(account.id))}</span>
@@ -3078,6 +3168,63 @@ function statementMatchCandidates(row, accountId, currentState) {
   );
 }
 
+function statementTransferRail(row) {
+  const rail = row.description?.match(/^\s*(NEFT|IMPS|RTGS|UPI)\b/i)?.[1] || row.hints?.paymentRail;
+  return /^(NEFT|IMPS|RTGS|UPI)$/i.test(rail || "") ? rail.toUpperCase() : "";
+}
+
+function statementOwnAccountHint(row, accountId, currentState) {
+  if (!statementTransferRail(row) || !currentState.accounts.some(account => account.id === accountId)) return null;
+  const description = row.description || "";
+  const labelled = [...description.matchAll(/\b(?:a\/c|acct|account)\s*(?:no\.?|number|#)?\s*[:#=-]?\s*([0-9]{5,34}|[x*]{2,}(?:[ \t]+[x*]+)*[ \t]*[0-9]{4})(?![\w])/gi)];
+  const possible = currentState.accounts.filter(account => isBankAccount(account) &&
+    isBankAccountNumber(account.bankAccountNumber));
+  const distinct = new Set(labelled.map(match => match[1].toLowerCase().replace(/\s/g, "")));
+  // Some bank transfers show only a masked fragment in narration.
+  if (!distinct.size) {
+    for (const match of description.matchAll(/(?:^|[ -])([x*]{2,}(?:[ \t]+[x*]+)*[ \t]*[0-9]{4})(?![\w])/gi)) {
+      distinct.add(match[1].toLowerCase().replace(/\s/g, ""));
+    }
+  }
+  if (!distinct.size) return null;
+  if (distinct.size > 1) return { kind: "ambiguous" };
+  const [identifier] = distinct;
+  const masked = /^[x*]/.test(identifier);
+  const matches = possible.filter(account => masked
+    ? account.bankAccountNumber.endsWith(identifier.slice(-4))
+    : account.bankAccountNumber === identifier);
+  if (matches.length > 1) return { kind: "ambiguous" };
+  if (matches.length !== 1 || matches[0].id === accountId ||
+      matches[0].currency && matches[0].currency !== row.currency) return null;
+  return masked ? { kind: "masked" } : { kind: "exact", accountId: matches[0].id };
+}
+
+function statementOppositeTransferMatches(row, accountId, currentState) {
+  const rail = statementTransferRail(row);
+  if (!rail) return [];
+  const references = transferReferences(row);
+  if (!references.size) return [];
+  return statementMatchCandidates(row, accountId, currentState).filter(tx => {
+    if (tx.type !== "transfer") return false;
+    const sourceMatches = row.direction === "debit" ? tx.accountId === accountId : tx.toAccountId === accountId;
+    const otherId = row.direction === "debit" ? tx.toAccountId : tx.accountId;
+    if (!sourceMatches || accountId === otherId || !currentState.accounts.some(account => account.id === otherId)) return false;
+    const evidence = (currentState.statementObservations || []).filter(item => item.transactionId === tx.id);
+    if (evidence.some(item => item.accountId === accountId)) return false;
+    return evidence.some(item => item.accountId === otherId &&
+      item.data.currency === row.currency && item.data.amountMinor === row.amountMinor &&
+      item.data.transactionDate === row.transactionDate && item.data.direction === (row.direction === "debit" ? "credit" : "debit") &&
+      statementTransferRail(item.data) === rail &&
+      [...transferReferences(item.data)].some(ref => references.has(ref)));
+  });
+}
+
+function transferReferences(row) {
+  return new Set((row.references || []).filter(ref => /^(bank_reference|utr|rrn)$/i.test(ref.type))
+    .map(ref => ref.value.trim().toUpperCase()).filter(value => /^[A-Z0-9-]{6,80}$/.test(value) &&
+      /[0-9]/.test(value) && !/^0+$/.test(value)));
+}
+
 function renderStatementImportPreview() {
   const pending = pendingStatementImport;
   if (!pending) return "";
@@ -3110,11 +3257,30 @@ function renderStatementImportPreview() {
     const existingObservation = (state.statementObservations || []).find((item) => item.id === statementObservationIdentity(input, input.statements[sectionIndex], row));
     const candidates = config.accountId && config.accountId !== "__new__" ? statementMatchCandidates(row, config.accountId, state) : [];
     const rowKey = `${sectionIndex}:${rowIndex}`;
-    return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${escapeHtml(row.description)}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span></td>
+    const hint = !existingObservation && statementOwnAccountHint(row, config.accountId, state);
+    const opposite = existingObservation ? [] : statementOppositeTransferMatches(row, config.accountId, state);
+    const suggestedAccount = hint?.kind === "exact" ? state.accounts.find(account => account.id === hint.accountId) : null;
+    let transferHint = "";
+    if (opposite.length === 1) {
+      transferHint = '<p class="muted">Same transfer reference on the other owned account. Review and link the existing transfer to record both sides together.</p>';
+    } else if (opposite.length > 1 || hint?.kind === "ambiguous") {
+      transferHint = '<p class="muted">More than one match is possible. Review the other account and any existing transfers.</p>';
+    } else if (suggestedAccount) {
+      const label = escapeHtml(suggestedAccount.name);
+      transferHint = `<p class="muted">Possible own transfer to or from ${label}. The full account number matches.</p>
+        <button class="button ghost small" type="button" data-suggest-transfer="${rowKey}" data-suggest-account="${escapeHtml(suggestedAccount.id)}">Use ${label} for this transfer</button>`;
+    } else if (hint?.kind === "masked") {
+      transferHint = '<p class="muted">A masked account ending matches. Check the other account before choosing a treatment.</p>';
+    }
+    if (!choice.linkTransactionId && choice.type === "transfer" &&
+        opposite.some(tx => tx.accountId === choice.toAccountId || tx.toAccountId === choice.toAccountId)) {
+      transferHint += `<label class="statement-review-check"><input type="checkbox" data-statement-row="${rowKey}" data-statement-field="keepSeparate" ${choice.keepSeparate ? "checked" : ""}> I verified this is a separate transfer</label>`;
+    }
+    return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${escapeHtml(maskNarratedAccountNumbers(row.description))}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span></td>
       <td>${escapeHtml(row.currency)} ${(row.amountMinor / (10 ** window.ManimanStatement.currencyExponent(row.currency))).toLocaleString(undefined, { minimumFractionDigits: window.ManimanStatement.currencyExponent(row.currency) })}<br>${escapeHtml(row.direction)}</td>
       <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
         ${choice.type === "transfer" ? `<select class="control" aria-label="Other owned account" data-statement-row="${rowKey}" data-statement-field="toAccountId"><option value="">Other owned account</option>${state.accounts.filter((account) => account.id !== config.accountId).map((account) => `<option value="${escapeHtml(account.id)}" ${choice.toAccountId === account.id ? "selected" : ""}>${escapeHtml(account.name)}</option>`).join("")}</select>` : ""}
-        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>Link: ${escapeHtml(tx.description)}</option>`).join("")}</select>` : ""}`}</td></tr>`;
+        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? "Link other side: " : "Link: "}${escapeHtml(maskNarratedAccountNumbers(tx.description))}</option>`).join("")}</select>` : ""}${transferHint}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
     <div class="card-header"><h2 class="card-title">Review statement JSON</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="Discard statement preview" title="Discard statement preview">${actionIcon("x")}</button></div>
@@ -3145,7 +3311,9 @@ function bindStatementImportEvents() {
   document.querySelector("#statementCancelBtn")?.addEventListener("click", () => { clearStatementImport(); render(); });
   document.querySelector("#statementInstitution")?.addEventListener("input", (event) => { if (pending) pending.institutionName = event.target.value; });
   document.querySelectorAll("[data-statement-account]").forEach((input) => input.addEventListener("change", (event) => {
-    pending.sections[Number(input.dataset.statementAccount)].accountId = event.target.value;
+    const section = pending.sections[Number(input.dataset.statementAccount)];
+    section.accountId = event.target.value;
+    section.rows.forEach(row => { row.toAccountId = ""; row.linkTransactionId = ""; row.keepSeparate = false; });
     pending.reviewed = false;
     render();
   }));
@@ -3155,7 +3323,20 @@ function bindStatementImportEvents() {
   }));
   document.querySelectorAll("[data-statement-row]").forEach((input) => input.addEventListener("change", (event) => {
     const [sectionIndex, rowIndex] = input.dataset.statementRow.split(":").map(Number);
-    pending.sections[sectionIndex].rows[rowIndex][input.dataset.statementField] = event.target.value;
+    const row = pending.sections[sectionIndex].rows[rowIndex];
+    const field = input.dataset.statementField;
+    row[field] = field === "keepSeparate" ? event.target.checked : event.target.value;
+    if (field !== "keepSeparate") row.keepSeparate = false;
+    pending.reviewed = false;
+    render();
+  }));
+  document.querySelectorAll("[data-suggest-transfer]").forEach(button => button.addEventListener("click", () => {
+    const [sectionIndex, rowIndex] = button.dataset.suggestTransfer.split(":").map(Number);
+    const section = pending.sections[sectionIndex];
+    const row = pending.document.statements[sectionIndex].transactions[rowIndex];
+    const hint = statementOwnAccountHint(row, section.accountId, state);
+    if (hint?.accountId !== button.dataset.suggestAccount) return;
+    section.rows[rowIndex] = { type: "transfer", toAccountId: hint.accountId, linkTransactionId: "" };
     pending.reviewed = false;
     render();
   }));
@@ -3270,10 +3451,14 @@ function buildStatementImportPlan(input, currentState, configuration) {
         if (choice.type === "transfer") {
           const other = next.accounts.find((item) => item.id === choice.toAccountId);
           if (!other || other.id === account.id || other.currency && other.currency !== row.currency) return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: choose a different owned account with the same currency for this transfer.`);
+          const opposite = statementOppositeTransferMatches(row, account.id, currentState);
+          if (choice.keepSeparate !== true && opposite.some(tx => tx.accountId === other.id || tx.toAccountId === other.id)) {
+            return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: confirm the matching other side in Link existing transaction before saving.`);
+          }
           fromAccountId = row.direction === "debit" ? account.id : other.id;
           toAccountId = row.direction === "debit" ? other.id : account.id;
         }
-        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: row.description, category: choice.type === "transfer" ? "Transfer" : "Other", accountId: fromAccountId, toAccountId, note: "", tags: [], billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
+        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: maskNarratedAccountNumbers(row.description), category: choice.type === "transfer" ? "Transfer" : "Other", accountId: fromAccountId, toAccountId, note: "", tags: [], billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
         next.transactions.push(transaction);
         batch.createdTransactionIds.push(transaction.id);
       }
