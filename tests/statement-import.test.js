@@ -271,3 +271,95 @@ test("new statement credits have unassigned purpose rather than an invented Sala
   assert.equal(result.nextState.transactions[0].category, "Other");
   assert.equal(result.nextState.transactions[0].classificationStatus, "purpose_unassigned");
 });
+
+test("optional bank numbers preserve leading zeros through account normalization and encrypted backup", async () => {
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage");
+  const app = harness();
+  const before = state();
+  const number = "00000000145672";
+  before.accounts[0].bankAccountNumber = number;
+  const accounts = app.call("normalizeAccounts", before.accounts, before.accountCategories);
+  assert.equal(accounts[0].bankAccountNumber, number);
+  assert.equal(Object.hasOwn(accounts[1], "bankAccountNumber"), false);
+  before.accounts = accounts;
+  const backup = await createEnvelope("synthetic backup passphrase", before);
+  assert.equal(JSON.stringify(backup.envelope).includes(number), false);
+  const restored = await unlockEnvelope(backup.envelope, "synthetic backup passphrase");
+  assert.equal(app.call("validateBackupState", restored.state).valid, true);
+  const normalized = app.call("normalizeState", restored.state);
+  assert.equal(normalized.accounts[0].bankAccountNumber, number);
+  const invalid = clone(before);
+  invalid.accounts[0].bankAccountNumber = Number(number);
+  assert.equal(app.call("validateBackupState", invalid).valid, false);
+  invalid.accounts[0].bankAccountNumber = number;
+  invalid.accounts[0].kind = "credit_card";
+  assert.equal(app.call("validateBackupState", invalid).valid, false);
+  assert.equal(Object.hasOwn(app.call("normalizeAccounts", invalid.accounts, invalid.accountCategories)[0], "bankAccountNumber"), false);
+});
+
+test("transfer suggestions require labelled bank evidence and avoid suffix or account-number collisions", () => {
+  const app = harness();
+  const before = state();
+  before.accounts[1].bankAccountNumber = "00000000145672";
+  const row = { direction: "debit", currency: "INR", description: "IMPS transfer to A/C 00000000145672" };
+  assert.deepEqual(app.call("statementOwnAccountHint", row, "icici", before), { kind: "exact", accountId: "hdfc" });
+  assert.equal(app.call("statementOwnAccountHint", row, "hdfc", before), null);
+  assert.equal(app.call("statementOwnAccountHint", { ...row, currency: "USD" }, "icici", before), null);
+  assert.deepEqual(app.call("statementOwnAccountHint", { ...row, description: "IMPS A/C XXXX XXXX5672" }, "icici", before), { kind: "masked" });
+  assert.deepEqual(app.call("statementOwnAccountHint", { ...row, description: "IMPS-TEST BANK-XXXX XXXX5672" }, "icici", before), { kind: "masked" });
+  for (const description of ["IMPS ref 00000000145672", "POS ACCOUNT 00000000145672", "OTHER BANK",
+    "NEFT to ACCOUNT 99999999999999", "IMPS A/C 00000000145672999999999999999999999"]) {
+    assert.equal(app.call("statementOwnAccountHint", { ...row, description }, "icici", before), null, description);
+  }
+  before.accounts[0].bankAccountNumber = "00000000235672";
+  assert.deepEqual(app.call("statementOwnAccountHint", { ...row, description: "IMPS A/C XXXX5672" }, "icici", before), { kind: "ambiguous" });
+  before.accounts[0].bankAccountNumber = before.accounts[1].bankAccountNumber;
+  assert.deepEqual(app.call("statementOwnAccountHint", row, "icici", before), { kind: "ambiguous" });
+  assert.equal(app.call("maskNarratedAccountNumbers", row.description), "IMPS transfer to A/C ••••5672");
+});
+
+test("the confirmed opposite transfer leg links to one entry, and undo preserves the other leg", () => {
+  const app = harness();
+  const before = state();
+  before.accounts[1].bankAccountNumber = "00000000145672";
+  before.accounts[0].bankAccountNumber = "00000000222145";
+  const debit = clone(example);
+  const outgoing = debit.statements[0].transactions[0];
+  Object.assign(outgoing, { description: "IMPS TO A/C 00000000145672", references: [{ type: "bank_reference", value: "000123456789" }] });
+  const debitConfig = config(debit);
+  debitConfig.sections[0].rows[0] = { type: "transfer", toAccountId: "hdfc" };
+  const first = app.call("buildStatementImportPlan", debit, before, debitConfig);
+  assert.equal(first.valid, true, JSON.stringify(first.errors));
+  assert.match(first.nextState.transactions[0].description, /••••5672/);
+  assert.equal(first.nextState.statementObservations[0].data.description, outgoing.description);
+
+  const credit = clone(debit);
+  credit.source.documentId = "synthetic-other-document";
+  credit.source.documentFingerprint = null;
+  const incomingSection = credit.statements[0];
+  incomingSection.balances = null;
+  const incoming = incomingSection.transactions[0];
+  Object.assign(incoming, { description: "IMPS FROM ACCOUNT 00000000222145", direction: "credit", runningBalanceMinor: null });
+  const creditConfig = config(credit);
+  creditConfig.sections[0].accountId = "hdfc";
+  creditConfig.sections[0].rows[0] = { type: "transfer", toAccountId: "icici" };
+  const opposite = app.call("statementOppositeTransferMatches", incoming, "hdfc", first.nextState);
+  assert.equal(opposite.length, 1);
+  assert.equal(app.call("statementOppositeTransferMatches", { ...incoming, references: [] }, "hdfc", first.nextState).length, 0);
+  const duplicate = app.call("buildStatementImportPlan", credit, first.nextState, creditConfig);
+  assert.equal(duplicate.valid, false);
+  assert.match(duplicate.errors.join(" "), /Link existing transaction/);
+  const separateConfig = clone(creditConfig);
+  separateConfig.sections[0].rows[0].keepSeparate = true;
+  const separate = app.call("buildStatementImportPlan", credit, first.nextState, separateConfig);
+  assert.equal(separate.valid, true);
+  assert.equal(separate.nextState.transactions.length, 2);
+  creditConfig.sections[0].rows[0].linkTransactionId = opposite[0].id;
+  const linked = app.call("buildStatementImportPlan", credit, first.nextState, creditConfig);
+  assert.equal(linked.valid, true, JSON.stringify(linked.errors));
+  assert.equal(linked.nextState.transactions.length, 1);
+  assert.equal(linked.nextState.statementObservations.length, 2);
+  const undone = app.call("undoStatementImportBatch", linked.nextState, linked.batch.id);
+  assert.equal(undone.transactions.length, 1);
+  assert.equal(undone.statementObservations.length, 1);
+});
