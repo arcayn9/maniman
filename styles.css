@@ -391,7 +391,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .import-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; margin-block: 16px; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface-tint); color: var(--muted); }
 .statement-section { min-width: 0; margin: 18px 0; padding: 18px; border: 1px solid var(--line); border-radius: var(--radius-small); }
 .statement-section legend { padding: 0 6px; font-size: 0.875rem; font-weight: 600; }
-.statement-preview > .field { margin: 18px 0; }
+.statement-mapping > .field { margin: 18px 0; }
 .statement-warning, .statement-error { margin: 14px 0; padding: 12px 14px; border: 1px solid; border-radius: var(--radius-small); line-height: 1.6; overflow-wrap: anywhere; }
 .statement-warning { border-color: var(--warning-line); background: var(--warning-bg); color: var(--amber); }
 .statement-error { border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger); }

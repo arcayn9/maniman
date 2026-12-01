@@ -336,6 +336,11 @@ function validateBackupState(value) {
     optionalFields(batch, path, ["documentId"], id);
     ids(batch.observationIds, `${path}.observationIds`);
     for (const field of ["createdTransactionIds", "createdAccountIds", "checkpointIds"]) ids(batch[field], `${path}.${field}`, token);
+    if (batch.transferAccountSnapshots !== undefined && (!record(batch.transferAccountSnapshots) ||
+      !Object.entries(batch.transferAccountSnapshots).every(([accountId, snapshot]) =>
+        Array.isArray(batch.createdAccountIds) && batch.createdAccountIds.includes(accountId) && typeof snapshot === "string" && snapshot.length <= 128000))) {
+      fail(`${path}.transferAccountSnapshots`);
+    }
     if (!record(batch.transactionSnapshots) || !Object.values(batch.transactionSnapshots).every((snapshot) => typeof snapshot === "string" && snapshot.length <= 128000)) fail(`${path}.transactionSnapshots`);
     list(batch.statements, `${path}.statements`, (section, at) => {
       if (!record(section) || !id(section.statementId) || !token(section.accountId)) return fail(at);
@@ -1415,6 +1420,44 @@ function renderBudgets() {
   `;
 }
 
+function renderAccountFields() {
+  return `<label class="field span-6">
+      <span class="field-label">Name</span>
+      <input id="accountName" class="control" type="text" placeholder="HDFC Savings" required>
+    </label>
+    <label class="field span-6">
+      <span class="field-label">Category</span>
+      <select id="accountCategory" class="control" required>
+        ${accountCategoryOptions()}
+      </select>
+    </label>
+    <label id="accountNumberField" class="field span-6" hidden>
+      <span class="field-label">Bank account number (optional)</span>
+      <input id="accountNumber" class="control" type="password" inputmode="numeric" autocomplete="off" maxlength="34">
+    </label>
+    <label class="field span-6">
+      <span class="field-label">Opening balance (optional)</span>
+      <input id="accountOpening" class="control" type="number" step="0.01" aria-describedby="openingBalanceHelp">
+      <small id="openingBalanceHelp" class="muted">Leave blank if you don’t know the balance.</small>
+    </label>
+    <label class="field span-6" data-opening-cutoff hidden>
+      <span class="field-label">Balance date</span>
+      <input id="accountOpeningDate" class="control" type="date" value="${todayIso()}" disabled>
+    </label>
+    <label class="field span-6" data-opening-cutoff hidden>
+      <span class="field-label">Balance on that date</span>
+      <select id="accountOpeningPosition" class="control" disabled>
+        <option value="">Choose before or after</option>
+        <option value="start">Before that day’s transactions</option>
+        <option value="end">After that day’s transactions</option>
+      </select>
+    </label>
+    <label class="field span-6">
+      <span class="field-label">Color</span>
+      <input id="accountColor" class="control" type="color" value="#0f766e">
+    </label>`;
+}
+
 function renderAccounts() {
   const netWorth = totalBalance();
   const paymentTotal = totalAccountsByKind("payment");
@@ -1435,41 +1478,7 @@ function renderAccounts() {
           <h2 class="card-title">Add account</h2>
         </div>
         <form id="accountForm" class="form-grid">
-          <label class="field span-6">
-            <span class="field-label">Name</span>
-            <input id="accountName" class="control" type="text" placeholder="HDFC Savings" required>
-          </label>
-          <label class="field span-6">
-            <span class="field-label">Category</span>
-            <select id="accountCategory" class="control" required>
-              ${accountCategoryOptions()}
-            </select>
-          </label>
-          <label id="accountNumberField" class="field span-6" hidden>
-            <span class="field-label">Bank account number (optional)</span>
-            <input id="accountNumber" class="control" type="password" inputmode="numeric" autocomplete="off" maxlength="34">
-          </label>
-          <label class="field span-6">
-            <span class="field-label">Opening balance (optional)</span>
-            <input id="accountOpening" class="control" type="number" step="0.01" aria-describedby="openingBalanceHelp">
-            <small id="openingBalanceHelp" class="muted">Leave blank if you don’t know the balance.</small>
-          </label>
-          <label class="field span-6" data-opening-cutoff hidden>
-            <span class="field-label">Balance date</span>
-            <input id="accountOpeningDate" class="control" type="date" value="${todayIso()}" disabled>
-          </label>
-          <label class="field span-6" data-opening-cutoff hidden>
-            <span class="field-label">Balance on that date</span>
-            <select id="accountOpeningPosition" class="control" disabled>
-              <option value="">Choose before or after</option>
-              <option value="start">Before that day’s transactions</option>
-              <option value="end">After that day’s transactions</option>
-            </select>
-          </label>
-          <label class="field span-6">
-            <span class="field-label">Color</span>
-            <input id="accountColor" class="control" type="color" value="#0f766e">
-          </label>
+          ${renderAccountFields()}
           <div class="span-12 row-actions">
             <button class="button icon" type="submit" aria-label="Add account" title="Add account">${actionIcon("plus")}</button>
           </div>
@@ -2286,20 +2295,20 @@ function accountOpeningFields(rawBalance, date, position) {
   };
 }
 
-function bindAccountEvents() {
-  const categoryInput = document.querySelector("#accountCategory");
-  const numberInput = document.querySelector("#accountNumber");
+function bindAccountFields(form) {
+  const categoryInput = form.querySelector("#accountCategory");
+  const numberInput = form.querySelector("#accountNumber");
   const updateNumberField = () => {
     const eligible = isBankAccount({ categoryId: categoryInput.value });
-    document.querySelector("#accountNumberField").hidden = !eligible;
+    form.querySelector("#accountNumberField").hidden = !eligible;
     numberInput.disabled = !eligible;
     if (!eligible) numberInput.value = "";
   };
   categoryInput.addEventListener("change", updateNumberField);
   updateNumberField();
-  const openingInput = document.querySelector("#accountOpening");
-  const dateInput = document.querySelector("#accountOpeningDate");
-  const positionInput = document.querySelector("#accountOpeningPosition");
+  const openingInput = form.querySelector("#accountOpening");
+  const dateInput = form.querySelector("#accountOpeningDate");
+  const positionInput = form.querySelector("#accountOpeningPosition");
   const updateOpeningFields = () => {
     const known = openingInput.value.trim() !== "";
     for (const field of [dateInput, positionInput]) {
@@ -2310,23 +2319,35 @@ function bindAccountEvents() {
   };
   openingInput.addEventListener("input", updateOpeningFields);
   updateOpeningFields();
-  document.querySelector("#accountForm").addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const category = findAccountCategory(document.querySelector("#accountCategory").value);
+  return () => {
+    const name = form.querySelector("#accountName").value.trim();
+    if (!name) return { error: "Enter an account name." };
+    const category = findAccountCategory(categoryInput.value);
     const opening = accountOpeningFields(openingInput.value, dateInput.value, positionInput.value);
-    if (!opening) return showToast("Enter a valid balance, date and cutoff.");
-
+    if (!opening) return { error: "Enter a valid balance, date and cutoff." };
     const bankAccountNumber = isBankAccount({ categoryId: category?.id }) ? numberInput.value.trim() : "";
-    if (bankAccountNumber && !isBankAccountNumber(bankAccountNumber)) return showToast("Enter 5 to 34 digits for the bank account number.");
-    const next = { ...state, accounts: [...state.accounts, {
-      id: uid("account"),
-      name: document.querySelector("#accountName").value.trim(),
+    if (bankAccountNumber && !isBankAccountNumber(bankAccountNumber)) {
+      return { error: "Enter 5 to 34 digits for the bank account number." };
+    }
+    return { account: {
+      id: uid("account"), name,
       ...(bankAccountNumber ? { bankAccountNumber } : {}),
       categoryId: category?.id || state.accountCategories[0]?.id || "",
       ...opening,
-      color: document.querySelector("#accountColor").value || category?.color || "#0f766e"
-    }] };
-    numberInput.value = "";
+      color: form.querySelector("#accountColor").value || category?.color || "#0f766e"
+    } };
+  };
+}
+
+function bindAccountEvents() {
+  const form = document.querySelector("#accountForm");
+  const readAccount = bindAccountFields(form);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const { account, error } = readAccount();
+    if (error) return showToast(error);
+    const next = { ...state, accounts: [...state.accounts, account] };
+    form.querySelector("#accountNumber").value = "";
     await saveAccountChange(next, "Account added.");
   });
 
@@ -3165,6 +3186,8 @@ function stageStatementImport(value, options = {}) {
       };
     }) : [],
     page: 0,
+    transferAccountDrafts: [],
+    transferAccountEditor: null,
     reviewed: false,
     error: ""
   };
@@ -3320,6 +3343,38 @@ function renderStatementBalanceProjection(pending) {
   }).join("")}</ul>`;
 }
 
+function renderStatementTransferAccountEditor(editor, pending) {
+  if (!editor) return "";
+  const row = pending.document.statements[editor.sectionIndex].transactions[editor.rowIndex];
+  const direction = row.direction === "debit" ? "receiver" : "sender";
+  return `<fieldset class="statement-section"><legend>Create owned ${direction} account</legend>
+    <form id="statementTransferAccountForm" class="form-grid">
+      ${renderAccountFields()}
+      <label class="statement-review-check span-12"><input type="checkbox" name="confirmOwnership" required> I own this account</label>
+      <p class="statement-error span-12" role="alert" hidden></p>
+      <div class="row-actions span-12">
+        <button class="button" type="submit">Use account draft</button>
+        <button class="button ghost" type="button" id="cancelStatementTransferAccount">Cancel</button>
+      </div>
+    </form>
+  </fieldset>`;
+}
+
+function renderStatementTransferAccountPicker(pending, row, choice, accountId, rowKey) {
+  const label = row.direction === "debit" ? "Receiver account" : "Sender account";
+  const drafts = (pending.transferAccountDrafts || []).map(draft => draft.account);
+  const options = [...state.accounts, ...drafts].filter(account =>
+    account.id !== accountId && (!account.currency || account.currency === row.currency)
+  ).map(account => {
+    const ending = account.bankAccountNumber ? ` · ••••${account.bankAccountNumber.slice(-4)}` : "";
+    const draft = drafts.includes(account) ? " (draft)" : "";
+    return `<option value="${escapeHtml(account.id)}" ${choice.toAccountId === account.id ? "selected" : ""}>${escapeHtml(account.name + ending + draft)}</option>`;
+  }).join("");
+  return `<select class="control" aria-label="${label}" data-statement-row="${rowKey}" data-statement-field="toAccountId">
+    <option value="">${label}</option>${options}</select>
+    <button class="button ghost small" type="button" data-create-transfer-account="${rowKey}" aria-label="Create owned ${label.toLowerCase()}">Create owned account</button>`;
+}
+
 function renderStatementImportPreview() {
   const pending = pendingStatementImport;
   if (!pending) return "";
@@ -3375,7 +3430,7 @@ function renderStatementImportPreview() {
     return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${escapeHtml(maskNarratedAccountNumbers(row.description))}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span></td>
       <td>${escapeHtml(row.currency)} ${(row.amountMinor / (10 ** window.ManimanStatement.currencyExponent(row.currency))).toLocaleString(undefined, { minimumFractionDigits: window.ManimanStatement.currencyExponent(row.currency) })}<br>${escapeHtml(row.direction)}</td>
       <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
-        ${choice.type === "transfer" ? `<select class="control" aria-label="Other owned account" data-statement-row="${rowKey}" data-statement-field="toAccountId"><option value="">Other owned account</option>${state.accounts.filter((account) => account.id !== config.accountId).map((account) => `<option value="${escapeHtml(account.id)}" ${choice.toAccountId === account.id ? "selected" : ""}>${escapeHtml(account.name)}</option>`).join("")}</select>` : ""}
+        ${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
         ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? "Link other side: " : "Link: "}${escapeHtml(maskNarratedAccountNumbers(tx.description))}</option>`).join("")}</select>` : ""}${transferHint}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
@@ -3385,14 +3440,17 @@ function renderStatementImportPreview() {
     ${errors.length ? `<div class="statement-error" role="alert"><strong>Import blocked</strong><ul>${errors.slice(0, 10).map((error) => `<li>${escapeHtml(error)}</li>`).join("")}</ul></div>` : ""}
     ${warnings.length ? `<details class="statement-warning"><summary>${warnings.length} extraction/metadata warnings</summary><ul>${warnings.slice(0, 30).map((item) => `<li>${escapeHtml(`${item.path}: ${item.message}`)}</li>`).join("")}</ul></details>` : ""}
     ${pending.error ? `<p class="statement-error" role="alert">${escapeHtml(pending.error)}</p>` : ""}
-    ${validation.valid ? `<label class="field"><span class="field-label">Confirm institution name</span><input id="statementInstitution" class="control" value="${escapeHtml(pending.institutionName)}" placeholder="Bank, card issuer or wallet"></label>${sections}
+    ${validation.valid ? `<div class="statement-mapping" ${pending.transferAccountEditor ? "inert" : ""}><label class="field"><span class="field-label">Confirm institution name</span><input id="statementInstitution" class="control" value="${escapeHtml(pending.institutionName)}" placeholder="Bank, card issuer or wallet"></label>${sections}
       <div class="row-actions"><button id="statementMarkDebits" class="button ghost small" type="button">Mark debit rows as expenses</button><button id="statementMarkCredits" class="button ghost small" type="button">Mark credit rows as income</button></div>
       <p class="muted">Use these bulk actions only after reviewing transfers, refunds, lending and repayments. Linking an existing transaction preserves its classification.</p>
+      </div>
+      ${renderStatementTransferAccountEditor(pending.transferAccountEditor, pending)}
+      <div ${pending.transferAccountEditor ? "inert" : ""}>
       <div class="statement-table-scroll"><table class="statement-table"><thead><tr><th>Date</th><th>Source narration</th><th>Movement</th><th>Confirmed treatment</th></tr></thead><tbody>${rows || `<tr><td colspan="4">No transaction rows.</td></tr>`}</tbody></table></div>
       <div class="row-actions"><button id="statementPrevPage" class="button ghost small icon" aria-label="Previous page" title="Previous page" type="button" ${pending.page === 0 ? "disabled" : ""}>${actionIcon("chevron-left")}</button><span>Rows ${flattened.length ? pending.page * pageSize + 1 : 0}–${Math.min((pending.page + 1) * pageSize, flattened.length)} of ${flattened.length}</span><button id="statementNextPage" class="button ghost small icon" aria-label="Next page" title="Next page" type="button" ${(pending.page + 1) * pageSize >= flattened.length ? "disabled" : ""}>${actionIcon("chevron-right")}</button></div>
 <div><strong>Projected balances after import</strong><div id="statementBalanceProjection" aria-live="polite">${renderStatementBalanceProjection(pending)}</div></div>
       <label class="statement-review-check"><input id="statementReviewed" type="checkbox" ${pending.reviewed ? "checked" : ""}> I reviewed all transaction treatments, account mappings, dates and extraction warnings.</label>
-      <button id="statementCommitBtn" class="button" type="button" ${locked || errors.length ? "disabled" : ""}>Save reviewed statement to encrypted vault</button>` : ""}
+      <button id="statementCommitBtn" class="button" type="button" ${locked || errors.length ? "disabled" : ""}>Save reviewed statement to encrypted vault</button></div>` : ""}
   </article>`;
 }
 
@@ -3410,8 +3468,53 @@ function invalidateStatementReview(pending) {
   if (projection) projection.innerHTML = renderStatementBalanceProjection(pending);
 }
 
+function bindStatementTransferAccountEditor(pending) {
+  document.querySelectorAll("[data-create-transfer-account]").forEach(button => button.addEventListener("click", () => {
+    const [sectionIndex, rowIndex] = button.dataset.createTransferAccount.split(":").map(Number);
+    pending.transferAccountEditor = { sectionIndex, rowIndex };
+    pending.reviewed = false;
+    render();
+    document.querySelector("#statementTransferAccountForm #accountName")?.focus();
+  }));
+  const form = document.querySelector("#statementTransferAccountForm");
+  if (!form) return;
+  const { sectionIndex, rowIndex } = pending.transferAccountEditor;
+  const close = () => {
+    pending.transferAccountEditor = null;
+    render();
+    document.querySelector(`[data-create-transfer-account="${sectionIndex}:${rowIndex}"]`)?.focus();
+  };
+  form.querySelector("#cancelStatementTransferAccount").addEventListener("click", close);
+  const readAccount = bindAccountFields(form);
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const { account, error } = readAccount();
+    const owned = form.elements.confirmOwnership.checked;
+    const duplicates = account?.bankAccountNumber ? [...state.accounts, ...pending.transferAccountDrafts.map(draft => draft.account)]
+      .filter(item => item.bankAccountNumber === account.bankAccountNumber) : [];
+    const message = error || (!owned ? "Confirm that you own the account." : "") ||
+      (duplicates.length ? "That full account number is already in use. Choose the matching account in the transfer row." : "");
+    if (message) {
+      const feedback = form.querySelector("[role=alert]");
+      feedback.hidden = false;
+      feedback.textContent = message;
+      return;
+    }
+    const section = pending.sections[sectionIndex];
+    const row = section.rows[rowIndex];
+    if (row.type !== "transfer" || row.linkTransactionId) return close();
+    account.currency = pending.document.statements[sectionIndex].transactions[rowIndex].currency;
+    pending.transferAccountDrafts.push({ account, owned });
+    row.toAccountId = account.id;
+    row.keepSeparate = false;
+    pending.reviewed = false;
+    close();
+  });
+}
+
 function bindStatementImportEvents() {
   const pending = pendingStatementImport;
+  if (pending) bindStatementTransferAccountEditor(pending);
   document.querySelector("#statementCancelBtn")?.addEventListener("click", () => { clearStatementImport(); render(); });
   document.querySelector("#statementInstitution")?.addEventListener("input", (event) => { if (pending) {
       pending.institutionName = event.target.value;
@@ -3492,6 +3595,7 @@ function buildStatementImportPlan(input, currentState, configuration) {
   const validation = window.ManimanStatement.validateStatementDocument(input);
   if (!validation.valid) return { valid: false, errors: validation.errors.map((item) => `${item.path}: ${item.message}`) };
   const errors = statementIssueErrors(input);
+  if (configuration.transferAccountEditor) errors.push("Finish or cancel the account draft before saving.");
   if (!configuration.reviewed) errors.push("Confirm that you reviewed every row, mapping and warning.");
   const institution = String(configuration.institutionName || "").trim();
   if (!institution) errors.push("Confirm the institution name.");
@@ -3500,6 +3604,7 @@ function buildStatementImportPlan(input, currentState, configuration) {
   next.importBatches ||= [];
   next.statementMappings ||= [];
   const batch = { id: uid("import"), kind: "statement", documentId: statementDocumentIdentity(input), createdAt: new Date().toISOString(), institution, source: input.source, statements: [], observationIds: [], createdTransactionIds: [], createdAccountIds: [], checkpointIds: [], transactionSnapshots: {}, skippedCount: 0, linkedCount: 0 };
+  const transferDrafts = new Map((configuration.transferAccountDrafts || []).map(draft => [draft.account.id, draft]));
   let addedCoverage = 0;
   let addedCheckpoint = false;
   const currentCurrency = currentState.settings.currency;
@@ -3561,7 +3666,24 @@ function buildStatementImportPlan(input, currentState, configuration) {
         let fromAccountId = account.id;
         let toAccountId = "";
         if (choice.type === "transfer") {
-          const other = next.accounts.find((item) => item.id === choice.toAccountId);
+          const draft = transferDrafts.get(choice.toAccountId);
+          let other = next.accounts.find((item) => item.id === choice.toAccountId);
+          if (!other && draft) {
+            const candidate = draft.account;
+            if (draft.owned !== true) return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: confirm you own the other account.`);
+            if (candidate.currency !== row.currency || !candidate.name?.trim() ||
+                !next.accountCategories.some(category => category.id === candidate.categoryId)) {
+              return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: check the draft account name, category and currency.`);
+            }
+            if (candidate.bankAccountNumber && (!isBankAccount(candidate) || !isBankAccountNumber(candidate.bankAccountNumber) ||
+                next.accounts.some(item => item.bankAccountNumber === candidate.bankAccountNumber))) {
+              return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: check the account number or choose the existing account.`);
+            }
+            other = normalizeAccounts([candidate], next.accountCategories)[0];
+            next.accounts.push(other);
+            batch.createdAccountIds.push(other.id);
+            (batch.transferAccountSnapshots ||= {})[other.id] = stableStatementStringify(other);
+          }
           if (!other || other.id === account.id || other.currency && other.currency !== row.currency) return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: choose a different owned account with the same currency for this transfer.`);
           const opposite = statementOppositeTransferMatches(row, account.id, currentState);
           if (choice.keepSeparate !== true && opposite.some(tx => tx.accountId === other.id || tx.toAccountId === other.id)) {
@@ -3648,6 +3770,20 @@ function undoStatementImportBatch(currentState, batchId) {
   });
   next.statementMappings = (next.statementMappings || []).filter((item) => item.importBatchId !== batchId || next.statementObservations.some((observation) => observation.accountId === item.accountId));
   next.importBatches = next.importBatches.filter((item) => item.id !== batchId);
+  if (batch.transferAccountSnapshots) {
+    const referenced = new Set([
+      ...next.transactions.flatMap(item => [item.accountId, item.toAccountId]),
+      ...(next.bills || []).map(item => item.accountId),
+      ...next.statementObservations.map(item => item.accountId),
+      ...next.statementMappings.map(item => item.accountId),
+      ...next.importBatches.flatMap(item => [...(item.createdAccountIds || []), ...(item.statements || []).map(section => section.accountId)])
+    ]);
+    next.accounts = next.accounts.filter(account => {
+      if (!Object.hasOwn(batch.transferAccountSnapshots, account.id) || referenced.has(account.id)) return true;
+      const normalized = normalizeAccounts([account], next.accountCategories)[0];
+      return stableStatementStringify(normalized) !== batch.transferAccountSnapshots[account.id];
+    });
+  }
   return next;
 }
 
@@ -3658,6 +3794,7 @@ function setVaultOperationBusy(busy) {
 }
 
 async function commitPendingStatementImport() {
+  if (vaultOperationDepth > 0) return;
   const pending = pendingStatementImport;
   if (!pending || !window.ManimanSecureStorage?.isUnlocked()) return showToast("Unlock the encrypted vault before importing statements.");
   const plan = buildStatementImportPlan(pending.document, state, pending);
