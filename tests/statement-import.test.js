@@ -363,3 +363,105 @@ test("the confirmed opposite transfer leg links to one entry, and undo preserves
   assert.equal(undone.transactions.length, 1);
   assert.equal(undone.statementObservations.length, 1);
 });
+
+test("blank opening balances stay unknown while explicit zero and legacy anchors survive normalization", async () => {
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage");
+  const app = harness();
+  const before = state();
+  const blank = app.call("accountOpeningFields", "", "", "");
+  assert.deepEqual(blank, { openingBalance: null, openingBalanceDate: "", balanceCheckpoints: [] });
+  assert.equal(app.call("accountOpeningFields", "0", "2026-10-05", ""), null);
+  assert.equal(app.call("accountOpeningFields", "0", "2026-02-30", "start"), null);
+  const zero = app.call("accountOpeningFields", "0", "2026-10-05", "end");
+  assert.equal(zero.balanceCheckpoints[0].balance, 0);
+  Object.assign(before.accounts[0], blank);
+  Object.assign(before.accounts[1], zero);
+  const envelope = await createEnvelope("synthetic passphrase", before);
+  const restored = await unlockEnvelope(envelope.envelope, "synthetic passphrase");
+  assert.equal(app.call("validateBackupState", restored.state).valid, true);
+  const ledger = app.call("normalizeState", restored.state);
+  assert.equal(app.call("accountBalance", "icici", ledger), null);
+  assert.equal(app.call("accountBalance", "hdfc", ledger), 0);
+  assert.equal(ledger.accounts[1].balanceCheckpoints[0].position, "end");
+  assert.equal(app.call("accountBalance", "icici", app.call("normalizeState", state())), 0);
+});
+
+test("start and end checkpoints apply the intended same-day boundary to both legs of a transfer", () => {
+  const app = harness();
+  const ledger = state();
+  Object.assign(ledger.accounts[0], app.call("accountOpeningFields", "100", "2026-10-05", "start"));
+  Object.assign(ledger.accounts[1], app.call("accountOpeningFields", "200", "2026-10-05", "end"));
+  ledger.transactions = [
+    { type: "expense", accountId: "icici", date: "2026-10-04", amount: 90 },
+    { type: "transfer", accountId: "icici", toAccountId: "hdfc", date: "2026-10-05", amount: 20 },
+    { type: "transfer", accountId: "hdfc", toAccountId: "icici", date: "2026-10-06", amount: 30 }
+  ];
+  assert.equal(app.call("accountBalance", "icici", ledger), 110);
+  assert.equal(app.call("accountBalance", "hdfc", ledger), 170);
+  assert.equal(ledger.transactions.length, 3);
+});
+
+test("older or conflicting same-cutoff statements cannot displace an existing checkpoint", () => {
+  const app = harness();
+  for (const date of ["2026-11-01", "2026-10-31"]) {
+    const before = state();
+    Object.assign(before.accounts[0], app.call("accountOpeningFields", "100", date, "end"));
+    const result = app.call("buildStatementImportPlan", example, before, config());
+    assert.equal(result.valid, true, JSON.stringify(result.errors));
+    assert.equal(app.call("accountBalance", "icici", result.nextState), 100);
+    assert.deepEqual(result.nextState.accounts[0].balanceCheckpoints, before.accounts[0].balanceCheckpoints);
+    assert.equal(result.nextState.transactions.length, 1);
+    assert.deepEqual(result.batch.checkpointIds, []);
+  }
+});
+
+test("a statement closing balance is optional, can be adopted later, and undo restores unknown balance", () => {
+  const app = harness();
+  const before = state();
+  Object.assign(before.accounts[0], app.call("accountOpeningFields", "", "", ""));
+  const choice = config();
+  choice.sections[0].useClosingBalance = false;
+  const history = app.call("buildStatementImportPlan", example, before, choice);
+  assert.equal(history.valid, true);
+  assert.equal(app.call("accountBalance", "icici", history.nextState), null);
+  choice.sections[0].useClosingBalance = true;
+  const adoption = app.call("buildStatementImportPlan", example, history.nextState, choice);
+  assert.equal(adoption.valid, true, JSON.stringify(adoption.errors));
+  assert.equal(adoption.noChanges, false);
+  assert.equal(adoption.nextState.transactions.length, 1);
+  assert.equal(app.call("accountBalance", "icici", adoption.nextState), 9200);
+  assert.equal(adoption.nextState.accounts[0].balanceCheckpoints[0].source, "bank_statement");
+  assert.equal(app.call("buildStatementImportPlan", example, adoption.nextState, choice).noChanges, true);
+  const undone = app.call("undoStatementImportBatch", adoption.nextState, adoption.batch.id);
+  assert.equal(app.call("accountBalance", "icici", undone), null);
+  assert.equal(undone.transactions.length, 1);
+});
+
+test("statement closing proposal applies liability sign and preserves the cutoff", () => {
+  const app = harness();
+  const section = clone(example.statements[0]);
+  section.balances.signConvention = "positive_liability_balance";
+  const proposal = app.call("statementClosingCheckpoint", section, "INR");
+  assert.equal(proposal.balance, -9200);
+  assert.equal(proposal.position, section.balances.closing.position);
+  section.balances.signConvention = "unknown";
+  assert.equal(app.call("statementClosingCheckpoint", section, "INR"), null);
+});
+
+test("confirming another statement with the same closing balance preserves shared checkpoint evidence on undo", () => {
+  const app = harness();
+  const first = app.call("buildStatementImportPlan", example, state(), config());
+  assert.equal(first.valid, true);
+  const second = clone(example);
+  second.source.documentId = "synthetic-second-checkpoint-source";
+  second.source.documentFingerprint = null;
+  const choice = config(second);
+  choice.sections[0].rows[0].linkTransactionId = first.nextState.transactions[0].id;
+  choice.sections[0].useClosingBalance = true;
+  const linked = app.call("buildStatementImportPlan", second, first.nextState, choice);
+  assert.equal(linked.valid, true, JSON.stringify(linked.errors));
+  assert.equal(linked.nextState.accounts[0].balanceCheckpoints.length, 1);
+  const undoFirst = app.call("undoStatementImportBatch", linked.nextState, first.batch.id);
+  assert.equal(app.call("accountBalance", "icici", undoFirst), 9200);
+  assert.deepEqual(undoFirst.accounts[0].balanceCheckpoints[0].statementBatchIds, [linked.batch.id]);
+});

@@ -230,3 +230,30 @@ test("row actions expose contextual accessible names and titles while retaining 
   assert.match(goal, /aria-label="Delete goal: Emergency fund"/);
   assert.doesNotMatch(goal, />Save<|>Delete</);
 });
+
+test("statement balance review is opt-in and previews the selected import with checkpoint provenance", () => {
+  const app = harness();
+  app.getState().accounts[0].openingBalance = null;
+  app.evaluate("render = () => {}");
+  app.call("stageStatementImport", statement, { createCheckpoint: true });
+  app.evaluate(`Object.assign(pendingStatementImport.sections[0], { accountId: "main" });
+    pendingStatementImport.sections[0].rows[0].type = "expense";`);
+  const before = app.call("renderStatementImportPreview");
+  assert.match(before, /Current balance anchor.*None/);
+  assert.match(before, /Use this closing balance as a checkpoint/);
+  assert.doesNotMatch(before, /data-statement-checkpoint="0" checked/);
+  assert.match(before, /Projected balances after import[\s\S]*Main account.*Balance unknown/);
+  app.evaluate("pendingStatementImport.sections[0].useClosingBalance = true");
+  const after = app.call("renderStatementImportPreview");
+  assert.match(after, /data-statement-checkpoint="0" checked/);
+  assert.match(after, /Projected balances after import[\s\S]*Main account.*9,200/);
+
+  app.getState().accounts[0].balanceCheckpoints = [{
+    id: "manual-newer", date: "2026-11-01", position: "end", balance: 321, source: "manual"
+  }];
+  const protectedView = app.call("renderStatementImportPreview");
+  assert.match(protectedView, /Manual checkpoint/);
+  assert.match(protectedView, /current checkpoint takes precedence/);
+  assert.doesNotMatch(protectedView, /data-statement-checkpoint="0"/);
+  assert.match(protectedView, /Projected balances after import[\s\S]*Main account.*321/);
+});
