@@ -402,6 +402,15 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .statement-table td { vertical-align: top; }
 .statement-table th { padding-top: 10px; background: var(--surface-strong); }
 .statement-description { min-width: 180px; max-width: 420px; overflow-wrap: anywhere; }
+.narration-details { margin-top: 8px; overflow-wrap: anywhere; }
+.narration-details summary { min-height: 32px; cursor: pointer; }
+.narration-details dl { margin: 0; }
+.narration-details dl > div { padding: 7px 0; border-top: 1px solid var(--line); }
+.narration-details dt { font-weight: 600; }
+.narration-details dd { margin: 0; }
+.narration-details small { display: block; color: var(--muted); }
+.narration-confirm { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+.narration-confirm input { width: 18px; height: 18px; margin: 0; }
 .statement-table .control { min-width: 172px; margin-bottom: 7px; font-size: 0.8125rem; }
 .statement-review-check { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; margin: 14px 0; line-height: 1.6; cursor: pointer; }
 .statement-review-check input { width: 18px; height: 18px; flex: none; margin: 3px 0 0; }

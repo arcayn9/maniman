@@ -72,6 +72,17 @@ for (const scenario of [
   manager.lock();
   const restored = await manager.unlock("synthetic pipeline passphrase");
   assert.equal(restored.statementObservations.length, scenario.amounts.length);
+  if (scenario.pdf) {
+    const first = restored.statementObservations[0];
+    assert.equal(first.data.description, source.statements[0].transactions[0].description);
+    assert.deepEqual(Object.fromEntries(first.narrationDetails.map(detail => [detail.field, detail.value])), {
+      paymentRail: "NEFT",
+      reference: "987654321000",
+      accountEnding: "••••4455"
+    });
+    assert.equal(restored.statementObservations[4].narrationDetails, undefined);
+    assert.equal(JSON.stringify([...values.values()]).includes("001122334455"), false);
+  }
   context.restored = JSON.stringify(restored);
   context.batchId = plan.batch.id;
   const undone = JSON.parse(vm.runInContext('JSON.stringify(undoStatementImportBatch(JSON.parse(restored), batchId))', context));

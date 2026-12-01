@@ -578,3 +578,64 @@ test("failed encrypted save keeps the review and retry commits the draft once", 
   assert.equal(vm.runInContext("pendingStatementImport", app.context), null);
   assert.equal(saves, 2);
 });
+
+test("confirming narration evidence preserves the source and financial fields on save and repeat review", async () => {
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage");
+  const app = harness();
+  const input = clone(example);
+  input.source.profile = "hdfc-bank-columns-v1";
+  input.statements[0].transactions[0].description =
+    "UPI-Synthetic Store-invented@bank-SYNT0001234-123456789012-note | ACCOUNT: 000123456789";
+  const review = config(input);
+  review.sections[0].rows[0].confirmedNarrationFields = ["counterparty", "not_a_field"];
+  const before = state();
+  const result = app.call("buildStatementImportPlan", input, before, review);
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  const original = input.statements[0].transactions[0];
+  const observation = result.nextState.statementObservations[0];
+  assert.deepEqual(observation.data, original);
+  assert.equal(observation.id, app.call("statementObservationIdentity", input, input.statements[0], original));
+  assert.equal(observation.narrationDetails.find(item => item.field === "counterparty").status, "user_confirmed");
+  assert.equal(observation.narrationDetails.find(item => item.field === "vpa").status, "suggested");
+  assert.equal(observation.narrationDetails.some(item => item.field === "not_a_field"), false);
+  assert.equal(result.nextState.transactions.length, 1);
+  const transaction = result.nextState.transactions[0];
+  assert.equal(transaction.amountMinor, original.amountMinor);
+  assert.equal(transaction.date, original.transactionDate);
+  assert.equal(transaction.type, "expense");
+  assert.equal(transaction.category, "Other");
+  assert.equal(transaction.classificationStatus, "purpose_unassigned");
+  assert.equal(result.batch.institution, input.institution.name);
+  assert.equal(transaction.description.includes("000123456789"), false);
+  const encrypted = await createEnvelope("synthetic evidence passphrase", result.nextState);
+  assert.equal(JSON.stringify(encrypted.envelope).includes("invented@bank"), false);
+  const restored = await unlockEnvelope(encrypted.envelope, "synthetic evidence passphrase");
+  const ledger = app.call("prepareBackupState", restored.state);
+  assert.deepEqual(ledger.statementObservations[0].narrationDetails, observation.narrationDetails);
+  const duplicate = app.call("buildStatementImportPlan", input, ledger, config(input));
+  assert.equal(duplicate.noChanges, true);
+  assert.deepEqual(duplicate.nextState.statementObservations[0].narrationDetails, observation.narrationDetails);
+  const corrupted = clone(ledger);
+  corrupted.statementObservations[0].narrationDetails[0].start++;
+  assert.equal(app.call("validateBackupState", corrupted).valid, false);
+});
+
+test("narration on a linked observation leaves a user's transaction description and treatment intact", () => {
+  const app = harness();
+  const input = clone(example);
+  input.source.profile = "hdfc-bank-columns-v1";
+  input.statements[0].transactions[0].description = "NEFT | BENEFICIARY: Synthetic Co | UTR: EXAMPLE123456";
+  const row = input.statements[0].transactions[0];
+  const review = config(input);
+  review.sections[0].rows[0].linkTransactionId = "user-entry";
+  const before = state();
+  before.transactions.push({ id: "user-entry", date: row.transactionDate, amount: row.amountMinor / 100, currency: row.currency,
+    accountId: "icici", type: "expense", description: "My confirmed description", category: "My category", paymentRail: "IMPS" });
+  const result = app.call("buildStatementImportPlan", input, before, review);
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  assert.equal(result.nextState.transactions.length, 1);
+  const { statementEvidence, ...unchanged } = result.nextState.transactions[0];
+  assert.deepEqual(unchanged, before.transactions[0]);
+  assert.equal(statementEvidence.length, 1);
+  assert.equal(result.nextState.statementObservations[0].narrationDetails.find(item => item.field === "paymentRail").value, "NEFT");
+});

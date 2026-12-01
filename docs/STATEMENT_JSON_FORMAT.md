@@ -38,6 +38,10 @@ Dates are real Gregorian calendar dates formatted `YYYY-MM-DD`; invalid dates ar
 
 References are arrays of `{type, value}` with string values, preserving leading zeros. `hints` may contain nullable `paymentRail`, `transactionApp` and `counterparty`; they are suggestions, not verified assignments. `sourceLocation` contains a positive page number and an optional positive row number, bounded by the source document's page count. Evidence objects may additionally contain text.
 
+For the native HDFC bank-table profile (`hdfc-bank-columns-v1`), Maniman derives narration details during app review. Supported details include an explicit payment rail, reference, counterparty, UPI ID, IFSC and masked bank account or card endings. Positional rules require the expected token format and surrounding fields. Conflicting or unsupported details stay blank.
+
+The encrypted vault stores these details beside the original observation, with the field, displayed value, rule version, status and start/end offsets into the original narration. Offsets use JavaScript string indices and recover the matching substring. Bank account and card endings store only the masked display value in the added details. Confirming a detail changes its status to `user_confirmed`. Original statement identity, source metadata and financial fields stay intact. The statement JSON format stays at version 1.0.
+
 ## Row accounting and incomplete extraction
 
 Each section has `extraction` with `status` (`complete`, `partial` or `failed`), `transactionRowCount`, `excludedRows` and `issues`.
