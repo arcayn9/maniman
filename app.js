@@ -62,6 +62,7 @@ const STATEMENT_FIELD_ALIASES = {
 let state;
 let activeView = "dashboard";
 let editingTransactionId = null;
+let ledgerTagFilter = "all";
 let selectedActivityAccountId = "";
 let storageMode = "local";
 let syncStatus = "browser-only";
@@ -1156,7 +1157,10 @@ function renderTransactions() {
   const editing = state.transactions.find((tx) => tx.id === editingTransactionId) || null;
   const selectedType = editing?.type || "expense";
   const category = editing?.category || defaultCategory(selectedType);
-  const txs = sortedTransactions(state.transactions);
+  const tags = [...new Set([...state.tags.map(tag => tag.name), ...state.transactions.flatMap(tx => tx.tags || [])])]
+    .filter(Boolean).sort((left, right) => left.localeCompare(right));
+  if (ledgerTagFilter.startsWith("tag:") && !tags.includes(ledgerTagFilter.slice(4))) ledgerTagFilter = "all";
+  const txs = sortedTransactions(state.transactions).filter(tx => matchesLedgerTag(tx, ledgerTagFilter));
 
   return `
     ${pageHeader("Transactions", `${state.transactions.length} total entries`, "")}
@@ -1207,7 +1211,7 @@ function renderTransactions() {
           </label>
           <label class="field span-4">
             <span class="field-label">Tags</span>
-            <input id="txTags" class="control" type="text" value="${editing ? escapeHtml((editing.tags || []).join(", ")) : ""}" placeholder="${editing ? "Leave empty to remove all labels" : "Auto if empty"}">
+            <input id="txTags" class="control" type="text" value="${editing ? escapeHtml((editing.tags || []).join(", ")) : ""}" placeholder="${editing ? "Leave empty to remove all tags" : "Auto if empty"}">
           </label>
           <label class="field span-12">
             <span class="field-label">Note</span>
@@ -1236,6 +1240,11 @@ function renderTransactions() {
               <option value="all">All accounts</option>
               ${accountOptions()}
             </select>
+            <select id="txFilterTag" class="control" aria-label="Filter by tag">
+              <option value="all">All tags</option>
+              <option value="none" ${ledgerTagFilter === "none" ? "selected" : ""}>No tags</option>
+              ${tags.map(tag => `<option value="tag:${escapeHtml(tag)}" ${ledgerTagFilter === `tag:${tag}` ? "selected" : ""}>${escapeHtml(tag)}</option>`).join("")}
+            </select>
           </div>
         </div>
         <div id="transactionList" class="ledger-table-wrap">
@@ -1244,6 +1253,12 @@ function renderTransactions() {
       </article>
     </div>
   `;
+}
+
+function matchesLedgerTag(tx, filter) {
+  if (filter === "all") return true;
+  const tags = tx.tags || [];
+  return filter === "none" ? !tags.some(Boolean) : tags.includes(filter.slice(4));
 }
 
 function renderImports() {
@@ -1623,7 +1638,8 @@ function renderAccounts() {
 function renderStats() {
   const month = state.settings.selectedMonth;
   const trend = monthlyTrend();
-  const topTags = tagTotals(month);
+  const groups = tagTotals(month);
+  const topTag = groups.find(row => row.tag !== null);
   const accountRows = accountCategoryTotals();
 
   return `
@@ -1631,7 +1647,7 @@ function renderStats() {
     <section class="metric-grid">
       ${metricCard("Avg Monthly Spend", formatMoney(averageTrendValue(trend, "expense")), "Last 6 months")}
       ${metricCard("Avg Monthly Income", formatMoney(averageTrendValue(trend, "income")), "Last 6 months")}
-      ${metricCard("Top Tag", topTags[0]?.tag || "None", topTags[0] ? formatMoney(topTags[0].amount) : "No tagged spend")}
+      ${metricCard("Top Tag", topTag?.tag || "None", topTag ? formatMoney(topTag.amount) : "No tagged spend")}
       ${metricCard("Transfer Volume", formatMoney(total(monthlyTransactions(month).filter((tx) => tx.type === "transfer"))), "Excluded from cashflow")}
     </section>
 
@@ -1645,9 +1661,10 @@ function renderStats() {
 
       <article class="card">
         <div class="card-header">
-          <h2 class="card-title">Top tags</h2>
+          <h2 class="card-title">Spending by tag</h2>
         </div>
-        ${topTags.length ? `<div class="bar-list">${topTags.map(renderTagTotalRow).join("")}</div>` : emptyState("No tagged expenses this month.")}
+        ${groups.length ? `<div class="bar-list">${groups.map(renderTagTotalRow).join("")}</div>
+          <p class="muted">An expense with several tags appears in each matching group.</p>` : emptyState("No expenses this month.")}
       </article>
     </div>
 
@@ -2072,15 +2089,15 @@ function renderLabelManager() {
   const start = (review?.page || 0) * 30;
   const displayed = matches.slice(start, start + 30);
   return `<details class="card transaction-compose" ${review || lastLabelEdit ? "open" : ""}>
-    <summary>Manage labels</summary><div class="stack">
+    <summary>Manage tags</summary><div class="stack">
     <form id="labelNameForm" class="filter-row">
-      <label class="field"><span class="field-label">Label name</span><input class="control" name="name" maxlength="60" required></label>
-      <button class="button ghost" type="submit" value="create">Create label</button>
+      <label class="field"><span class="field-label">Tag name</span><input class="control" name="name" maxlength="60" required></label>
+      <button class="button ghost" type="submit" value="create">Create tag</button>
       ${label ? `<button class="button ghost" type="submit" value="rename">Rename ${escapeHtml(label.name)}</button>` : ""}
     </form>
     <form id="labelPreviewForm" class="filter-row">
-      <label class="field"><span class="field-label">Label</span><select name="label" class="control" required>
-        <option value="">Choose label</option>
+      <label class="field"><span class="field-label">Tag</span><select name="label" class="control" required>
+        <option value="">Choose tag</option>
         ${state.tags.map(item => `<option value="${escapeHtml(item.id)}" ${item.id === label?.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
       <label class="field"><span class="field-label">Match field</span><select name="field" class="control">
         <option value="description">Description phrase</option><option value="counterparty" ${review?.field === "counterparty" ? "selected" : ""}>Counterparty</option>
@@ -2094,16 +2111,16 @@ function renderLabelManager() {
       <div class="row-actions"><button class="button ghost small" id="selectLabelRows" type="button" ${displayed.length ? "" : "disabled"}>Select shown</button>
       <span id="selectedLabelCount" aria-live="polite">${review.selected.size} selected</span></div>
       <ul>${displayed.map(tx => `<li><label class="statement-review-check"><input type="checkbox" data-label-transaction="${escapeHtml(tx.id)}" ${review.selected.has(tx.id) ? "checked" : ""}>
-        ${formatDate(tx.date)} · ${formatMoney(tx.amount)} · ${escapeHtml(maskNarratedAccountNumbers(tx.description))}${tx.tags?.includes(label.name) ? " · labelled" : ""}</label></li>`).join("")}</ul>
+        ${formatDate(tx.date)} · ${formatMoney(tx.amount)} · ${escapeHtml(maskNarratedAccountNumbers(tx.description))}${tx.tags?.includes(label.name) ? " · tagged" : ""}</label></li>`).join("")}</ul>
       <div class="row-actions">
         <button class="button ghost small" data-label-page="-1" type="button" ${start ? "" : "disabled"}>Previous</button>
         <button class="button ghost small" data-label-page="1" type="button" ${start + 30 < matches.length ? "" : "disabled"}>Next</button>
-        <button class="button small" type="button" data-change-label="add">Add label to selected</button>
-        <button class="button ghost small" type="button" data-change-label="remove">Remove label from selected</button>
+        <button class="button small" type="button" data-change-label="add">Add tag to selected</button>
+        <button class="button ghost small" type="button" data-change-label="remove">Remove tag from selected</button>
         ${review.phrase ? '<button class="button ghost small" type="button" id="saveLabelRule">Save for future suggestions</button>' : ""}
       </div>
     </div>` : ""}
-    ${lastLabelEdit ? '<button class="button ghost small" type="button" id="undoLabelEdit">Undo last bulk label edit</button>' : ""}
+    ${lastLabelEdit ? '<button class="button ghost small" type="button" id="undoLabelEdit">Undo last bulk tag edit</button>' : ""}
     </div></details>`;
 }
 
@@ -2120,7 +2137,7 @@ async function saveLabelChange(next, onSaved, message) {
     syncEncryptedState();
     showToast(message);
   } catch (_) {
-    if (vaultContextMatches(owner)) showToast("Could not save label changes. The ledger is unchanged.");
+    if (vaultContextMatches(owner)) showToast("Could not save tag changes. The ledger is unchanged.");
   } finally { setVaultOperationBusy(false); }
 }
 
@@ -2130,10 +2147,10 @@ function bindLabelManager() {
     const next = JSON.parse(JSON.stringify(state));
     const id = renameOrCreateLabel(next, event.submitter?.value === "rename" ? labelReview.labelId : "",
       new FormData(event.currentTarget).get("name"));
-    if (!id) return showToast("Choose a valid label name that is not already in use.");
+    if (!id) return showToast("Choose a valid tag name that is not already in use.");
     saveLabelChange(next, () => {
       labelReview = { labelId: id, field: "description", phrase: "", page: 0, selected: new Set() };
-    }, "Label saved.");
+    }, "Tag saved.");
   });
   document.querySelector("#labelPreviewForm")?.addEventListener("submit", event => {
     event.preventDefault();
@@ -2163,15 +2180,15 @@ function bindLabelManager() {
     const next = JSON.parse(JSON.stringify(state));
     const add = button.dataset.changeLabel === "add";
     const changed = changeTransactionLabels(next, labelId, eligible, add);
-    if (!changed.length) return showToast("No selected transactions need that label change.");
+    if (!changed.length) return showToast("No selected transactions need that tag change.");
     saveLabelChange(next, () => { lastLabelEdit = { labelId, changed, add }; },
-      `Updated labels on ${changed.length} transactions.`);
+      `Updated tags on ${changed.length} transactions.`);
   }));
   document.querySelector("#undoLabelEdit")?.addEventListener("click", () => {
     const { labelId, changed, add } = lastLabelEdit;
     const next = JSON.parse(JSON.stringify(state));
     changeTransactionLabels(next, labelId, new Set(changed), !add);
-    saveLabelChange(next, () => { lastLabelEdit = null; }, "Bulk label change undone.");
+    saveLabelChange(next, () => { lastLabelEdit = null; }, "Bulk tag change undone.");
   });
   document.querySelector("#saveLabelRule")?.addEventListener("click", () => {
     const { labelId, field, phrase } = labelReview;
@@ -2192,6 +2209,7 @@ function bindTransactionEvents() {
   const search = document.querySelector("#txSearch");
   const filterType = document.querySelector("#txFilterType");
   const filterAccount = document.querySelector("#txFilterAccount");
+  const filterTag = document.querySelector("#txFilterTag");
   const cancel = document.querySelector("#cancelEditBtn");
   const updateTypeFields = () => {
     const isTransfer = type.value === "transfer";
@@ -2245,7 +2263,7 @@ function bindTransactionEvents() {
       const matchesQuery = !query || `${tx.description} ${tx.category} ${tx.note} ${tagText}`.toLowerCase().includes(query);
       const matchesType = typeValue === "all" || tx.type === typeValue;
       const matchesAccount = accountValue === "all" || tx.accountId === accountValue || tx.toAccountId === accountValue;
-      return matchesQuery && matchesType && matchesAccount;
+      return matchesQuery && matchesType && matchesAccount && matchesLedgerTag(tx, ledgerTagFilter);
     });
     const list = document.querySelector("#transactionList");
     list.innerHTML = renderLedgerTable(filtered, accountValue === "all" ? "" : accountValue);
@@ -2255,6 +2273,10 @@ function bindTransactionEvents() {
   search.addEventListener("input", filter);
   filterType.addEventListener("change", filter);
   filterAccount.addEventListener("change", filter);
+  filterTag.addEventListener("change", () => {
+    ledgerTagFilter = filterTag.value;
+    filter();
+  });
 
 }
 
@@ -3256,8 +3278,8 @@ function renderTagTotalRow(row) {
   return `
     <div class="bar-row">
       <div class="bar-top">
-        <strong>${escapeHtml(row.tag)}</strong>
-        <span>${formatMoney(row.amount)}</span>
+        <strong>${escapeHtml(row.tag ?? "Untagged")}</strong>
+        <span>${formatMoney(row.amount)} · ${row.count} ${row.count === 1 ? "expense" : "expenses"}</span>
       </div>
       <div class="bar-track"><div class="bar-fill" style="width:${percent}%; background:${row.color}"></div></div>
     </div>
@@ -3429,7 +3451,7 @@ function confirmedStatementMappingAccount(currentState, key) {
 
 if (typeof window.addEventListener === "function") {
   window.addEventListener("maniman-vault-locked", clearStatementImport);
-  window.addEventListener("maniman-vault-locked", () => { labelReview = null; lastLabelEdit = null; });
+  window.addEventListener("maniman-vault-locked", () => { labelReview = null; lastLabelEdit = null; ledgerTagFilter = "all"; });
   window.addEventListener("maniman-vault-locked", cancelPdfConversion);
 }
 
@@ -4755,16 +4777,18 @@ function averageTrendValue(rows, key) {
 
 function tagTotals(month) {
   const map = new Map();
-  monthlyTransactions(month)
-    .filter((tx) => tx.type === "expense")
-    .forEach((tx) => {
-      (tx.tags || []).forEach((tag) => map.set(tag, (map.get(tag) || 0) + tx.amount));
-    });
-  const rows = Array.from(map.entries()).map(([tag, amount]) => ({
-    tag,
-    amount,
-    color: state.tags.find((item) => item.name === tag)?.color || "#6b7280"
-  })).sort((a, b) => b.amount - a.amount);
+  for (const tx of monthlyTransactions(month)) {
+    if (tx.type !== "expense") continue;
+    const tags = new Set((tx.tags || []).filter(Boolean));
+    if (!tags.size) tags.add(null);
+    for (const tag of tags) {
+      if (!map.has(tag)) map.set(tag, { tag, amount: 0, count: 0, color: state.tags.find(item => item.name === tag)?.color || "#6b7280" });
+      const group = map.get(tag);
+      group.amount += tx.amount;
+      group.count += 1;
+    }
+  }
+  const rows = [...map.values()].sort((a, b) => b.amount - a.amount);
   const max = rows[0]?.amount || 1;
   return rows.map((row) => ({ ...row, max }));
 }

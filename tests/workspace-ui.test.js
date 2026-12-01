@@ -171,30 +171,63 @@ test("ledger rendering escapes financial text and IDs while keeping contextual t
   assert.match(html, /Main &lt;script&gt;bad\(\)&lt;\/script&gt; → Other account/);
 });
 
-test("ledger search, type and account filters compose and include a transfer's destination account", () => {
+test("ledger search, type, account and tag filters compose and keep transfer direction", () => {
   const app = harness();
   const value = JSON.parse(JSON.stringify(app.getState()));
   value.transactions = [transaction("food"), transaction("transfer", { type: "transfer", description: "Internal movement", toAccountId: "other", tags: ["banking"] }), transaction("salary", { type: "income", description: "Salary", note: "PAYROLL", amount: 5000 })];
   app.setState(value);
-  for (const selector of ["#transactionForm", "#txType", "#txCategory", "#txSearch", "#txFilterType", "#txFilterAccount", "#transactionList"]) app.element(selector);
+  for (const selector of ["#transactionForm", "#txType", "#txCategory", "#txSearch", "#txFilterType", "#txFilterAccount", "#txFilterTag", "#transactionList"]) app.element(selector);
   app.nodes.get("#txFilterType").value = "all";
   app.nodes.get("#txFilterAccount").value = "other";
   app.nodes.get("#txSearch").value = "BANKING";
   app.call("bindTransactionEvents");
-  app.nodes.get("#txSearch").handlers.input();
+  const tagFilter = app.nodes.get("#txFilterTag");
+  tagFilter.value = "tag:banking";
+  tagFilter.handlers.change();
   const list = app.nodes.get("#transactionList");
   assert.match(list.innerHTML, /Internal movement/);
   assert.doesNotMatch(list.innerHTML, /Groceries|Salary/);
   assert.match(list.innerHTML, /class="amount income">\+/);
+  assert.match(app.call("renderTransactions"), /value="tag:banking" selected/);
   app.nodes.get("#txFilterType").value = "expense";
   app.nodes.get("#txFilterType").handlers.change();
   assert.match(list.innerHTML, /No matching transactions/);
   app.nodes.get("#txFilterType").value = "income";
   app.nodes.get("#txFilterAccount").value = "all";
   app.nodes.get("#txSearch").value = "payroll";
-  app.nodes.get("#txSearch").handlers.input();
+  tagFilter.value = "none";
+  tagFilter.handlers.change();
   assert.match(list.innerHTML, /Salary/);
   assert.doesNotMatch(list.innerHTML, /Internal movement/);
+});
+
+test("spending by tag shows amounts, counts and untagged expenses for the selected month", () => {
+  const app = harness();
+  const value = JSON.parse(JSON.stringify(app.getState()));
+  value.transactions = [
+    transaction("multi", { amount: 60, tags: ["food", "food", "travel"] }),
+    transaction("food", { amount: 40, tags: ["food"] }),
+    transaction("untagged", { amount: 200 }),
+    transaction("literal", { amount: 25, tags: ["none"] }),
+    transaction("incoming", { type: "income", tags: ["food"] }),
+    transaction("transfer", { type: "transfer", toAccountId: "other", tags: ["food"] }),
+    transaction("earlier", { date: "2026-09-30", tags: ["food"] })
+  ];
+  app.setState(value);
+  const groups = JSON.parse(JSON.stringify(app.call("tagTotals", "2026-10")));
+  assert.deepEqual(groups.map(({ tag, amount, count }) => [tag, amount, count]), [
+    [null, 200, 1], ["food", 100, 2], ["travel", 60, 1], ["none", 25, 1]
+  ]);
+  const stats = app.call("renderStats");
+  assert.match(stats, /Spending by tag/);
+  assert.match(stats, /Untagged/);
+  assert.match(stats, /100[^<]* · 2 expenses/);
+  assert.match(stats, /appears in each matching group/);
+  const ledger = app.call("renderTransactions");
+  assert.match(ledger, /Manage tags/);
+  assert.match(ledger, /value="none"[^>]*>No tags/);
+  assert.match(ledger, /value="tag:none"[^>]*>none/);
+  assert.equal(app.call("matchesLedgerTag", transaction("named", { tags: ["none"] }), "none"), false);
 });
 
 test("new vaults default to INR while saved and legacy USD records retain their currency", () => {
