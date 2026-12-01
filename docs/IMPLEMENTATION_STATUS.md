@@ -104,6 +104,14 @@ Synthetic tests cover actual grid PDFs, repeated headers, headerless/changed-col
 
 Validation for this increment: 108 Node tests and 28 Python converter tests pass, including actual synthetic grid PDFs and negative extraction cases. The app pipeline validates the new profile through import, encrypted persistence, reload and undo.
 
+
+## Deferred drafts — 2026-11-22
+
+- [MAN-1](https://arcayn9-dev.youtrack.cloud/issue/MAN-1): Passkey sign-in and vault unlock remain deferred. The [design record](PASSKEY_IMPLEMENTATION.md) describes the saved local draft and outstanding verification.
+- [MAN-2](https://arcayn9-dev.youtrack.cloud/issue/MAN-2): The edge-normalization fix and `--diagnostics` option remain in a saved local draft. The triggering statement still returned zero rows in the last reported check. The converter on `main` retains the 5,000-edge guard.
+
+See the [technical debt index](TECH_DEBT.md) for both work items. Earlier test results belong to their local drafts.
+
 ## HDFC native-text bank-table adapter — 2026-11-28
 
 Converter 0.3.0 adds `hdfc-bank-columns-v1` for the verified seven-column
@@ -130,3 +138,20 @@ HDFC statements, credit cards, ICICI/SBI profiles or universal bank support.
 The deferred TD-002 edge-normalization/diagnostics stash was not restored, and
 the existing 5,000-edge limit remains. No hosted deployment or real vault change
 was performed. Tracking and verification evidence: YouTrack MAN-16 / MAN-A-29.
+
+
+## Hosted HDFC PDF conversion — 2026-11-29
+
+The authenticated conversion API and optional Worker configuration merged in
+[PR #5](https://github.com/arcayn9/maniman/pull/5). The feature is disabled by
+default. Hosted deployment and activation are on hold pending evaluation of a
+no-cost option. See [MAN-17](https://arcayn9-dev.youtrack.cloud/issue/MAN-17)
+and [the deployment runbook](CLOUDFLARE_DEPLOYMENT.md).
+
+## Encrypted account numbers and transfer review — 2026-11-30
+
+[PR #7](https://github.com/arcayn9/maniman/pull/7) added optional encrypted bank
+account numbers. The account view shows the last four digits. Statement review
+can suggest a possible self-transfer or link a confirmed opposite leg to its
+existing transfer. Verification is recorded in
+[MAN-25](https://arcayn9-dev.youtrack.cloud/issue/MAN-25).

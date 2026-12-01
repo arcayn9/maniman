@@ -129,7 +129,7 @@ Count a financial event once while retaining its source evidence.
 1. For each preview row, choose its confirmed treatment: a new expense, new income, transfer to another owned account, or a link to an existing transaction.
 2. For a suspected duplicate, inspect the offered existing-transaction candidates and choose a link only when it is the same event. Equal date and amount alone do not prove a duplicate.
 3. For an owned-account transfer, select the other account and verify direction. Review credit-card repayments, refunds, lending and split recoveries individually rather than treating all credits as income.
-4. Use the debit/credit bulk actions only after checking exceptions. Move through every page with the arrow icons. Inspect warnings and decide whether known-sign statement closing balances should become checkpoints.
+4. Use the debit/credit bulk actions only after checking exceptions. Move through every page with the arrow icons. Inspect warnings. Compare the current checkpoint, the statement closing balance and the projected balance. Select a closing balance to use it as a checkpoint.
 5. Tick the completed-review checkbox and select Save reviewed statement to encrypted vault. Check the saved/linked/skipped counts, then use Transactions to refine categories, tags and notes.
 
 Reimporting the same source observations does not create another copy of those rows. Cross-source matching remains user reviewed; automatic fuzzy reconciliation and richer refund/loan purposes are not yet implemented. New statement income is not assumed to be Salary.
@@ -165,11 +165,11 @@ This path imports directly without the staged statement review. Ambiguous bank-C
 
 ## Add bank, card, cash, wallet and asset accounts
 
-Set the opening balance at the right date for each account you track.
+Add the accounts you track and enter a balance when you know it.
 
 1. Open Accounts → Add account and enter a recognizable name such as ICICI Savings, HDFC Card, Cash or Pluxee.
 2. Choose the matching account category. Savings, card, cash and wallet categories are payment accounts; investment categories are assets.
-3. Enter the Opening balance and Balance from date. This creates a start-of-day checkpoint, so entries on that date are counted after the opening balance.
+3. Leave Opening balance blank if unknown, or enter the value, date and whether it is before or after that day’s transactions. Enter zero only for a known zero balance.
 4. Choose a color and select the plus icon. Use Account activity to inspect that account's movements and Balances to check its total.
 5. To remove an unused account, select its trash icon. At least one account must remain; accounts referenced by transactions or bills cannot be deleted until those references are moved or removed.
 
@@ -208,7 +208,7 @@ Anchor balances without letting older history change a newer known balance.
 4. Select the disk icon. The latest checkpoint anchors the balance; later relevant transactions are applied after that anchor.
 5. To remove the latest removable checkpoint, use the minus-circle action beside the account. Account-creation starting checkpoints do not show that removal action.
 
-A checkpoint sets a balance anchor; it does not create income or spending. Imported historical transactions can still appear in reports without changing a balance already anchored by a newer checkpoint. Confirm credit-card sign conventions before using statement checkpoints.
+A checkpoint sets a balance anchor; it does not create income or spending. Imported historical transactions still appear in reports. A start-of-day checkpoint includes movements on that date in the calculated balance. An end-of-day checkpoint only adds later movements. A statement cannot replace a newer or conflicting current checkpoint. Confirm credit-card sign conventions before using statement checkpoints.
 
 ## Read Overview and Insights
 
