@@ -139,3 +139,72 @@ test("browser global supports file-hosted scripts without a module loader", () =
   const valid = vm.runInContext("ManimanStatement.validateStatementDocument(" + JSON.stringify(fixture()) + ")", context);
   assert.equal(valid.valid, true, JSON.stringify(valid.errors));
 });
+
+test("HDFC narration uses versioned evidence only for supported values", () => {
+  const profile = "hdfc-bank-columns-v1";
+  const cases = [
+    {
+      text: "UPI-Synthetic Corner-store.example@okbank-SYNT0000123-123456789012-groceries",
+      expected: {
+        paymentRail: ["UPI", "UPI", "observed"],
+        reference: ["123456789012", "123456789012", "suggested"],
+        counterparty: ["Synthetic Corner", "Synthetic Corner", "suggested"],
+        vpa: ["store.example@okbank", "store.example@okbank", "suggested"],
+        ifsc: ["SYNT0000123", "SYNT0000123", "suggested"]
+      }
+    },
+    {
+      text: "  neft CR | Remitter: Invented Co | IFSC: synt0001234 | UTR: synt12345678 | ACCOUNT 000123456789",
+      expected: {
+        paymentRail: ["NEFT", "neft", "observed"],
+        reference: ["SYNT12345678", "synt12345678", "observed"],
+        counterparty: ["Invented Co", "Invented Co", "observed"],
+        ifsc: ["SYNT0001234", "synt0001234", "observed"],
+        accountEnding: ["••••6789", "000123456789", "observed"]
+      }
+    },
+    {
+      text: "CRV POS 541919******8672 SYNTHETIC 24 ITEMS",
+      expected: { cardEnding: ["••••8672", "541919******8672", "observed"] }
+    },
+    {
+      text: "IMPS-001234567890-INVENTED-STORE-ACME-XXXX2468",
+      expected: { paymentRail: ["IMPS", "IMPS", "observed"], reference: ["001234567890", "001234567890", "suggested"] }
+    },
+    {
+      text: "NEFT | VPA: invented@bank | CARD: XXXX4321 | A/C: XXXX4321",
+      expected: {
+        paymentRail: ["NEFT", "NEFT", "observed"],
+        vpa: ["invented@bank", "invented@bank", "observed"],
+        accountEnding: ["••••4321", "XXXX4321", "observed"],
+        cardEnding: ["••••4321", "XXXX4321", "observed"]
+      }
+    }
+  ];
+  for (const entry of cases) {
+    const details = contract.extractNarrationDetails(profile, entry.text);
+    const values = Object.fromEntries(details.map(item =>
+      [item.field, [item.value, entry.text.slice(item.start, item.end), item.status]]));
+    assert.deepEqual(values, entry.expected, entry.text);
+    assert.ok(details.every(item => /^hdfc-.+-v1$/.test(item.rule)));
+    assert.equal(contract.validNarrationDetails(details, entry.text), true);
+    assert.deepEqual(contract.extractNarrationDetails("unknown", entry.text), []);
+  }
+});
+
+test("narration rules omit competing values, unlabelled fragments and malformed fields", () => {
+  const parse = text => contract.extractNarrationDetails("hdfc-bank-columns-v1", text);
+  for (const text of [
+    "Refund 500 expected – merchant note says UPI; account alias Demo-001234567890",
+    "UPI-IMPS",
+    "SMS invoice 31415926 due 15/11/26 Acme-Blue-Shop-541919XXXXXX8672",
+    "CARD: 5419191234568672 | IFSC: INVALID1234 | VPA: a@bank@else | UTR: 000000000000",
+    "UTR: SYNT123456789 | RRN: 123456789012 | ACCOUNT: 00004321 | ACCOUNT: 99994321"
+  ]) assert.deepEqual(parse(text), [], text);
+
+  const repeated = parse("REFERENCE 123456789012 | UTR: 123456789012");
+  assert.equal(repeated.length, 1);
+  assert.equal(repeated[0].value, "123456789012");
+  const text = "IMPS-123456789012-EXAMPLE | UTR: SYNT12345678 | IFSC: SYNT0001234";
+  assert.deepEqual(parse(text).map(detail => detail.field), ["paymentRail", "ifsc"]);
+});

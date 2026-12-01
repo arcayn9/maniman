@@ -325,6 +325,10 @@ function validateBackupState(value) {
     for (const field of ["accountId", "transactionId", "importBatchId"]) if (!token(observation[field])) fail(`${path}.${field}`);
     const row = observation.data;
     if (!record(row) || !id(row.observationId) || !date(row.transactionDate) || !string(row.description) || !Number.isSafeInteger(row.amountMinor) || row.amountMinor <= 0 || !["credit", "debit"].includes(row.direction)) return fail(`${path}.data`);
+    if (observation.narrationDetails !== undefined &&
+        !window.ManimanStatement?.validNarrationDetails?.(observation.narrationDetails, row.description)) {
+      fail(`${path}.narrationDetails`);
+    }
     optionalFields(row, `${path}.data`, ["postingDate", "valueDate"], date);
     try { window.ManimanStatement.currencyExponent(row.currency); } catch (_) { fail(`${path}.data.currency`); }
     if (!record(row.sourceLocation) || !Number.isInteger(row.sourceLocation.page) || row.sourceLocation.page < 1) fail(`${path}.data.sourceLocation`);
@@ -795,7 +799,9 @@ function isBankAccountNumber(value) {
 
 function maskNarratedAccountNumbers(description) {
   return description.replace(/(\b(?:a\/c|acct|account)\s*(?:no\.?|number|#)?\s*[:#=-]?\s*)([0-9]{5,34})(?![\w])/gi,
-    (_, label, number) => label + "••••" + number.slice(-4));
+    (_, label, number) => label + "••••" + number.slice(-4))
+    .replace(/(\b(?:card\s*(?:no\.?|number)?\s*[:=#]\s*|POS\s+))(\d{13,19}|(?:\d{4,8})?[X*]{2,12}\d{4})(?![\w])/gi,
+      (_, label, number) => label + "••••" + number.slice(-4));
 }
 
 function normalizeAccounts(accounts, accountCategories) {
@@ -1203,6 +1209,7 @@ function renderTransactions() {
             <button class="button icon" type="submit" aria-label="${editing ? "Save changes" : "Add transaction"}" title="${editing ? "Save changes" : "Add transaction"}">${actionIcon(editing ? "save" : "plus")}</button>
           </div>
         </form>
+        ${editing ? renderSavedNarrationDetails(editing.id) : ""}
       </div></details>
 
       <article class="card">
@@ -3331,7 +3338,7 @@ function renderStatementBalanceProjection(pending) {
       config.rows[rowIndex]?.type || config.rows[rowIndex]?.linkTransactionId ||
       imported.has(statementObservationIdentity(pending.document, section, row)));
   });
-  const projection = hasChoices ? buildStatementImportPlan(pending.document, state, { ...pending, reviewed: true }) : null;
+  const projection = hasChoices ? buildStatementImportPlan(pending.document, state, { ...pending, reviewed: true }, { balancesOnly: true }) : null;
   if (!projection?.valid) return '<p class="muted">Confirm accounts, dates and transaction treatments to preview balances.</p>';
   const ids = new Set(projection.batch.statements.map(section => section.accountId));
   for (const account of projection.nextState.accounts) {
@@ -3375,6 +3382,38 @@ function renderStatementTransferAccountPicker(pending, row, choice, accountId, r
     <button class="button ghost small" type="button" data-create-transfer-account="${rowKey}" aria-label="Create owned ${label.toLowerCase()}">Create owned account</button>`;
 }
 
+const narrationStatusLabels = { observed: "Observed", suggested: "Suggested", user_confirmed: "Confirmed" };
+
+function reviewedNarrationDetails(profile, row, choice) {
+  return window.ManimanStatement.extractNarrationDetails(profile, row.description).map(detail =>
+    choice.confirmedNarrationFields?.includes(detail.field) ? { ...detail, status: "user_confirmed" } : detail);
+}
+
+function renderNarrationDetails(details, { rowKey = "", source = null } = {}) {
+  if (!details?.length) return "";
+  const labels = window.ManimanStatement.narrationFieldLabels;
+  const location = source?.sourceLocation;
+  const label = location ? `Narration details · page ${location.page}, row ${location.row || "?"}` : "Narration details";
+  return `<details class="narration-details"><summary>${escapeHtml(label)}</summary>
+    ${source ? `<p class="muted">${escapeHtml(maskNarratedAccountNumbers(source.description))}</p>` : ""}
+    <dl>${details.map(detail => {
+      const label = escapeHtml(labels[detail.field]);
+      return `<div><dt>${label}</dt><dd>${escapeHtml(detail.value)}
+        <small class="muted" data-narration-status>${narrationStatusLabels[detail.status]}</small>
+        ${rowKey ? `<label class="narration-confirm"><input type="checkbox"
+          aria-label="Confirm ${label.toLowerCase()}" data-narration-row="${rowKey}" data-narration-field="${detail.field}"
+          ${detail.status === "user_confirmed" ? "checked" : ""}> Confirm</label>` : ""}
+      </dd></div>`;
+    }).join("")}</dl>
+  </details>`;
+}
+
+function renderSavedNarrationDetails(transactionId) {
+  return (state.statementObservations || []).filter(observation =>
+    observation.transactionId === transactionId && observation.narrationDetails?.length
+  ).map(observation => renderNarrationDetails(observation.narrationDetails, { source: observation.data })).join("");
+}
+
 function renderStatementImportPreview() {
   const pending = pendingStatementImport;
   if (!pending) return "";
@@ -3411,6 +3450,9 @@ function renderStatementImportPreview() {
     const hint = !existingObservation && statementOwnAccountHint(row, config.accountId, state);
     const opposite = existingObservation ? [] : statementOppositeTransferMatches(row, config.accountId, state);
     const suggestedAccount = hint?.kind === "exact" ? state.accounts.find(account => account.id === hint.accountId) : null;
+    const narration = existingObservation
+      ? renderNarrationDetails(existingObservation.narrationDetails)
+      : renderNarrationDetails(reviewedNarrationDetails(input.source.profile, row, choice), { rowKey });
     let transferHint = "";
     if (opposite.length === 1) {
       transferHint = '<p class="muted">Same transfer reference on the other owned account. Review and link the existing transfer to record both sides together.</p>';
@@ -3427,7 +3469,7 @@ function renderStatementImportPreview() {
         opposite.some(tx => tx.accountId === choice.toAccountId || tx.toAccountId === choice.toAccountId)) {
       transferHint += `<label class="statement-review-check"><input type="checkbox" data-statement-row="${rowKey}" data-statement-field="keepSeparate" ${choice.keepSeparate ? "checked" : ""}> I verified this is a separate transfer</label>`;
     }
-    return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${escapeHtml(maskNarratedAccountNumbers(row.description))}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span></td>
+    return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${escapeHtml(maskNarratedAccountNumbers(row.description))}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${narration}</td>
       <td>${escapeHtml(row.currency)} ${(row.amountMinor / (10 ** window.ManimanStatement.currencyExponent(row.currency))).toLocaleString(undefined, { minimumFractionDigits: window.ManimanStatement.currencyExponent(row.currency) })}<br>${escapeHtml(row.direction)}</td>
       <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
         ${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
@@ -3541,13 +3583,27 @@ function bindStatementImportEvents() {
     pending.reviewed = false;
     render();
   }));
+  document.querySelectorAll("[data-narration-field]").forEach(input => input.addEventListener("change", () => {
+    const [sectionIndex, rowIndex] = input.dataset.narrationRow.split(":").map(Number);
+    const choice = pending.sections[sectionIndex].rows[rowIndex];
+    const confirmed = new Set(choice.confirmedNarrationFields);
+    const field = input.dataset.narrationField;
+    if (input.checked) confirmed.add(field);
+    else confirmed.delete(field);
+    choice.confirmedNarrationFields = [...confirmed];
+    pending.reviewed = false;
+    document.querySelector("#statementReviewed").checked = false;
+    const detail = reviewedNarrationDetails(pending.document.source.profile,
+      pending.document.statements[sectionIndex].transactions[rowIndex], choice).find(item => item.field === field);
+    input.closest("dd").querySelector("[data-narration-status]").textContent = narrationStatusLabels[detail.status];
+  }));
   document.querySelectorAll("[data-suggest-transfer]").forEach(button => button.addEventListener("click", () => {
     const [sectionIndex, rowIndex] = button.dataset.suggestTransfer.split(":").map(Number);
     const section = pending.sections[sectionIndex];
     const row = pending.document.statements[sectionIndex].transactions[rowIndex];
     const hint = statementOwnAccountHint(row, section.accountId, state);
     if (hint?.accountId !== button.dataset.suggestAccount) return;
-    section.rows[rowIndex] = { type: "transfer", toAccountId: hint.accountId, linkTransactionId: "" };
+    Object.assign(section.rows[rowIndex], { type: "transfer", toAccountId: hint.accountId, linkTransactionId: "", keepSeparate: false });
     pending.reviewed = false;
     render();
   }));
@@ -3591,7 +3647,7 @@ function statementCategoryForKind(kind, categories) {
   return categories.some((item) => item.id === id) ? id : categories[0]?.id || "";
 }
 
-function buildStatementImportPlan(input, currentState, configuration) {
+function buildStatementImportPlan(input, currentState, configuration, { balancesOnly = false } = {}) {
   const validation = window.ManimanStatement.validateStatementDocument(input);
   if (!validation.valid) return { valid: false, errors: validation.errors.map((item) => `${item.path}: ${item.message}`) };
   const errors = statementIssueErrors(input);
@@ -3698,7 +3754,9 @@ function buildStatementImportPlan(input, currentState, configuration) {
       }
       transaction.statementEvidence ||= [];
       transaction.statementEvidence.push(identity);
-      next.statementObservations.push({ id: identity, documentId: statementDocumentIdentity(input), statementId: section.statementId, accountId: account.id, transactionId: transaction.id, importBatchId: batch.id, data: row });
+      const narrationDetails = balancesOnly ? [] : reviewedNarrationDetails(input.source.profile, row, choice);
+      next.statementObservations.push({ id: identity, documentId: statementDocumentIdentity(input), statementId: section.statementId, accountId: account.id, transactionId: transaction.id, importBatchId: batch.id, data: row,
+        ...(narrationDetails.length ? { narrationDetails } : {}) });
       batch.observationIds.push(identity);
     });
     const useClosingBalance = config.useClosingBalance ?? (configuration.options?.createCheckpoint === true);

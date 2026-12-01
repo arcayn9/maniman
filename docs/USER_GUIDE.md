@@ -132,7 +132,7 @@ Count a financial event once while retaining its source evidence.
 4. Use the debit/credit bulk actions only after checking exceptions. Move through every page with the arrow icons. Inspect warnings. Compare the current checkpoint, the statement closing balance and the projected balance. Select a closing balance to use it as a checkpoint.
 5. Tick the completed-review checkbox and select Save reviewed statement to encrypted vault. Check the saved/linked/skipped counts, then use Transactions to refine categories, tags and notes.
 
-Reimporting the same source observations does not create another copy of those rows. Cross-source matching remains user reviewed; automatic fuzzy reconciliation and richer refund/loan purposes are not yet implemented. New statement income is not assumed to be Salary.
+For supported HDFC statements, expand Narration details to check and optionally confirm individual fields. To see saved narration details, open the transaction editor. Reimporting the same source observations does not create another copy of those rows. Cross-source matching remains user reviewed; automatic fuzzy reconciliation and richer refund/loan purposes are not yet implemented. New statement income is not assumed to be Salary.
 
 ## Undo a statement import
 
