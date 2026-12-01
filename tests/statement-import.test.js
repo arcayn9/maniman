@@ -308,8 +308,8 @@ test("transfer suggestions require labelled bank evidence and avoid suffix or ac
   assert.deepEqual(app.call("statementOwnAccountHint", row, "icici", before), { kind: "exact", accountId: "hdfc" });
   assert.equal(app.call("statementOwnAccountHint", row, "hdfc", before), null);
   assert.equal(app.call("statementOwnAccountHint", { ...row, currency: "USD" }, "icici", before), null);
-  assert.deepEqual(app.call("statementOwnAccountHint", { ...row, description: "IMPS A/C XXXX XXXX5672" }, "icici", before), { kind: "masked" });
-  assert.deepEqual(app.call("statementOwnAccountHint", { ...row, description: "IMPS-TEST BANK-XXXX XXXX5672" }, "icici", before), { kind: "masked" });
+  assert.deepEqual(app.call("statementOwnAccountHint", { ...row, description: "IMPS A/C XXXX XXXX5672" }, "icici", before), { kind: "masked", accountId: "hdfc" });
+  assert.deepEqual(app.call("statementOwnAccountHint", { ...row, description: "IMPS-TEST BANK-XXXX XXXX5672" }, "icici", before), { kind: "masked", accountId: "hdfc" });
   for (const description of ["IMPS ref 00000000145672", "POS ACCOUNT 00000000145672", "OTHER BANK",
     "NEFT to ACCOUNT 99999999999999", "IMPS A/C 00000000145672999999999999999999999"]) {
     assert.equal(app.call("statementOwnAccountHint", { ...row, description }, "icici", before), null, description);
@@ -638,4 +638,75 @@ test("narration on a linked observation leaves a user's transaction description 
   assert.deepEqual(unchanged, before.transactions[0]);
   assert.equal(statementEvidence.length, 1);
   assert.equal(result.nextState.statementObservations[0].narrationDetails.find(item => item.field === "paymentRail").value, "NEFT");
+});
+
+test("bulk review stages only selected, independently corroborated transfer legs in either import direction", () => {
+  for (const firstDirection of ["debit", "credit"]) {
+    const app = harness();
+    const before = state();
+    before.accounts[0].bankAccountNumber = "00000000222145";
+    before.accounts[1].bankAccountNumber = "00000000145672";
+    const first = clone(example);
+    const section = first.statements[0];
+    section.balances = null;
+    section.extraction.transactionRowCount = 2;
+    const original = section.transactions[0];
+    section.transactions = [0, 1].map(index => ({ ...original, observationId: `first-${index}`,
+      description: "IMPS / BankAccountXXXX5672", direction: firstDirection, runningBalanceMinor: null,
+      references: [{ type: "utr", value: `12345678901${index}` }]
+    }));
+    const firstConfig = config(first);
+    firstConfig.sections[0].rows = section.transactions.map(() => ({ type: "transfer", toAccountId: "hdfc" }));
+    const initial = app.call("buildStatementImportPlan", first, before, firstConfig);
+    assert.equal(initial.valid, true, JSON.stringify(initial.errors));
+
+    const second = clone(first);
+    second.source.documentId = "synthetic-other-bulk-statement";
+    second.source.documentFingerprint = null;
+    second.statements[0].transactions.forEach(row => {
+      row.description = "IMPS / BankAccountXXXX2145";
+      row.direction = firstDirection === "debit" ? "credit" : "debit";
+    });
+    const review = config(second);
+    review.sections[0].accountId = "hdfc";
+    review.sections[0].rows = [{}, {}];
+    const groups = app.call("statementBulkTransferGroups", second, review.sections, initial.nextState);
+    assert.equal(groups.length, 1);
+    assert.equal(groups[0].length, 2);
+
+    const conflicting = clone(second);
+    conflicting.statements[0].transactions[1].references.push({ type: "rrn", value: "123456783333" });
+    assert.equal(app.call("statementBulkTransferGroups", conflicting, review.sections, initial.nextState)[0].length, 1);
+    const competing = clone(second);
+    competing.statements[0].transactions[1].references = competing.statements[0].transactions[0].references;
+    assert.deepEqual(app.call("statementBulkTransferGroups", competing, review.sections, initial.nextState), []);
+    const maskedOnly = clone(second);
+    maskedOnly.statements[0].transactions.forEach(row => { row.references = []; });
+    assert.deepEqual(app.call("statementBulkTransferGroups", maskedOnly, review.sections, initial.nextState), []);
+
+    app.context.__batch = JSON.stringify({ second, review, ledger: initial.nextState });
+    const staged = JSON.parse(vm.runInContext(`
+      (() => {
+        const { second, review, ledger } = JSON.parse(__batch);
+        const [group] = statementBulkTransferGroups(second, review.sections, ledger);
+        applyStatementTransferGroup(group, new Set(["0:1"]));
+        const prepared = JSON.parse(JSON.stringify(review));
+        clearStatementTransferGroup(review.sections);
+        return JSON.stringify({ prepared, cleared: review.sections[0].rows });
+      })()
+    `, app.context));
+    assert.deepEqual(staged.prepared.sections[0].rows[0], {});
+    assert.equal(staged.cleared[1].linkTransactionId, "");
+    staged.prepared.sections[0].rows[0] = { linkTransactionId: initial.nextState.transactions[0].id };
+    const imported = app.call("buildStatementImportPlan", second, initial.nextState, staged.prepared);
+    assert.equal(imported.valid, true, JSON.stringify(imported.errors));
+    assert.equal(imported.nextState.transactions.length, 2);
+    const transfer = imported.nextState.transactions[0];
+    assert.equal(app.call("transactionAmountDisplay", transfer, transfer.accountId).label, "Transfer Debit");
+    assert.equal(app.call("transactionAmountDisplay", transfer, transfer.toAccountId).label, "Transfer Credit");
+    assert.equal(app.call("buildStatementImportPlan", second, imported.nextState, staged.prepared).noChanges, true);
+    const undone = app.call("undoStatementImportBatch", imported.nextState, imported.batch.id);
+    assert.equal(undone.transactions.length, 2);
+    assert.equal(undone.statementObservations.length, 2);
+  }
 });

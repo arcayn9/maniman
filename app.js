@@ -1325,7 +1325,7 @@ function renderLedgerTable(txs, accountContextId = "") {
     const from = findAccount(tx.accountId);
     const to = findAccount(tx.toAccountId);
     const display = transactionAmountDisplay(tx, accountContextId);
-    return `<tr role="row"><td role="cell" data-label="Date">${formatDate(tx.date)}</td><td role="cell" data-label="Transaction"><p class="transaction-title">${escapeHtml(tx.description)}</p><div class="transaction-meta"><span>${escapeHtml(tx.type === "transfer" ? "Transfer" : tx.category)}</span>${(tx.tags || []).map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}${tx.note ? `<span>${escapeHtml(tx.note)}</span>` : ""}</div></td><td role="cell" data-label="Account">${escapeHtml(from?.name || "Account")}${tx.type === "transfer" ? ` → ${escapeHtml(to?.name || "Account")}` : ""}</td><td role="cell" data-label="Amount"><span class="amount ${display.amountClass}">${display.sign}${formatMoney(tx.amount)}</span></td><td role="cell" data-label="Actions"><div class="row-actions"><button class="button ghost small icon" type="button" data-edit-transaction="${escapeHtml(tx.id)}" aria-label="Edit ${escapeHtml(tx.description)}" title="Edit ${escapeHtml(tx.description)}">${actionIcon("pencil")}</button><button class="button ghost small icon is-danger" type="button" data-delete-transaction="${escapeHtml(tx.id)}" aria-label="Delete ${escapeHtml(tx.description)}" title="Delete ${escapeHtml(tx.description)}">${actionIcon("trash")}</button></div></td></tr>`;
+    return `<tr role="row"><td role="cell" data-label="Date">${formatDate(tx.date)}</td><td role="cell" data-label="Transaction"><p class="transaction-title">${escapeHtml(tx.description)}</p><div class="transaction-meta"><span>${escapeHtml(tx.type === "transfer" ? display.label || "Transfer" : tx.category)}</span>${(tx.tags || []).map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}${tx.note ? `<span>${escapeHtml(tx.note)}</span>` : ""}</div></td><td role="cell" data-label="Account">${escapeHtml(from?.name || "Account")}${tx.type === "transfer" ? ` → ${escapeHtml(to?.name || "Account")}` : ""}</td><td role="cell" data-label="Amount"><span class="amount ${display.amountClass}">${display.sign}${formatMoney(tx.amount)}</span></td><td role="cell" data-label="Actions"><div class="row-actions"><button class="button ghost small icon" type="button" data-edit-transaction="${escapeHtml(tx.id)}" aria-label="Edit ${escapeHtml(tx.description)}" title="Edit ${escapeHtml(tx.description)}">${actionIcon("pencil")}</button><button class="button ghost small icon is-danger" type="button" data-delete-transaction="${escapeHtml(tx.id)}" aria-label="Delete ${escapeHtml(tx.description)}" title="Delete ${escapeHtml(tx.description)}">${actionIcon("trash")}</button></div></td></tr>`;
   }).join("")}</tbody></table>`;
 }
 
@@ -2811,7 +2811,7 @@ function renderTransactionRow(tx, accountContextId = "") {
       <div class="transaction-main">
         <p class="transaction-title">
           ${escapeHtml(tx.description)}
-          ${tx.type === "transfer" ? `<span class="chip">Transfer</span>` : ""}
+          ${tx.type === "transfer" ? `<span class="chip">${display.label || "Transfer"}</span>` : ""}
         </p>
         <div class="transaction-meta">
           <span>${formatDate(tx.date)}</span>
@@ -2832,14 +2832,18 @@ function renderTransactionRow(tx, accountContextId = "") {
 
 function transactionAmountDisplay(tx, accountContextId = "") {
   if (tx.type === "transfer") {
-    if (accountContextId && tx.toAccountId === accountContextId) return { sign: "+", amountClass: "income" };
-    if (accountContextId && tx.accountId === accountContextId) return { sign: "-", amountClass: "expense" };
+    if (accountContextId && tx.toAccountId === accountContextId) return { sign: "+", amountClass: "income", label: transferDirectionLabel("credit") };
+    if (accountContextId && tx.accountId === accountContextId) return { sign: "-", amountClass: "expense", label: transferDirectionLabel("debit") };
     return { sign: "", amountClass: "" };
   }
   return {
     sign: tx.type === "income" ? "+" : "-",
     amountClass: tx.type === "income" ? "income" : "expense"
   };
+}
+
+function transferDirectionLabel(direction) {
+  return direction === "credit" ? "Transfer Credit" : "Transfer Debit";
 }
 
 function renderPreviewItem(tx) {
@@ -3236,7 +3240,7 @@ function statementTransferRail(row) {
 function statementOwnAccountHint(row, accountId, currentState) {
   if (!statementTransferRail(row) || !currentState.accounts.some(account => account.id === accountId)) return null;
   const description = row.description || "";
-  const labelled = [...description.matchAll(/\b(?:a\/c|acct|account)\s*(?:no\.?|number|#)?\s*[:#=-]?\s*([0-9]{5,34}|[x*]{2,}(?:[ \t]+[x*]+)*[ \t]*[0-9]{4})(?![\w])/gi)];
+  const labelled = [...description.matchAll(/\b(?:bank\s*account|a\/c|acct|account)\s*(?:no\.?|number|#)?\s*[:#=-]?\s*([0-9]{5,34}|[x*]{2,}(?:[ \t]+[x*]+)*[ \t]*[0-9]{4})(?![\w])/gi)];
   const possible = currentState.accounts.filter(account => isBankAccount(account) &&
     isBankAccountNumber(account.bankAccountNumber));
   const distinct = new Set(labelled.map(match => match[1].toLowerCase().replace(/\s/g, "")));
@@ -3256,14 +3260,14 @@ function statementOwnAccountHint(row, accountId, currentState) {
   if (matches.length > 1) return { kind: "ambiguous" };
   if (matches.length !== 1 || matches[0].id === accountId ||
       matches[0].currency && matches[0].currency !== row.currency) return null;
-  return masked ? { kind: "masked" } : { kind: "exact", accountId: matches[0].id };
+  return { kind: masked ? "masked" : "exact", accountId: matches[0].id };
 }
 
-function statementOppositeTransferMatches(row, accountId, currentState) {
+function statementOppositeTransferMatches(row, accountId, currentState, { requireUniqueReference = false } = {}) {
   const rail = statementTransferRail(row);
   if (!rail) return [];
   const references = transferReferences(row);
-  if (!references.size) return [];
+  if (!references.size || requireUniqueReference && references.size !== 1) return [];
   return statementMatchCandidates(row, accountId, currentState).filter(tx => {
     if (tx.type !== "transfer") return false;
     const sourceMatches = row.direction === "debit" ? tx.accountId === accountId : tx.toAccountId === accountId;
@@ -3271,18 +3275,103 @@ function statementOppositeTransferMatches(row, accountId, currentState) {
     if (!sourceMatches || accountId === otherId || !currentState.accounts.some(account => account.id === otherId)) return false;
     const evidence = (currentState.statementObservations || []).filter(item => item.transactionId === tx.id);
     if (evidence.some(item => item.accountId === accountId)) return false;
-    return evidence.some(item => item.accountId === otherId &&
+    const opposite = evidence.filter(item => item.accountId === otherId &&
       item.data.currency === row.currency && item.data.amountMinor === row.amountMinor &&
       item.data.transactionDate === row.transactionDate && item.data.direction === (row.direction === "debit" ? "credit" : "debit") &&
-      statementTransferRail(item.data) === rail &&
-      [...transferReferences(item.data)].some(ref => references.has(ref)));
+      statementTransferRail(item.data) === rail);
+    const otherReferences = new Set(opposite.flatMap(item => [...transferReferences(item.data)]));
+    return (!requireUniqueReference || otherReferences.size === 1) && [...otherReferences].some(ref => references.has(ref));
   });
 }
 
 function transferReferences(row) {
-  return new Set((row.references || []).filter(ref => /^(bank_reference|utr|rrn)$/i.test(ref.type))
-    .map(ref => ref.value.trim().toUpperCase()).filter(value => /^[A-Z0-9-]{6,80}$/.test(value) &&
+  const references = (row.references || []).filter(ref => /^(bank_reference|utr|rrn)$/i.test(ref.type))
+    .map(ref => ref.value.trim().toUpperCase());
+  const imps = /^\s*(?:MMT\s*\/\s*IMPS\s*\/\s*(\d{12})(?=\s*(?:\/|$))|IMPS-(\d{12})(?=-|$))/i.exec(row.description || "");
+  if (imps) references.push(imps[1] || imps[2]);
+  return new Set(references.filter(value => /^[A-Z0-9-]{6,80}$/.test(value) &&
       /[0-9]/.test(value) && !/^0+$/.test(value)));
+}
+
+function statementBulkTransferGroups(input, sections, ledger, { includeStaged = false } = {}) {
+  const observed = new Set((ledger.statementObservations || []).map(item => item.id));
+  const claimed = new Map();
+  const candidates = [];
+  const transfersByDate = new Map();
+  for (const tx of ledger.transactions) {
+    if (tx.type !== "transfer") continue;
+    if (!transfersByDate.has(tx.date)) transfersByDate.set(tx.date, []);
+    transfersByDate.get(tx.date).push(tx);
+  }
+  input.statements.forEach((section, sectionIndex) => {
+    const config = sections[sectionIndex];
+    if (!config?.accountId || config.accountId === "__new__") return;
+    section.transactions.forEach((row, rowIndex) => {
+      const choice = config.rows?.[rowIndex];
+      if (observed.has(statementObservationIdentity(input, section, row))) return;
+      const key = `${sectionIndex}:${rowIndex}`;
+      const transfers = transfersByDate.get(row.transactionDate) || [];
+      const dateLedger = { ...ledger, transactions: transfers };
+      const matches = statementOppositeTransferMatches(row, config.accountId, dateLedger);
+      for (const id of new Set([...matches.map(tx => tx.id), choice?.linkTransactionId].filter(Boolean))) {
+        if (!claimed.has(id)) claimed.set(id, new Set());
+        claimed.get(id).add(key);
+      }
+      if (!choice || matches.length !== 1 ||
+        (choice.type || choice.linkTransactionId) && !(includeStaged && choice.bulkTransferLink)) return;
+      const tx = matches[0];
+      if (!statementOppositeTransferMatches(row, config.accountId, { ...dateLedger, transactions: [tx] }, { requireUniqueReference: true }).length) return;
+      const otherId = row.direction === "debit" ? tx.toAccountId : tx.accountId;
+      const hint = statementOwnAccountHint(row, config.accountId, ledger);
+      if (hint?.accountId !== otherId) return;
+      candidates.push({ key, row, choice, tx, hint, otherId });
+    });
+  });
+  const groups = new Map();
+  for (const item of candidates) {
+    if (claimed.get(item.tx.id).size !== 1) continue;
+    const key = JSON.stringify([item.tx.accountId, item.tx.toAccountId, item.row.direction]);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  return [...groups.values()];
+}
+
+function applyStatementTransferGroup(group, selected, batchId = uid("transfer-review")) {
+  for (const item of group) {
+    if (selected.has(item.key)) Object.assign(item.choice, {
+      type: "transfer", toAccountId: item.otherId, linkTransactionId: item.tx.id, keepSeparate: false,
+      bulkTransferLink: item.tx.id, bulkTransferBatch: batchId
+    });
+  }
+  return batchId;
+}
+
+function clearStatementTransferGroup(sections, batchId = "") {
+  sections.forEach(section => section.rows.forEach(choice => {
+    if (choice.bulkTransferLink && (!batchId || choice.bulkTransferBatch === batchId)) {
+      Object.assign(choice, { type: "", toAccountId: "", linkTransactionId: "", bulkTransferLink: "", bulkTransferBatch: "" });
+    }
+  }));
+}
+
+function renderStatementTransferGroups(pending) {
+  const groups = statementBulkTransferGroups(pending.document, pending.sections, state);
+  const applied = pending.sections.flatMap(section => section.rows).filter(row => row.bulkTransferLink).length;
+  if (!groups.length && !applied) return "";
+  return `<section aria-label="Transfer confirmation">
+    ${groups.map((group, index) => {
+      const { tx, row } = group[0];
+      const pair = `${findAccount(tx.accountId)?.name || "Account"} → ${findAccount(tx.toAccountId)?.name || "Account"}`;
+      return `<details class="statement-section" data-transfer-group="${index}">
+        <summary>${escapeHtml(pair)} · ${transferDirectionLabel(row.direction)} · ${group.length} ${group.length === 1 ? "match" : "matches"}</summary>
+        <p class="muted">Each match has an account identifier and a shared reference on the opposite movement with the same date, amount and currency.</p>
+        ${group.map(item => `<label class="statement-review-check"><input type="checkbox" value="${item.key}" data-bulk-selection="${escapeHtml(JSON.stringify([item.key, item.tx.id]))}" ${pending.excludedTransferMatches?.has(JSON.stringify([item.key, item.tx.id])) ? "" : "checked"}>
+          ${formatDate(item.row.transactionDate)} · ${formatMoney(item.tx.amount)} · ${item.hint.kind === "masked" ? "Masked ending" : "Full account match"} · ${escapeHtml(maskNarratedAccountNumbers(item.row.description))}</label>`).join("")}
+        <button class="button ghost small" type="button" data-confirm-transfer-group>Confirm selected transfers</button></details>`;
+    }).join("")}
+    ${applied ? `<div class="row-actions"><span>${applied} transfer ${applied === 1 ? "link" : "links"} staged for import.</span><button id="undoBulkTransferLinks" class="button ghost small" type="button">Undo last bulk confirmation</button></div>` : ""}
+  </section>`;
 }
 
 function statementClosingCheckpoint(section, currency) {
@@ -3449,28 +3538,29 @@ function renderStatementImportPreview() {
     const rowKey = `${sectionIndex}:${rowIndex}`;
     const hint = !existingObservation && statementOwnAccountHint(row, config.accountId, state);
     const opposite = existingObservation ? [] : statementOppositeTransferMatches(row, config.accountId, state);
-    const suggestedAccount = hint?.kind === "exact" ? state.accounts.find(account => account.id === hint.accountId) : null;
+    const suggestedAccount = hint?.accountId ? state.accounts.find(account => account.id === hint.accountId) : null;
     const narration = existingObservation
       ? renderNarrationDetails(existingObservation.narrationDetails)
       : renderNarrationDetails(reviewedNarrationDetails(input.source.profile, row, choice), { rowKey });
     let transferHint = "";
-    if (opposite.length === 1) {
-      transferHint = '<p class="muted">Same transfer reference on the other owned account. Review and link the existing transfer to record both sides together.</p>';
-    } else if (opposite.length > 1 || hint?.kind === "ambiguous") {
+    if (opposite.length > 1 || hint?.kind === "ambiguous") {
       transferHint = '<p class="muted">More than one match is possible. Review the other account and any existing transfers.</p>';
-    } else if (suggestedAccount) {
-      const label = escapeHtml(suggestedAccount.name);
-      transferHint = `<p class="muted">Possible own transfer to or from ${label}. The full account number matches.</p>
-        <button class="button ghost small" type="button" data-suggest-transfer="${rowKey}" data-suggest-account="${escapeHtml(suggestedAccount.id)}">Use ${label} for this transfer</button>`;
-    } else if (hint?.kind === "masked") {
-      transferHint = '<p class="muted">A masked account ending matches. Check the other account before choosing a treatment.</p>';
+    } else if (opposite.length === 1) {
+      transferHint = '<p class="muted">Same transfer reference on the other owned account. Review and link the existing transfer to record both sides together.</p>';
     }
+    if (suggestedAccount) {
+      const label = escapeHtml(suggestedAccount.name);
+      transferHint += `<p class="muted">Possible ${transferDirectionLabel(row.direction)} ${row.direction === "debit" ? "to" : "from"} ${label}. ${hint.kind === "masked" ? "The masked ending matches. Confirm the account." : "The full account number matches."}</p>
+        <button class="button ghost small" type="button" data-suggest-transfer="${rowKey}" data-suggest-account="${escapeHtml(suggestedAccount.id)}">Use ${label} for this transfer</button>`;
+    }
+    const isTransfer = choice.type === "transfer" || candidates.some(tx => tx.id === choice.linkTransactionId && tx.type === "transfer") ||
+      state.transactions.some(tx => existingObservation && tx.id === existingObservation.transactionId && tx.type === "transfer");
     if (!choice.linkTransactionId && choice.type === "transfer" &&
         opposite.some(tx => tx.accountId === choice.toAccountId || tx.toAccountId === choice.toAccountId)) {
       transferHint += `<label class="statement-review-check"><input type="checkbox" data-statement-row="${rowKey}" data-statement-field="keepSeparate" ${choice.keepSeparate ? "checked" : ""}> I verified this is a separate transfer</label>`;
     }
     return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${escapeHtml(maskNarratedAccountNumbers(row.description))}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${narration}</td>
-      <td>${escapeHtml(row.currency)} ${(row.amountMinor / (10 ** window.ManimanStatement.currencyExponent(row.currency))).toLocaleString(undefined, { minimumFractionDigits: window.ManimanStatement.currencyExponent(row.currency) })}<br>${escapeHtml(row.direction)}</td>
+      <td>${escapeHtml(row.currency)} ${(row.amountMinor / (10 ** window.ManimanStatement.currencyExponent(row.currency))).toLocaleString(undefined, { minimumFractionDigits: window.ManimanStatement.currencyExponent(row.currency) })}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
       <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
         ${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
         ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? "Link other side: " : "Link: "}${escapeHtml(maskNarratedAccountNumbers(tx.description))}</option>`).join("")}</select>` : ""}${transferHint}`}</td></tr>`;
@@ -3488,6 +3578,7 @@ function renderStatementImportPreview() {
       </div>
       ${renderStatementTransferAccountEditor(pending.transferAccountEditor, pending)}
       <div ${pending.transferAccountEditor ? "inert" : ""}>
+      ${errors.length ? "" : renderStatementTransferGroups(pending)}
       <div class="statement-table-scroll"><table class="statement-table"><thead><tr><th>Date</th><th>Source narration</th><th>Movement</th><th>Confirmed treatment</th></tr></thead><tbody>${rows || `<tr><td colspan="4">No transaction rows.</td></tr>`}</tbody></table></div>
       <div class="row-actions"><button id="statementPrevPage" class="button ghost small icon" aria-label="Previous page" title="Previous page" type="button" ${pending.page === 0 ? "disabled" : ""}>${actionIcon("chevron-left")}</button><span>Rows ${flattened.length ? pending.page * pageSize + 1 : 0}–${Math.min((pending.page + 1) * pageSize, flattened.length)} of ${flattened.length}</span><button id="statementNextPage" class="button ghost small icon" aria-label="Next page" title="Next page" type="button" ${(pending.page + 1) * pageSize >= flattened.length ? "disabled" : ""}>${actionIcon("chevron-right")}</button></div>
 <div><strong>Projected balances after import</strong><div id="statementBalanceProjection" aria-live="polite">${renderStatementBalanceProjection(pending)}</div></div>
@@ -3564,6 +3655,7 @@ function bindStatementImportEvents() {
     } });
   document.querySelectorAll("[data-statement-account]").forEach((input) => input.addEventListener("change", (event) => {
     const section = pending.sections[Number(input.dataset.statementAccount)];
+    clearStatementTransferGroup([section]);
     section.accountId = event.target.value;
     section.useClosingBalance = false;
     section.rows.forEach(row => { row.toAccountId = ""; row.linkTransactionId = ""; row.keepSeparate = false; });
@@ -3578,6 +3670,8 @@ function bindStatementImportEvents() {
     const [sectionIndex, rowIndex] = input.dataset.statementRow.split(":").map(Number);
     const row = pending.sections[sectionIndex].rows[rowIndex];
     const field = input.dataset.statementField;
+    row.bulkTransferLink = "";
+    row.bulkTransferBatch = "";
     row[field] = field === "keepSeparate" ? event.target.checked : event.target.value;
     if (field !== "keepSeparate") row.keepSeparate = false;
     pending.reviewed = false;
@@ -3603,10 +3697,33 @@ function bindStatementImportEvents() {
     const row = pending.document.statements[sectionIndex].transactions[rowIndex];
     const hint = statementOwnAccountHint(row, section.accountId, state);
     if (hint?.accountId !== button.dataset.suggestAccount) return;
-    Object.assign(section.rows[rowIndex], { type: "transfer", toAccountId: hint.accountId, linkTransactionId: "", keepSeparate: false });
+    Object.assign(section.rows[rowIndex], { type: "transfer", toAccountId: hint.accountId, linkTransactionId: "", keepSeparate: false, bulkTransferLink: "" });
     pending.reviewed = false;
     render();
   }));
+  document.querySelectorAll("[data-bulk-selection]").forEach(input => input.addEventListener("change", () => {
+    pending.excludedTransferMatches ||= new Set();
+    if (input.checked) pending.excludedTransferMatches.delete(input.dataset.bulkSelection);
+    else pending.excludedTransferMatches.add(input.dataset.bulkSelection);
+  }));
+  document.querySelectorAll("[data-confirm-transfer-group]").forEach(button => button.addEventListener("click", () => {
+    const panel = button.closest("[data-transfer-group]");
+    const group = statementBulkTransferGroups(pending.document, pending.sections, state)[Number(panel.dataset.transferGroup)];
+    const selected = new Set([...panel.querySelectorAll("input:checked")].map(input => input.value));
+    if (!group || !selected.size) return;
+    (pending.bulkTransferActions ||= []).push(applyStatementTransferGroup(group, selected));
+    pending.reviewed = false;
+    render();
+  }));
+  document.querySelector("#undoBulkTransferLinks")?.addEventListener("click", () => {
+    const batches = new Set(pending.sections.flatMap(section => section.rows)
+      .filter(row => row.bulkTransferLink).map(row => row.bulkTransferBatch));
+    const latest = pending.bulkTransferActions?.findLast(id => batches.has(id));
+    if (!latest) return;
+    clearStatementTransferGroup(pending.sections, latest);
+    pending.reviewed = false;
+    render();
+  });
   [["#statementMarkDebits", "debit", "expense"], ["#statementMarkCredits", "credit", "income"]].forEach(([selector, direction, type]) => {
     document.querySelector(selector)?.addEventListener("click", () => {
       pending.document.statements.forEach((section, index) => section.transactions.forEach((row, rowIndex) => {
@@ -3664,6 +3781,9 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
   let addedCoverage = 0;
   let addedCheckpoint = false;
   const currentCurrency = currentState.settings.currency;
+  const stagedLinks = configuration.sections?.some(section => section.rows?.some(row => row.bulkTransferLink));
+  const verifiedLinks = new Map(stagedLinks ? statementBulkTransferGroups(input, configuration.sections, currentState, { includeStaged: true })
+    .flat().map(item => [item.key, item.tx.id]) : []);
   input.statements.forEach((section, sectionIndex) => {
     const config = configuration.sections?.[sectionIndex];
     if (!config) return errors.push(`Account ${sectionIndex + 1}: confirm the account mapping.`);
@@ -3706,6 +3826,10 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
         return;
       }
       const choice = config.rows?.[rowIndex] || {};
+      if (choice.bulkTransferLink && (choice.linkTransactionId !== choice.bulkTransferLink ||
+          verifiedLinks.get(`${sectionIndex}:${rowIndex}`) !== choice.bulkTransferLink)) {
+        return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: the bulk transfer match changed. Review this row again.`);
+      }
       const factor = 10 ** window.ManimanStatement.currencyExponent(row.currency);
       let transaction;
       if (choice.linkTransactionId) {
