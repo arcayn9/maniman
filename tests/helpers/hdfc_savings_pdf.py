@@ -25,14 +25,18 @@ def render_pdf(layout: dict) -> bytes:
         for i, value in enumerate(page.get("metadata", layout["metadata"])):
             text(30, 42 + i * 16, value)
         text(550, 42, f"Page No : {number}")
-        top, bottom = 235, 620
+        top, bottom = page.get("tableTop", 235), page.get("tableBottom", 620)
+        header_bottom = page.get("headerBottom", top + 20)
+        vertical_bottom = bottom if page.get("bodyVertical", True) else header_bottom
         for x in xs:
-            commands.append(f"{x} {842-bottom} m {x} {842-top} l S")
-        for y in [top, bottom] + ([255] if page["headers"] else []):
+            commands.append(f"{x} {842-vertical_bottom} m {x} {842-top} l S")
+        rules = [] if page.get("legendOnly") else [top, bottom]
+        for y in rules + ([header_bottom] if page["headers"] else []) + page.get("bodyRules", []):
             commands.append(f"{xs[0]} {842-y} m {xs[-1]} {842-y} l S")
         if page["headers"]:
             for x, label in zip(xs, layout["columns"]):
-                text(x + 2, 248, label, 7)
+                for line, part in enumerate(label.split("\n")):
+                    text(x + 2, top + 13 + 8 * line, part, 7)
         for segment in page["segments"]:
             for column, (x, value) in enumerate(zip(xs, segment["cells"])):
                 for line, part in enumerate(value.split("\n")):

@@ -42,7 +42,7 @@ If the path is missing, complete the one-time setup below. Use the same launch c
 
 ### Convert and import a statement
 
-1. Select **HDFC Bank — Savings**, then click **Choose PDF…**. Use a PDF with selectable text and the supported HDFC layout. The limits are 25 MiB and 100 pages.
+1. Select **HDFC Bank — Savings** or **ICICI Bank — Savings**, then click **Choose PDF…**. Use a selectable-text PDF with the corresponding [HDFC](#hdfc-date--narration-bank-table-profile) or [ICICI](#icici-savings-seven-column-bank-table) layout. The limits are 25 MiB and 100 pages.
 2. Enter the PDF password if it has one, then click **Convert PDF**. Wait for the verified transaction count. If a protected PDF cannot be opened, re-enter its password and retry. Use **Cancel conversion** to stop an active job.
 3. Click **Save JSON As…** and choose a new filename in a writable local folder. The window enables this button after successful conversion. The file contains plaintext financial data and is created with owner-only permissions.
 4. Open Maniman’s **Imports & review**, click **Choose JSON, CSV or text file**, and select the exported JSON. Review the account, dates and transaction treatments before saving to the encrypted vault.
@@ -79,8 +79,8 @@ The converter refuses an existing output path and creates a new output file with
 
 ## Supported profile and limits
 
-The converter has three deterministic profiles: **generic-bank-columns-v1**,
-**value-post-grid-v1** and **hdfc-bank-columns-v1**. These are tested layouts,
+The converter has four deterministic profiles: **generic-bank-columns-v1**,
+**value-post-grid-v1**, **hdfc-bank-columns-v1** and **icici-savings-columns-v1**. These are tested layouts,
 not universal HDFC/ICICI/SBI/card support. The generic profile recognizes explicit
 headers separated by pipes, tabs or two or more spaces:
 
@@ -154,10 +154,24 @@ does not certify every narration, reference or date. Exact text and reference
 attachment are checked on the invented fixture. The sample PDF is not committed.
 See `tests/fixtures/converter/hdfc-savings/README.md` for commands and limits.
 
-This profile does not cover scanned HDFC statements, credit-card statements or
-other HDFC layouts. ICICI/SBI and other card profiles still need independent
-fixtures. The deferred 0.2.1 table-edge draft has not been restored: the existing
+This profile covers the native-text HDFC Savings layout above. Additional SBI, card and scanned-statement layouts need independent fixtures. The deferred 0.2.1 table-edge draft has not been restored: the existing
 5,000-edge limit remains in force.
+
+### ICICI Savings seven-column bank table
+
+The local `icici-savings-columns-v1` profile requires an ICICI Savings statement heading and the transaction columns below.
+
+```text
+S No. | Transaction Date | Cheque Number | Transaction Remarks | Withdrawal Amount (INR) | Deposit Amount (INR) | Balance (INR)
+```
+
+The reader maps amounts by header labels, preserves cheque references and keeps wrapped narration together. It checks printed serials and running balances across pages. A balance-only line does not create a movement. A dated B/F can establish an opening balance. The final running balance is the last observed balance until the statement supplies an explicit closing anchor. The six-column Date/Mode/Particulars template awaits a representative native-text PDF before activation.
+
+For an explicit CLI selection:
+
+```sh
+.venv-converter/bin/python -m tools.statement_converter private-statements/statement.pdf --profile icici-savings-columns-v1 -o private-statements/statement.json
+```
 
 ## Implementation and validation
 

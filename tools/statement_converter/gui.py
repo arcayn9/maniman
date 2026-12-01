@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .converter import ConversionError
-from .desktop import convert_job, load_profile, save_reviewed_json
+from .desktop import convert_job, load_profiles, save_reviewed_json
 
 
 class ConversionJob:
@@ -46,10 +46,10 @@ class ConversionJob:
 
 
 class ConverterWindow:
-    def __init__(self, root, tk, ttk, dialogs, profile):
+    def __init__(self, root, tk, ttk, dialogs, profiles):
         self.root = root
         self.dialogs = dialogs
-        self.profile = profile
+        self.profiles = list(profiles.values())
         self.source = None
         self.result = None
         self.job = None
@@ -68,12 +68,14 @@ class ConverterWindow:
             row=1, column=0, columnspan=2, sticky="w", pady=(4, 18))
 
         ttk.Label(frame, text="Bank and statement type").grid(row=2, column=0, columnspan=2, sticky="w")
-        selection = f"{profile['bank']} — {profile['statementType']}"
-        self.profile_picker = ttk.Combobox(frame, state="readonly", values=(selection,))
+        selections = [f"{profile['bank']} — {profile['statementType']}" for profile in self.profiles]
+        self.profile_picker = ttk.Combobox(frame, state="readonly", values=selections)
         self.profile_picker.current(0)
         self.profile_picker.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(4, 4))
-        ttk.Label(frame, text=f"Selectable-text PDF · {profile['maxPdfBytes'] // 1048576} MiB · {profile['maxPages']} pages").grid(
+        self.limits = tk.StringVar()
+        ttk.Label(frame, textvariable=self.limits).grid(
             row=4, column=0, columnspan=2, sticky="w", pady=(0, 14))
+        self.profile_picker.bind("<<ComboboxSelected>>", self.change_profile)
 
         self.filename = tk.StringVar(value="No PDF selected")
         ttk.Label(frame, textvariable=self.filename, wraplength=300).grid(row=5, column=0, sticky="w")
@@ -100,10 +102,18 @@ class ConverterWindow:
             row=11, column=0, sticky="w", pady=(12, 0))
         self.save_button = ttk.Button(frame, text="Save JSON As…", command=self.save)
         self.save_button.grid(row=11, column=1, sticky="e", pady=(12, 0))
-        self.update_controls()
+        self.change_profile()
         root.update_idletasks()
         root.minsize(max(510, root.winfo_reqwidth()), root.winfo_reqheight() + 24)
         self.choose_button.focus_set()
+
+    def change_profile(self, _event=None):
+        profile = self.profiles[self.profile_picker.current()]
+        self.limits.set(f"Selectable-text PDF · {profile['maxPdfBytes'] // 1048576} MiB · {profile['maxPages']} pages")
+        if self.result is not None:
+            self.result = None
+            self.status.set("Convert the PDF using the selected statement type.")
+        self.update_controls()
 
     def update_controls(self):
         busy = self.job is not None
@@ -133,7 +143,7 @@ class ConverterWindow:
         self.password.delete(0, "end")
         self.result = None
         try:
-            self.job = ConversionJob(self.source, self.profile, password)
+            self.job = ConversionJob(self.source, self.profiles[self.profile_picker.current()], password)
         except (OSError, RuntimeError):
             self.status.set("Could not start conversion. Check the local Python setup and retry.")
         else:
@@ -206,12 +216,12 @@ def main():
         print("The desktop converter needs a Python installation with Tk support.", file=sys.stderr)
         return 1
     try:
-        profile = load_profile()
+        profiles = load_profiles()
         root = tk.Tk()
     except (OSError, ValueError, tk.TclError):
         print("The desktop converter could not open. Check the local checkout and graphical session.", file=sys.stderr)
         return 1
-    ConverterWindow(root, tk, ttk, filedialog, profile)
+    ConverterWindow(root, tk, ttk, filedialog, profiles)
     root.mainloop()
     return 0
 

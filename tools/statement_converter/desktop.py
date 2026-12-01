@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .converter import ConversionError, PdfOpenError, UnsupportedProfileError, convert_file, write_json
+from .icici_savings import PROFILE as ICICI_PROFILE
 
 PROFILE_PATH = Path(__file__).resolve().parents[2] / "services" / "statement_converter" / "profile.json"
 
@@ -15,10 +16,16 @@ def load_profile():
     return json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
 
 
+def load_profiles():
+    hdfc = load_profile()
+    icici = {**hdfc, "id": ICICI_PROFILE, "bank": "ICICI Bank"}
+    return {profile["id"]: profile for profile in (hdfc, icici)}
+
+
 def convert_for_review(source: Path, profile_id: str, password: str | None = None) -> dict:
     """Return an exportable result only after strict layout and extraction checks."""
-    profile = load_profile()
-    if profile_id != profile["id"]:
+    profile = load_profiles().get(profile_id)
+    if not profile:
         raise UnsupportedProfileError("Choose a supported bank and statement type.")
     if password and len(password.encode("utf-8")) > profile["maxPasswordBytes"]:
         raise ConversionError("The PDF password is too long.")
@@ -70,7 +77,8 @@ def convert_job(sender, source: Path, profile_id: str, password: str | None) -> 
         else:
             answer = (payload, "")
         data = json.dumps(answer, ensure_ascii=False, allow_nan=False).encode("utf-8")
-        if len(data) > load_profile()["maxResultBytes"]:
+        profile = load_profiles().get(profile_id)
+        if profile and len(data) > profile["maxResultBytes"]:
             data = b'[null, "The conversion result exceeds the supported size. Try a shorter statement."]'
         try:
             sender.send_bytes(data)
