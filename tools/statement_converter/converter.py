@@ -472,7 +472,8 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
     previous_columns = None
     reader, detected_profile = None, None
     try:
-        if len(document.pages) > max_pages:
+        page_count = len(document.pages)
+        if page_count > max_pages:
             raise ConversionError("PDF exceeds the configured page limit.")
         for index, page in enumerate(document.pages):
             estimated_pixels = float(page.width) * float(page.height) * (200 / 72) ** 2
@@ -480,8 +481,7 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
                 raise ConversionError("PDF page exceeds the local rendering/layout pixel limit.")
             text = page.extract_text(layout=True) or ""
             large_scan = any(image.get("width", 0) * image.get("height", 0) >= page.width * page.height * 0.5 for image in page.images)
-            after_icici_totals = isinstance(reader, IciciModeSavingsReader) and reader.totals_seen
-            if not after_icici_totals and (not text.strip() or (large_scan and len(text.strip()) < 200)):
+            if not text.strip() or (large_scan and len(text.strip()) < 200):
                 if required_profile:
                     raise UnsupportedProfileError("This profile requires selectable text on every page.")
                 if reader is not None:
@@ -525,8 +525,10 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
             pages.append(text)
             if sum(map(len, pages)) > MAX_CHARACTERS:
                 raise ConversionError("Extracted text exceeds the local resource limit.")
+            if isinstance(reader, IciciModeSavingsReader) and reader.ledger_ended:
+                break
         if reader is not None:
-            pages = reader.finish()
+            pages = reader.finish(page_count) if isinstance(reader, IciciModeSavingsReader) else reader.finish()
             if sum(map(len, pages)) > MAX_CHARACTERS:
                 raise ConversionError("Extracted text exceeds the local resource limit.")
     except IciciLayoutError as exc:

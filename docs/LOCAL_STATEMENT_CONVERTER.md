@@ -183,7 +183,7 @@ Date | Mode | Particulars | Deposits | Withdrawals | Balance
 
 The reader maps amounts by label, retains the printed Mode as source evidence when present, and groups wrapped Particulars within row boundaries. It checks printed page numbering and running balances. A B/F dated at the start of the period can establish the opening balance. A labelled, reconciled closing row dated at the end can establish the closing balance. The layout was verified on invented native-text PDFs based on the masked first-page design. Verify your own statement's totals in Maniman before committing the import.
 
-A `TOTAL` footer with empty Date and Mode marks the end of the ledger when its deposits, withdrawals and closing balance reconcile. The closing balance is recorded at the end of the declared period. Supplementary content after the footer is excluded from the import, and the full PDF still counts toward the printed page total.
+A row with an empty Date and `TOTAL` in Particulars marks the end of the ledger. The converter skips its amounts and stops extracting after that row. The JSON retains the running balance of the last transaction, and the full PDF still counts toward the printed page total.
 
 The desktop **ICICI Bank — Savings** selection detects this profile automatically. The CLI accepts `--profile icici-savings-mode-columns-v1` for this layout or `--profile icici-savings` to detect either ICICI layout.
 

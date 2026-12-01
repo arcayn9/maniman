@@ -8,6 +8,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from helpers.hdfc_savings_pdf import render_pdf
 from tools.statement_converter.converter import ConversionError, UnsupportedProfileError, convert_bytes
@@ -121,6 +122,8 @@ class IciciModeConverterTests(unittest.TestCase):
     layout = json.loads(FIXTURE.with_name("mode-columns.json").read_text())
 
     def test_totals_close_a_65_page_pdf_ledger_on_page_64(self):
+        from pdfplumber.page import Page
+
         layout = deepcopy(self.layout)
         layout["metadata"][1] = "Page 1 of 65"
         layout["pages"] = layout["pages"][:1]
@@ -136,9 +139,9 @@ class IciciModeConverterTests(unittest.TestCase):
                 ]}],
             }
             layout["pages"].append(page)
-        page["shadedRows"] = [(180, 196)]
+        page["tableBottom"] = 260
         page["segments"].extend([
-            {"top": 191, "cells": ["", "", "TOTAL", "123.63", "159.75", "963.88"]},
+            {"top": 191, "cells": ["", "", "TOTAL", "unreadable", "169.75", ""]},
             {"top": 235, "cells": ["31-01-2026", "", "INVENTED SAME-PAGE SUPPLEMENT"]},
         ])
         page["summary"] = ["SUPPLEMENT: see Page 62 of 65"]
@@ -147,7 +150,14 @@ class IciciModeConverterTests(unittest.TestCase):
             "metadata": ["ICICI Bank", "Page 65 of 65", "31-01-2026 SUPPLEMENTAL INFORMATION"],
             "segments": [],
         })
-        result = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+        extract_text = Page.extract_text
+
+        def tracked_extract_text(page, **kwargs):
+            self.assertLess(page.page_number, 65, "supplementary page reached text extraction")
+            return extract_text(page, **kwargs)
+
+        with patch.object(Page, "extract_text", tracked_extract_text):
+            result = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
         section = result["statements"][0]
         rows = section["transactions"]
         self.assertEqual(result["source"]["pageCount"], 65)
@@ -156,12 +166,10 @@ class IciciModeConverterTests(unittest.TestCase):
         self.assertEqual(len(rows), 65)
         self.assertEqual(rows[-1]["sourceLocation"]["page"], 64)
         self.assertEqual(rows[-1]["runningBalanceMinor"], 96388)
-        self.assertEqual(section["balances"]["closing"], {"amountMinor": 96388, "date": "2026-01-31", "position": "end"})
+        self.assertIsNone(section["balances"]["closing"])
         self.assertNotIn("SUPPLEMENT", json.dumps(section))
+        self.assertNotIn("unreadable", json.dumps(section))
 
-        layout["pages"][-1]["metadata"][1] = "Page 64 of 65"
-        with self.assertRaisesRegex(ConversionError, "Page 65: ICICI printed page numbering"):
-            convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
         layout["pages"].pop()
         with self.assertRaisesRegex(ConversionError, "printed page count does not match"):
             convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
@@ -172,8 +180,9 @@ class IciciModeConverterTests(unittest.TestCase):
         layout["pages"][1]["metadata"][1] = "Page 2 of 4"
         final_table = layout["pages"][2]
         final_table["metadata"][1] = "Page 3 of 4"
+        final_table["shadedRows"] = [(108, 160)]
         final_table["segments"] = [
-            {"top": 128, "cells": ["", "", "TOTAL", "60.00", "169.75", "890.25"]},
+            {"top": 128, "cells": ["", "", "TOTAL", "", "", ""]},
             {"top": 188, "cells": ["", "", "INVENTED SUPPLEMENT IN A RULED ROW", "", "", ""]},
         ]
         layout["footer"] = ""
@@ -186,25 +195,28 @@ class IciciModeConverterTests(unittest.TestCase):
         section = result["statements"][0]
         self.assertEqual(result["source"]["pageCount"], 4)
         self.assertEqual(section["extraction"]["transactionRowCount"], 3)
-        self.assertEqual(section["balances"]["closing"]["amountMinor"], 89025)
+        self.assertEqual(section["transactions"][-1]["runningBalanceMinor"], 89025)
+        self.assertIsNone(section["balances"]["closing"])
         self.assertNotIn("SUPPLEMENT", json.dumps(section))
 
-    def test_totals_reconcile_each_monetary_column(self):
-        for field, value, message in [
-            (1, "UPI", "not a valid ledger footer"),
-            (3, "40.00", "do not reconcile"),
-            (4, "100.00", "do not reconcile"),
-            (5, "BAD", "monetary cell is invalid"),
-            (5, "800.00", "do not reconcile"),
-        ]:
-            with self.subTest(field=field, value=value):
+    def test_footer_after_last_visible_rule_ignores_its_cells(self):
+        for footer_amounts in [("", "", ""), ("WRONG", "800.00", "900.00")]:
+            with self.subTest(footer_amounts=footer_amounts):
                 layout = deepcopy(self.layout)
-                cells = ["", "", "TOTAL", "62.00", "169.75", "892.25"]
-                cells[field] = value
-                layout["pages"][2]["segments"][1]["cells"] = cells
-                with self.assertRaisesRegex(ConversionError, fr"Page 3: .*TOTAL.*{message}") as error:
-                    convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
-                self.assertNotIn(value, str(error.exception))
+                layout["pages"][2]["tableBottom"] = 168
+                layout["pages"][2]["segments"][1]["cells"] = ["", "", "TOTAL", *footer_amounts]
+                result = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+                section = result["statements"][0]
+                self.assertEqual(section["extraction"]["transactionRowCount"], 4)
+                self.assertIsNone(section["balances"]["closing"])
+                self.assertEqual(section["transactions"][-1]["runningBalanceMinor"], 89225)
+
+    def test_wrapped_total_word_remains_part_of_the_transaction(self):
+        layout = deepcopy(self.layout)
+        layout["pages"][1]["segments"][0]["cells"][2] = "INVENTED REMARK\nTOTAL"
+        section = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)["statements"][0]
+        self.assertEqual(section["transactions"][2]["description"], "INVENTED REMARK TOTAL")
+        self.assertEqual(section["extraction"]["transactionRowCount"], 4)
 
     def test_dated_total_description_remains_a_transaction(self):
         layout = deepcopy(self.layout)
@@ -255,7 +267,7 @@ class IciciModeConverterTests(unittest.TestCase):
         for path, bad_value, message in [
             ((1, 0, 5), "123.45", "Page 2: ICICI running balances do not reconcile"),
             ((2, 1, 5), "123.45", "Page 3: The ICICI closing balance"),
-            ((0, 1, 0), "31-02-2026", "Page 1: An ICICI date or monetary cell is invalid"),
+            ((0, 1, 0), "31-02-2026", "Page 1: An ICICI transaction date is invalid"),
             ((0, 1, 3), "1.00", "Page 1: An ICICI row has missing remarks or ambiguous debit and credit"),
         ]:
             with self.subTest(path=path):

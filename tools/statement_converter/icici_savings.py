@@ -178,8 +178,7 @@ class IciciSavingsReader:
         self.closing_balance = None
         self.previous_date = None
         self.movement_count = 0
-        self.total_debits = self.total_credits = 0
-        self.totals_seen = False
+        self.ledger_ended = False
         self.bank_seen = False
         self.legend_seen = False
         self.page_totals = set()
@@ -190,10 +189,6 @@ class IciciSavingsReader:
         lines = word_lines(words)
         text = "\n".join(lines)
         page_number = len(self.pages) + 1
-        if self.totals_seen:
-            self.check_page_number(text, page_number, standalone=True)
-            self.pages.append([])
-            return
         header = self.first_header if page_number == 1 else self.find_header(page)
         if not header and self.find_other_header(page):
             raise IciciLayoutError("The ICICI transaction header changes to a different layout.")
@@ -224,7 +219,13 @@ class IciciSavingsReader:
             rules.insert(0, start)
         if self.profile == MODE_PROFILE and not header:
             rules = self.continuation_rules(words, rules)
-        if len(rules) < 2:
+        if self.profile == MODE_PROFILE:
+            cutoff = self.total_row_start(words, rules, end)
+            if cutoff is not None:
+                words = [word for word in words if word["top"] < cutoff]
+                rules = [rule for rule in rules if rule < cutoff] + [cutoff]
+                self.ledger_ended = True
+        if len(rules) < 2 and not self.ledger_ended:
             raise IciciLayoutError("ICICI transaction row boundaries could not be verified.")
 
         above = "\n".join(word_lines([word for word in words if word["bottom"] < rules[0]]))
@@ -239,19 +240,16 @@ class IciciSavingsReader:
             if match[1].upper() != self.account or not same_period:
                 raise IciciLayoutError("ICICI account or statement period changes between pages.")
         rows = self.read_rows(words, rules)
-        self.check_page_number(above, page_number)
-        self.check_page_number(below, page_number, standalone=self.totals_seen)
-        # Before a verified TOTAL, a dated row outside the last rule may be a lost movement.
+        self.check_page_number(above + "\n" + below, page_number)
+        # A date outside the last rule of an open ledger may be a lost movement.
         date_band = self.bands[self.fields.index("date")]
-        if not self.totals_seen and any(
+        if not self.ledger_ended and any(
                 date_band[0] <= w["x0"] < date_band[1] and w["top"] >= rules[-1]
                 and ROW_DATE.fullmatch(w["text"]) for w in words):
             raise IciciLayoutError("A dated ICICI row lies outside the verified transaction table.")
         self.pages.append(rows)
 
-    def check_page_number(self, furniture, page_number, *, standalone=False):
-        if standalone:
-            furniture = "\n".join(line for line in furniture.splitlines() if PAGE_NUMBER.fullmatch(line.strip()))
+    def check_page_number(self, furniture, page_number):
         for match in PAGE_NUMBER.finditer(furniture):
             if int(match[1]) != page_number:
                 raise IciciLayoutError("ICICI printed page numbering indicates a missing or reordered page.")
@@ -276,6 +274,36 @@ class IciciSavingsReader:
                 raise IciciLayoutError("Unverified content precedes the first ICICI continuation row.")
         return rules[first:]
 
+    def total_row_start(self, words, rules, end):
+        """Locate TOTAL in the table before its cells can affect movement parsing."""
+        if not rules:
+            return None
+        bands = dict(zip(self.fields, self.bands))
+        table_words = [word for word in words if self.bands[0][0] <= word["x0"] < self.bands[-1][1]
+                       and rules[0] <= word["top"] < end]
+
+        def in_column(word, name):
+            left, right = bands[name]
+            return left <= word["x0"] < right
+
+        markers = sorted((word for word in table_words if in_column(word, "description")
+                          and word["text"].upper() == "TOTAL"), key=lambda word: word["top"])
+        for marker in markers:
+            top = marker["top"]
+            line = [word for word in table_words if abs(word["top"] - top) <= 3]
+            if any(in_column(word, "date") or (word is not marker and in_column(word, "description"))
+                   for word in line):
+                continue
+            line_start = min(word["top"] for word in line)
+            prior_rule = rules[bisect_right(rules, top) - 1]
+            if not any(prior_rule <= word["top"] < line_start for word in table_words):
+                return prior_rule
+            # Without a separator, both amount columns distinguish the footer
+            # from a standalone TOTAL on a wrapped narration line.
+            if all(any(in_column(word, name) for word in line) for name in ("debit", "credit")):
+                return line_start
+        return None
+
     def read_rows(self, words, rules):
         rows = []
         balance_only = False
@@ -299,29 +327,14 @@ class IciciSavingsReader:
                    for key, value in cells.items()):
                 raise IciciLayoutError("An ICICI cell contains unsupported or excessive content.")
             marker = cells["description"]
-            if self.profile == MODE_PROFILE and not cells["date"] and marker.upper() == "TOTAL":
-                self.read_totals(cells)
-                break
             if not cells.get("serial") and re.fullmatch(r"[BC]\s*/\s*F|Closing Balance", marker, re.I):
                 self.read_balance_row(cells)
                 balance_only = True
             else:
                 rows.append(self.read_movement(cells))
-        if not rows and not (self.profile == MODE_PROFILE and (balance_only or self.totals_seen) and self.movement_count):
+        if not rows and not (self.profile == MODE_PROFILE and (balance_only or self.ledger_ended) and self.movement_count):
             raise IciciLayoutError("No movements found on an ICICI transaction page.")
         return rows
-
-    def read_totals(self, cells):
-        if cells["mode"] or not self.movement_count:
-            raise IciciLayoutError("The ICICI TOTAL row is not a valid ledger footer.")
-        try:
-            debit, credit, balance = (self.parse_money(cells[key], "INR") for key in ("debit", "credit", "balance"))
-        except ValueError:
-            raise IciciLayoutError("An ICICI TOTAL monetary cell is invalid.") from None
-        if (debit, credit, balance) != (self.total_debits, self.total_credits, self.previous_balance):
-            raise IciciLayoutError("ICICI TOTAL deposits, withdrawals or closing balance do not reconcile.")
-        self.closing_balance = cells["balance"]
-        self.totals_seen = True
 
     def read_balance_row(self, cells):
         if self.closing_balance is not None:
@@ -354,13 +367,18 @@ class IciciSavingsReader:
             serial = cells["serial"]
             if not re.fullmatch(r"[0-9]{1,9}", serial) or int(serial) != self.movement_count + 1:
                 raise IciciLayoutError("ICICI transaction serial numbers are missing or out of sequence.")
+        if not cells["date"]:
+            raise IciciLayoutError("An ICICI transaction row is missing its date.")
         try:
             booking_date = self.parse_date(cells["date"].replace(".", "/"))
+        except ValueError:
+            raise IciciLayoutError("An ICICI transaction date is invalid.") from None
+        try:
             debit = self.parse_money(cells["debit"], "INR", allow_empty=True) or 0
             credit = self.parse_money(cells["credit"], "INR", allow_empty=True) or 0
             balance = self.parse_money(cells["balance"], "INR")
         except ValueError:
-            raise IciciLayoutError("An ICICI date or monetary cell is invalid.") from None
+            raise IciciLayoutError("An ICICI transaction monetary cell is invalid.") from None
         if not self.start_date <= booking_date <= self.end_date:
             raise IciciLayoutError("An ICICI transaction date is outside the declared statement period.")
         if self.profile == MODE_PROFILE and self.previous_date and booking_date < self.previous_date:
@@ -370,8 +388,6 @@ class IciciSavingsReader:
         if self.previous_balance is not None and self.previous_balance - debit + credit != balance:
             raise IciciLayoutError("ICICI running balances do not reconcile across the transaction rows.")
         self.movement_count += 1
-        self.total_debits += debit
-        self.total_credits += credit
         self.previous_date = booking_date
         self.previous_balance = balance
         reference = cells.get("reference", "")
@@ -382,12 +398,13 @@ class IciciSavingsReader:
             row.append(cells["mode"])
         return "\t".join(row)
 
-    def finish(self):
+    def finish(self, pdf_page_count=None):
+        page_count = pdf_page_count if pdf_page_count is not None else len(self.pages)
         if not self.bank_seen or not self.movement_count:
             raise IciciLayoutError("ICICI Savings institution and transaction evidence could not be verified.")
         if self.profile == MODE_PROFILE and not self.page_totals:
             raise IciciLayoutError("The ICICI Savings PDF has no verified printed page count.")
-        if self.page_totals and self.page_totals != {len(self.pages)}:
+        if self.page_totals and self.page_totals != {page_count}:
             raise IciciLayoutError("ICICI printed page count does not match the PDF.")
         digits = re.sub(r"\D", "", self.account)
         metadata = ["Bank: ICICI Bank", "Account Type: savings", "Currency: INR",
@@ -399,7 +416,8 @@ class IciciSavingsReader:
         if self.closing_balance is not None:
             metadata.append("Closing Balance: " + self.closing_balance)
         header = CANONICAL_HEADER + " | Mode" if self.profile == MODE_PROFILE else CANONICAL_HEADER
-        return ["\n".join([*metadata, header, *page]) if page else "" for page in self.pages]
+        pages = ["\n".join([*metadata, header, *page]) if page else "" for page in self.pages]
+        return pages + [""] * (page_count - len(pages))
 
 
 class IciciModeSavingsReader(IciciSavingsReader):
