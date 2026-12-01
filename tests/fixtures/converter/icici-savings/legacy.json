@@ -1,0 +1,25 @@
+{
+  "columns": ["S No.", "Transaction Date", "Cheque Number", "Transaction Remarks", "Withdrawal\nAmount (INR)", "Deposit\nAmount (INR)", "Balance (INR)"],
+  "boundaries": [20, 49, 124, 192, 377, 459, 541, 622],
+  "metadata": ["ICICI Bank", "INVENTED TEST FIXTURE", "Statement of Transactions in Saving Account no. XXXX2468 in INR", "for the period April 1, 2026 - April 30, 2026"],
+  "footer": "www.icici.bank.in Dial your Bank synthetic support",
+  "pages": [
+    {
+      "headers": true, "tableTop": 210, "headerBottom": 240, "tableBottom": 330, "bodyVertical": false, "bodyRules": [285, 768, 813],
+      "segments": [
+        {"top": 253, "cells": ["1", "01.04.2026", "00017", "PAYMENT TO ACCT\n001234560000 / order 2 | sample", "125.25", "", "874.75"]},
+        {"top": 301, "cells": ["2", "02/04/2026", "", "REFUND FROM OTHER BANK", "", "35.25", "910.00"]}
+      ]
+    },
+    {
+      "headers": true, "tableTop": 85, "headerBottom": 115, "tableBottom": 200, "bodyVertical": false, "bodyRules": [153, 768, 813],
+      "summary": ["Sincerely,", "Team ICICI Bank"],
+      "metadata": ["ICICI Bank"],
+      "segments": [
+        {"top": 128, "cells": ["3", "30.04.2026", "", "SYNTHETIC PURCHASE", "10.00", "", "900.00"]},
+        {"top": 166, "cells": ["4", "30.04.2026", "", "SYNTHETIC PURCHASE", "10.00", "", "890.00"]}
+      ]
+    },
+    {"headers": false, "legendOnly": true, "metadata": ["ICICI Bank", "Legends for transactions in your Account Statement", "NEFT - Sample legend code"], "segments": []}
+  ]
+}

@@ -25,7 +25,16 @@ import sys
 from typing import Any
 
 from .hdfc_savings import HdfcLayoutError, HdfcSavingsReader, PROFILE as HDFC_PROFILE
+from .icici_savings import (
+    IciciLayoutError, IciciModeSavingsReader, IciciSavingsReader,
+    LAYOUT_PROFILES as ICICI_LAYOUTS, LOCAL_PROFILE as ICICI_LOCAL_PROFILE,
+    MODE_PROFILE as ICICI_MODE_PROFILE,
+)
 
+NATIVE_READERS = ((HDFC_PROFILE, HdfcSavingsReader),
+                  (IciciSavingsReader.profile, IciciSavingsReader),
+                  (ICICI_MODE_PROFILE, IciciModeSavingsReader))
+NATIVE_PROFILES = tuple(profile for profile, _ in NATIVE_READERS) + (ICICI_LOCAL_PROFILE,)
 
 VERSION = "0.3.0"
 PROFILE = "generic-bank-columns-v1"
@@ -68,6 +77,10 @@ class PdfOpenError(ConversionError):
 
 class UnsupportedProfileError(ConversionError):
     """The input does not match the requested parser profile."""
+
+
+class IciciProfileError(ConversionError):
+    """Content-free ICICI layout or ledger validation details."""
 
 
 class SafeArgumentParser(argparse.ArgumentParser):
@@ -340,6 +353,9 @@ def parse_transaction(cells: list[str], fields: list[str | None], currency: str,
     running = parse_minor(row.get("balance", ""), currency, allow_empty=True)
     references = [{"type": "bank_reference", "value": row["reference"]}] if row.get("reference") else []
     rail = next((mode for mode in ("UPI", "IMPS", "NEFT", "RTGS") if re.search(r"\b" + mode + r"\b", description, re.I)), None)
+    hints = {"paymentRail": rail, "transactionApp": None, "counterparty": None}
+    if row.get("sourceMode"):
+        hints["sourceMode"] = row["sourceMode"]
     return {
         "observationId": f"{document_id}:p{location['page']}:r{location['row']}",
         "sourceTransactionId": None, "transactionDate": date,
@@ -347,12 +363,12 @@ def parse_transaction(cells: list[str], fields: list[str | None], currency: str,
         "valueDate": parse_date(row["valueDate"]) if row.get("valueDate") else None,
         "description": description, "direction": direction, "amountMinor": amount,
         "currency": currency, "runningBalanceMinor": running, "references": references,
-        "hints": {"paymentRail": rail, "transactionApp": None, "counterparty": None},
+        "hints": hints,
         "sourceLocation": location, "issues": [],
     }
 
 
-def convert_pages(pages: list[str], fingerprint: str, extraction_method: str = "text_input", currency_override: str | None = None) -> dict:
+def convert_pages(pages: list[str], fingerprint: str, extraction_method: str = "text_input", currency_override: str | None = None, *, native_profile: str | None = None) -> dict:
     if not pages or len(pages) > MAX_PAGES or sum(map(len, pages)) > MAX_CHARACTERS:
         raise ConversionError("Document is empty or exceeds the local extraction resource limits.")
     institution, account, period, currency, issues = extract_metadata(pages, currency_override)
@@ -371,6 +387,8 @@ def convert_pages(pages: list[str], fingerprint: str, extraction_method: str = "
                 continue
             new_fields = header_fields(raw_line)
             if new_fields:
+                if native_profile == ICICI_MODE_PROFILE:
+                    new_fields[-1] = "sourceMode"
                 fields, recognized = new_fields, True
                 value_post = value_post or fields == VALUE_POST_FIELDS
                 continue
@@ -395,7 +413,8 @@ def convert_pages(pages: list[str], fingerprint: str, extraction_method: str = "
                 reason = "currency_unknown"
             else:
                 try:
-                    tx = parse_transaction(split_cells(raw_line), fields, currency, location, document_id)
+                    cells = raw_line.split("\t") if native_profile in ICICI_LAYOUTS else split_cells(raw_line)
+                    tx = parse_transaction(cells, fields, currency, location, document_id)
                     transactions.append(tx)
                 except ValueError as exc:
                     reason = str(exc)
@@ -440,7 +459,7 @@ def convert_pages(pages: list[str], fingerprint: str, extraction_method: str = "
 
 
 def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
-                   required_profile: str | None = None) -> tuple[list[str], str, bool]:
+                   required_profile: str | None = None) -> tuple[list[str], str, str | None]:
     try:
         import pdfplumber
     except ImportError:
@@ -451,9 +470,10 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
         raise PdfOpenError("PDF could not be opened. Check the document and use --ask-password if it is protected.") from None
     pages, used_ocr, used_text = [], False, False
     previous_columns = None
-    hdfc_reader = None
+    reader, detected_profile = None, None
     try:
-        if len(document.pages) > max_pages:
+        page_count = len(document.pages)
+        if page_count > max_pages:
             raise ConversionError("PDF exceeds the configured page limit.")
         for index, page in enumerate(document.pages):
             estimated_pixels = float(page.width) * float(page.height) * (200 / 72) ** 2
@@ -464,8 +484,8 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
             if not text.strip() or (large_scan and len(text.strip()) < 200):
                 if required_profile:
                     raise UnsupportedProfileError("This profile requires selectable text on every page.")
-                if hdfc_reader is not None:
-                    raise ConversionError("The HDFC native-text profile cannot switch to OCR on a continuation page.")
+                if reader is not None:
+                    raise ConversionError("A native-text profile cannot switch to OCR on a continuation page.")
                 if not ocr:
                     raise ConversionError("A PDF page has no extractable text. Use --ocr for local OCR, or review the scan locally.")
                 executable = shutil.which("tesseract")
@@ -485,20 +505,34 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
             else:
                 used_text = True
                 if index == 0:
-                    hdfc_reader = HdfcSavingsReader.start(page, text, parse_minor, parse_date)
-                    if required_profile and hdfc_reader is None:
+                    accepted = ICICI_LAYOUTS if required_profile == ICICI_LOCAL_PROFILE else (required_profile,)
+                    for profile, reader_class in NATIVE_READERS:
+                        if required_profile and profile not in accepted:
+                            continue
+                        reader = reader_class.start(page, text, parse_minor, parse_date)
+                        if reader is not None:
+                            detected_profile = profile
+                            break
+                    if required_profile and reader is None:
                         raise UnsupportedProfileError("The selected statement layout was not detected.")
-                if hdfc_reader is not None:
-                    hdfc_reader.consume(page)
+                if reader is not None:
+                    try:
+                        reader.consume(page)
+                    except IciciLayoutError as exc:
+                        raise IciciProfileError(f"Page {index + 1}: {exc}") from None
                 else:
                     text, previous_columns = ruled_value_post_page(page, text, previous_columns)
             pages.append(text)
             if sum(map(len, pages)) > MAX_CHARACTERS:
                 raise ConversionError("Extracted text exceeds the local resource limit.")
-        if hdfc_reader is not None:
-            pages = hdfc_reader.finish()
+            if isinstance(reader, IciciModeSavingsReader) and reader.ledger_ended:
+                break
+        if reader is not None:
+            pages = reader.finish(page_count) if isinstance(reader, IciciModeSavingsReader) else reader.finish()
             if sum(map(len, pages)) > MAX_CHARACTERS:
                 raise ConversionError("Extracted text exceeds the local resource limit.")
+    except IciciLayoutError as exc:
+        raise IciciProfileError(str(exc)) from None
     except HdfcLayoutError as exc:
         raise ConversionError(str(exc)) from None
     except ConversionError:
@@ -507,7 +541,7 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
         raise ConversionError("Local extraction failed; review the document or extraction dependencies locally.") from None
     finally:
         document.close()
-    return pages, "mixed" if used_ocr and used_text else "local_ocr" if used_ocr else "pdf_text", hdfc_reader is not None
+    return pages, "mixed" if used_ocr and used_text else "local_ocr" if used_ocr else "pdf_text", detected_profile
 
 
 def convert_file(path: Path, *, text_input: bool = False, password: str | None = None,
@@ -532,10 +566,10 @@ def convert_bytes(data: bytes, *, text_input: bool = False, password: str | None
     """Convert in memory. A required native profile forbids generic fallbacks."""
     if len(data) > MAX_BYTES:
         raise ConversionError("Input exceeds the 25 MiB limit.")
-    if required_profile is not None and (required_profile != HDFC_PROFILE or text_input or ocr):
+    if required_profile is not None and (required_profile not in NATIVE_PROFILES or text_input or ocr):
         raise UnsupportedProfileError("Unsupported conversion profile or mode.")
     fingerprint = hashlib.sha256(data).hexdigest()
-    hdfc = False
+    detected_profile = None
     if text_input:
         try:
             pages = data.decode("utf-8-sig").split("\f")
@@ -547,10 +581,11 @@ def convert_bytes(data: bytes, *, text_input: bool = False, password: str | None
     else:
         if not data.startswith(b"%PDF-"):
             raise ConversionError("Input is not a PDF. Use --text-input only for local extracted-text fixtures.")
-        pages, method, hdfc = read_pdf_pages(data, password, ocr, max_pages, required_profile)
-    result = convert_pages(pages, fingerprint, method, currency)
-    if hdfc:
-        result["source"]["profile"] = HDFC_PROFILE
+        pages, method, detected_profile = read_pdf_pages(data, password, ocr, max_pages, required_profile)
+    result = convert_pages(pages, fingerprint, method, currency, native_profile=detected_profile)
+    if detected_profile:
+        result["source"]["profile"] = detected_profile
+    if detected_profile == HDFC_PROFILE:
         balances = result["statements"][0]["balances"]
         if balances:
             # The adapter verified every asset-style running-balance movement;
@@ -587,6 +622,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ask-password", action="store_true", help="Prompt locally without echo; password is never exported.")
     parser.add_argument("--ocr", action="store_true", help="Use local tesseract for pages without extractable text; output requires review.")
     parser.add_argument("--currency", choices=sorted(CURRENCY_DIGITS), help="Explicit currency if absent from the statement header.")
+    parser.add_argument("--profile", choices=NATIVE_PROFILES, help="Require a specific native-text statement layout.")
     parser.add_argument("--max-pages", type=int, default=MAX_PAGES)
     args = parser.parse_args(argv)
     if not 1 <= args.max_pages <= MAX_PAGES:
@@ -598,7 +634,7 @@ def main(argv: list[str] | None = None) -> int:
             raise ConversionError("Password entry requires an interactive terminal; passwords are never read from echoed input or arguments.")
         password = getpass.getpass("PDF password (local session only): ") if args.ask_password else None
         payload = convert_file(args.input, text_input=args.text_input, password=password, ocr=args.ocr,
-                               currency=args.currency, max_pages=args.max_pages)
+                               currency=args.currency, max_pages=args.max_pages, required_profile=args.profile)
         write_json(args.output, payload)
         status = payload["statements"][0]["extraction"]["status"]
         review = status != "complete" or any(entry["severity"] != "info" for entry in payload["issues"])

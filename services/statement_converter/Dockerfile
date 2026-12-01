@@ -4,7 +4,7 @@ WORKDIR /app
 COPY requirements-converter.lock /app/
 COPY services/statement_converter/requirements.txt /app/service-requirements.txt
 RUN pip install --no-cache-dir --only-binary=:all: -r requirements-converter.lock -r service-requirements.txt
-COPY tools/statement_converter/__init__.py tools/statement_converter/converter.py tools/statement_converter/hdfc_savings.py /app/tools/statement_converter/
+COPY tools/statement_converter/__init__.py tools/statement_converter/converter.py tools/statement_converter/hdfc_savings.py tools/statement_converter/icici_savings.py /app/tools/statement_converter/
 COPY services/statement_converter/job.py services/statement_converter/profile.json /app/services/statement_converter/
 USER 65532:65532
 EXPOSE 8080

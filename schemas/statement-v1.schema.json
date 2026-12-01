@@ -137,7 +137,8 @@
       "properties": {
         "paymentRail": { "$ref": "#/$defs/nullableText" },
         "transactionApp": { "$ref": "#/$defs/nullableText" },
-        "counterparty": { "$ref": "#/$defs/nullableText" }
+        "counterparty": { "$ref": "#/$defs/nullableText" },
+        "sourceMode": { "$ref": "#/$defs/nullableText" }
       }
     },
     "transaction": {
