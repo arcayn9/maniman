@@ -89,7 +89,7 @@ Search all recorded dates and combine account/type filters.
 4. Select trash only when you intend to remove an entry. The deletion is immediate, and there is no general undo bin.
 5. Check the balance and reports after changing a date, account, type or amount. Use the contextual action titles to distinguish repeated icons.
 
-Deleting a transaction does not erase its original external PDF/JSON file. Statement batch undo has separate evidence-aware behavior. Removing the final entry from a legacy checkpoint-backed import can also remove that linked checkpoint.
+Use Manage labels in Transactions to create or rename a label, preview description or counterparty matches, and add or remove the label on selected rows. Save a match for future suggestions to review it on new statement rows. Undo last bulk label edit restores the last set of label changes. Clearing Tags while editing an existing transaction removes all its labels. Deleting a transaction does not erase its original external PDF/JSON file. Statement batch undo has separate evidence-aware behavior. Removing the final entry from a legacy checkpoint-backed import can also remove that linked checkpoint.
 
 ## Convert a PDF statement locally
 

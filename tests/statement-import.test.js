@@ -710,3 +710,88 @@ test("bulk review stages only selected, independently corroborated transfer legs
     assert.equal(undone.statementObservations.length, 2);
   }
 });
+
+test("label changes preserve categories and unrelated labels, and a seeded rename survives reload", async () => {
+  const app = harness();
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage");
+  const ledger = app.call("normalizeState", state());
+  ledger.transactions = [
+    { id: "one", tags: ["food", "party"], category: "Dining", description: "Lunch", amount: 50, accountId: "icici" },
+    { id: "two", tags: ["food"], category: "Other", description: "Lunch", amount: 30, accountId: "icici" }
+  ];
+  app.context.labelTest = JSON.stringify(ledger);
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const ledger = JSON.parse(labelTest);
+    const food = ledger.tags.find(label => label.name === "food");
+    const conflict = renameOrCreateLabel(ledger, food.id, "health");
+    const renamed = renameOrCreateLabel(ledger, food.id, "Meals");
+    const changed = changeTransactionLabels(ledger, food.id, new Set(["one"]), false);
+    const afterRemoval = [...ledger.transactions[0].tags];
+    ledger.transactions[0].tags.push("work");
+    changeTransactionLabels(ledger, food.id, new Set(changed), true);
+    const newLabelId = renameOrCreateLabel(ledger, "", "Special trip");
+    ledger.labelRules = [{ labelId: newLabelId, field: "description", phrase: "train ticket" }];
+    return JSON.stringify({ ledger, conflict, renamed, afterRemoval });
+  })()`, app.context));
+  assert.equal(result.conflict, null);
+  assert.equal(result.renamed, "tag_food");
+  assert.deepEqual(result.afterRemoval, ["party"]);
+  const backup = await createEnvelope("synthetic label backup passphrase", result.ledger);
+  const restored = (await unlockEnvelope(backup.envelope, "synthetic label backup passphrase")).state;
+  assert.equal(app.call("validateBackupState", restored).valid, true);
+  const reloaded = app.call("normalizeState", restored);
+  assert.equal(reloaded.tags.some(tag => tag.name === "food"), false);
+  assert.deepEqual(reloaded.transactions[0].tags, ["party", "work", "meals"]);
+  assert.deepEqual(reloaded.transactions[1].tags, ["meals"]);
+  assert.equal(reloaded.transactions[0].category, "Dining");
+  assert.equal(reloaded.labelRules[0].phrase, "train ticket");
+  assert.deepEqual(app.call("normalizeState", state()).labelRules, []);
+});
+
+test("phrase matching has word boundaries, ignores generic phrases, and import suggestions require confirmation", () => {
+  const app = harness();
+  assert.equal(app.call("labelRuleMatches", { field: "description", phrase: "Cafe North" }, "Cafe Northbound"), false);
+  assert.equal(app.call("labelRuleMatches", { field: "description", phrase: "Cafe North" }, "UPI / CAFE-NORTH / Lunch"), true);
+  assert.equal(app.call("labelRuleMatches", { field: "description", phrase: "UPI payment 12345" }, "UPI payment 12345"), false);
+  assert.equal(app.call("labelRuleMatches", { field: "counterparty", phrase: "Cafe North" }, "Cafe North"), false);
+  assert.equal(app.call("labelRuleMatches", { field: "counterparty", phrase: "Cafe North" }, "other", ["CAFE North"]), true);
+  const before = state();
+  before.tags = [{ id: "tag_cafe", name: "coffee" }];
+  before.labelRules = [{ labelId: "tag_cafe", field: "description", phrase: "Cafe North" }];
+  const input = clone(example);
+  input.statements[0].transactions[0].description = "Cafe North";
+  const review = config(input);
+  const unreviewed = app.call("buildStatementImportPlan", input, before, review);
+  assert.deepEqual(unreviewed.nextState.transactions[0].tags, []);
+  review.sections[0].rows[0].labelIds = ["tag_cafe", "invented_nonmatching"];
+  const reviewed = app.call("buildStatementImportPlan", input, before, review);
+  assert.deepEqual(reviewed.nextState.transactions[0].tags, ["coffee"]);
+  reviewed.nextState.transactions[0].tags = [];
+  const repeated = app.call("buildStatementImportPlan", input, reviewed.nextState, review);
+  assert.equal(repeated.noChanges, true);
+  assert.deepEqual(repeated.nextState.transactions[0].tags, []);
+  const linkedInput = clone(input);
+  linkedInput.source.documentId = "synthetic-label-other-document";
+  linkedInput.source.documentFingerprint = null;
+  review.sections[0].rows[0].linkTransactionId = reviewed.nextState.transactions[0].id;
+  const linked = app.call("buildStatementImportPlan", linkedInput, reviewed.nextState, review);
+  assert.deepEqual(linked.nextState.transactions[0].tags, []);
+});
+
+test("clearing the last label in the transaction form does not restore keyword tags", () => {
+  const app = harness();
+  const inputs = { txType: "expense", txAmount: "80", txDescription: "Lunch", txAccount: "icici",
+    txCategory: "Food", txDate: "2026-10-05", txNote: "", txTags: "" };
+  app.context.document.querySelector = selector => ({ value: inputs[selector.slice(1)] });
+  app.context.labelState = JSON.stringify(state());
+  const result = JSON.parse(vm.runInContext(`(() => {
+    state = normalizeState(JSON.parse(labelState));
+    editingTransactionId = "saved";
+    const edited = transactionFromForm();
+    editingTransactionId = null;
+    const created = transactionFromForm();
+    return JSON.stringify({ edited, created });
+  })()`, app.context));
+  assert.deepEqual(result.edited.tags, []);
+  assert.ok(result.created.tags.includes("food"));
+});

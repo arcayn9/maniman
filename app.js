@@ -312,7 +312,12 @@ function validateBackupState(value) {
     if (typeof tag === "string") return;
     if (!record(tag)) return fail(path);
     optionalFields(tag, path, ["id", "name"], string); optionalFields(tag, path, ["id"], token); colors(tag, path);
+    if (tag.manualOnly !== undefined && typeof tag.manualOnly !== "boolean") fail(`${path}.manualOnly`);
     if (tag.keywords !== undefined && !(typeof tag.keywords === "string" || Array.isArray(tag.keywords) && tag.keywords.every(string))) fail(`${path}.keywords`);
+  });
+  list(value.labelRules, "labelRules", (rule, path) => {
+    if (!record(rule) || !token(rule.labelId) || !["description", "counterparty"].includes(rule.field) ||
+        typeof rule.phrase !== "string" || rule.phrase.length > 120 || !labelMatchPhrase(rule.phrase)) fail(path);
   });
   list(value.statementMappings, "statementMappings", (mapping, path) => {
     if (!record(mapping) || !id(mapping.key) || !token(mapping.accountId)) return fail(path);
@@ -732,6 +737,7 @@ function normalizeState(value = {}) {
     transactions,
     transactionCategories: normalizeTransactionCategories(value.transactionCategories || starter.transactionCategories),
     tags: normalizeTags(value.tags || starter.tags),
+    labelRules: Array.isArray(value.labelRules) ? value.labelRules : [],
     budgets: Array.isArray(value.budgets) ? value.budgets : starter.budgets,
     goals: Array.isArray(value.goals) ? value.goals : starter.goals,
     bills: Array.isArray(value.bills) ? value.bills : starter.bills,
@@ -904,13 +910,15 @@ function normalizeTransactionCategories(categories) {
 
 function normalizeTags(tags) {
   const byName = new Map();
-  [...DEFAULT_TAGS, ...tags].forEach((tag) => {
+  const savedIds = new Set(tags.map(tag => tag.id).filter(Boolean));
+  [...DEFAULT_TAGS.filter(tag => !savedIds.has(tag.id)), ...tags].forEach((tag) => {
     const name = cleanTagName(tag.name || tag);
     if (!name) return;
     byName.set(name, {
       id: tag.id || uid("tag"),
       name,
       color: tag.color || "#6b7280",
+      ...(tag.manualOnly ? { manualOnly: true } : {}),
       keywords: Array.isArray(tag.keywords) ? tag.keywords : normalizeKeywordInput(tag.keywords || "")
     });
   });
@@ -1199,7 +1207,7 @@ function renderTransactions() {
           </label>
           <label class="field span-4">
             <span class="field-label">Tags</span>
-            <input id="txTags" class="control" type="text" value="${editing ? escapeHtml((editing.tags || []).join(", ")) : ""}" placeholder="auto if empty">
+            <input id="txTags" class="control" type="text" value="${editing ? escapeHtml((editing.tags || []).join(", ")) : ""}" placeholder="${editing ? "Leave empty to remove all labels" : "Auto if empty"}">
           </label>
           <label class="field span-12">
             <span class="field-label">Note</span>
@@ -1212,6 +1220,7 @@ function renderTransactions() {
         ${editing ? renderSavedNarrationDetails(editing.id) : ""}
       </div></details>
 
+      ${renderLabelManager()}
       <article class="card">
         <div class="toolbar">
           <h2 class="card-title">Ledger</h2>
@@ -1982,7 +1991,201 @@ function bindDashboardEvents() {
   });
 }
 
+let labelReview = null;
+let lastLabelEdit = null;
+
+function labelMatchPhrase(value) {
+  const phrase = String(value || "").normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ") || "";
+  const generic = /^(payment|transfer|upi|imps|neft|rtgs|debit|credit|purchase|transaction|online|bank|to|from|ref|reference|[0-9]+)$/;
+  return phrase.split(" ").some(word => word && !generic.test(word)) ? phrase : "";
+}
+
+function labelRuleMatches(rule, description, counterparties = []) {
+  const phrase = labelMatchPhrase(rule.phrase);
+  if (!phrase) return false;
+  if (rule.field === "counterparty") return counterparties.some(value => labelMatchPhrase(value) === phrase);
+  return ` ${labelMatchPhrase(description)} `.includes(` ${phrase} `);
+}
+
+function statementLabelSuggestions(ledger, profile, row) {
+  if (!ledger.labelRules?.length) return [];
+  const counterparties = window.ManimanStatement.extractNarrationDetails(profile, row.description)
+    .filter(detail => detail.field === "counterparty").map(detail => detail.value);
+  const suggestions = new Map();
+  for (const rule of ledger.labelRules) {
+    const label = ledger.tags.find(item => item.id === rule.labelId);
+    if (label && !suggestions.has(label.id) && labelRuleMatches(rule, row.description, counterparties)) {
+      suggestions.set(label.id, { ...rule, label });
+    }
+  }
+  return [...suggestions.values()];
+}
+
+function renameOrCreateLabel(ledger, id, rawName) {
+  const name = cleanTagName(rawName);
+  const label = ledger.tags.find(tag => tag.id === id);
+  if (!name || name.length > 60 || ledger.tags.some(tag => tag.name === name && tag.id !== id) || id && !label) return null;
+  if (!label) {
+    const created = { id: uid("tag"), name, color: "#6b7280", keywords: [], manualOnly: true };
+    ledger.tags.push(created);
+    return created.id;
+  }
+  for (const tx of ledger.transactions) {
+    if (tx.tags?.includes(label.name)) tx.tags = [...new Set(tx.tags.map(tag => tag === label.name ? name : tag))];
+  }
+  label.name = name;
+  return id;
+}
+
+function changeTransactionLabels(ledger, labelId, ids, add) {
+  const label = ledger.tags.find(tag => tag.id === labelId);
+  if (!label) return [];
+  const changed = [];
+  for (const tx of ledger.transactions) {
+    const tags = tx.tags || [];
+    if (!ids.has(tx.id) || tags.includes(label.name) === add) continue;
+    tx.tags = add ? [...tags, label.name] : tags.filter(tag => tag !== label.name);
+    changed.push(tx.id);
+  }
+  return changed;
+}
+
+function labelReviewMatches(ledger, review) {
+  if (!review.phrase) return sortedTransactions(ledger.transactions);
+  const counterparties = new Map();
+  if (review.field === "counterparty") {
+    for (const observation of ledger.statementObservations || []) {
+      const entries = counterparties.get(observation.transactionId) || [];
+      for (const detail of observation.narrationDetails || []) {
+        if (detail.field === "counterparty") entries.push(detail.value);
+      }
+      counterparties.set(observation.transactionId, entries);
+    }
+  }
+  return sortedTransactions(ledger.transactions).filter(tx => labelRuleMatches(review, tx.description, counterparties.get(tx.id)));
+}
+
+function renderLabelManager() {
+  const review = labelReview;
+  const label = state.tags.find(item => item.id === review?.labelId);
+  const matches = review ? labelReviewMatches(state, review) : [];
+  const start = (review?.page || 0) * 30;
+  const displayed = matches.slice(start, start + 30);
+  return `<details class="card transaction-compose" ${review || lastLabelEdit ? "open" : ""}>
+    <summary>Manage labels</summary><div class="stack">
+    <form id="labelNameForm" class="filter-row">
+      <label class="field"><span class="field-label">Label name</span><input class="control" name="name" maxlength="60" required></label>
+      <button class="button ghost" type="submit" value="create">Create label</button>
+      ${label ? `<button class="button ghost" type="submit" value="rename">Rename ${escapeHtml(label.name)}</button>` : ""}
+    </form>
+    <form id="labelPreviewForm" class="filter-row">
+      <label class="field"><span class="field-label">Label</span><select name="label" class="control" required>
+        <option value="">Choose label</option>
+        ${state.tags.map(item => `<option value="${escapeHtml(item.id)}" ${item.id === label?.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
+      <label class="field"><span class="field-label">Match field</span><select name="field" class="control">
+        <option value="description">Description phrase</option><option value="counterparty" ${review?.field === "counterparty" ? "selected" : ""}>Counterparty</option>
+      </select></label>
+      <label class="field"><span class="field-label">Find similar transactions</span>
+        <input name="phrase" class="control" maxlength="120" value="${escapeHtml(review?.phrase || "")}" placeholder="Leave blank to browse all"></label>
+      <button class="button ghost" type="submit">Preview matches</button>
+    </form>
+    ${review && label ? `<div>
+      <p class="muted">${matches.length} matching transactions${review.phrase ? ` · ${review.field === "counterparty" ? "Counterparty" : "Description"} · ${escapeHtml(maskNarratedAccountNumbers(review.phrase))}` : ""}</p>
+      <div class="row-actions"><button class="button ghost small" id="selectLabelRows" type="button" ${displayed.length ? "" : "disabled"}>Select shown</button>
+      <span id="selectedLabelCount" aria-live="polite">${review.selected.size} selected</span></div>
+      <ul>${displayed.map(tx => `<li><label class="statement-review-check"><input type="checkbox" data-label-transaction="${escapeHtml(tx.id)}" ${review.selected.has(tx.id) ? "checked" : ""}>
+        ${formatDate(tx.date)} · ${formatMoney(tx.amount)} · ${escapeHtml(maskNarratedAccountNumbers(tx.description))}${tx.tags?.includes(label.name) ? " · labelled" : ""}</label></li>`).join("")}</ul>
+      <div class="row-actions">
+        <button class="button ghost small" data-label-page="-1" type="button" ${start ? "" : "disabled"}>Previous</button>
+        <button class="button ghost small" data-label-page="1" type="button" ${start + 30 < matches.length ? "" : "disabled"}>Next</button>
+        <button class="button small" type="button" data-change-label="add">Add label to selected</button>
+        <button class="button ghost small" type="button" data-change-label="remove">Remove label from selected</button>
+        ${review.phrase ? '<button class="button ghost small" type="button" id="saveLabelRule">Save for future suggestions</button>' : ""}
+      </div>
+    </div>` : ""}
+    ${lastLabelEdit ? '<button class="button ghost small" type="button" id="undoLabelEdit">Undo last bulk label edit</button>' : ""}
+    </div></details>`;
+}
+
+async function saveLabelChange(next, onSaved, message) {
+  if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+  const owner = captureVaultContext();
+  setVaultOperationBusy(true);
+  try {
+    await window.ManimanSecureStorage.save(next);
+    if (!vaultContextMatches(owner)) return;
+    state = next;
+    onSaved();
+    render();
+    syncEncryptedState();
+    showToast(message);
+  } catch (_) {
+    if (vaultContextMatches(owner)) showToast("Could not save label changes. The ledger is unchanged.");
+  } finally { setVaultOperationBusy(false); }
+}
+
+function bindLabelManager() {
+  document.querySelector("#labelNameForm")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const next = JSON.parse(JSON.stringify(state));
+    const id = renameOrCreateLabel(next, event.submitter?.value === "rename" ? labelReview.labelId : "",
+      new FormData(event.currentTarget).get("name"));
+    if (!id) return showToast("Choose a valid label name that is not already in use.");
+    saveLabelChange(next, () => {
+      labelReview = { labelId: id, field: "description", phrase: "", page: 0, selected: new Set() };
+    }, "Label saved.");
+  });
+  document.querySelector("#labelPreviewForm")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const phrase = String(form.get("phrase")).trim();
+    if (phrase && !labelMatchPhrase(phrase)) return showToast("Use a specific description phrase or counterparty.");
+    labelReview = { labelId: form.get("label"), field: form.get("field"), phrase, page: 0, selected: new Set() };
+    render();
+  });
+  const toggle = input => {
+    if (input.checked) labelReview.selected.add(input.dataset.labelTransaction);
+    else labelReview.selected.delete(input.dataset.labelTransaction);
+    document.querySelector("#selectedLabelCount").textContent = `${labelReview.selected.size} selected`;
+  };
+  document.querySelectorAll("[data-label-transaction]").forEach(input => input.addEventListener("change", () => toggle(input)));
+  document.querySelector("#selectLabelRows")?.addEventListener("click", () => {
+    document.querySelectorAll("[data-label-transaction]").forEach(input => { input.checked = true; toggle(input); });
+  });
+  document.querySelectorAll("[data-label-page]").forEach(button => button.addEventListener("click", () => {
+    labelReview.page += Number(button.dataset.labelPage);
+    render();
+  }));
+  document.querySelectorAll("[data-change-label]").forEach(button => button.addEventListener("click", () => {
+    const { labelId, selected } = labelReview;
+    const matching = new Set(labelReviewMatches(state, labelReview).map(tx => tx.id));
+    const eligible = new Set([...selected].filter(id => matching.has(id)));
+    const next = JSON.parse(JSON.stringify(state));
+    const add = button.dataset.changeLabel === "add";
+    const changed = changeTransactionLabels(next, labelId, eligible, add);
+    if (!changed.length) return showToast("No selected transactions need that label change.");
+    saveLabelChange(next, () => { lastLabelEdit = { labelId, changed, add }; },
+      `Updated labels on ${changed.length} transactions.`);
+  }));
+  document.querySelector("#undoLabelEdit")?.addEventListener("click", () => {
+    const { labelId, changed, add } = lastLabelEdit;
+    const next = JSON.parse(JSON.stringify(state));
+    changeTransactionLabels(next, labelId, new Set(changed), !add);
+    saveLabelChange(next, () => { lastLabelEdit = null; }, "Bulk label change undone.");
+  });
+  document.querySelector("#saveLabelRule")?.addEventListener("click", () => {
+    const { labelId, field, phrase } = labelReview;
+    const next = JSON.parse(JSON.stringify(state));
+    next.labelRules ||= [];
+    if (next.labelRules.some(rule => rule.labelId === labelId && rule.field === field &&
+        labelMatchPhrase(rule.phrase) === labelMatchPhrase(phrase))) return showToast("This suggestion rule is already saved.");
+    next.labelRules.push({ labelId, field, phrase });
+    saveLabelChange(next, () => {}, "Rule saved for future statement review.");
+  });
+}
+
 function bindTransactionEvents() {
+  bindLabelManager();
   const form = document.querySelector("#transactionForm");
   const type = document.querySelector("#txType");
   const category = document.querySelector("#txCategory");
@@ -2007,7 +2210,14 @@ function bindTransactionEvents() {
 
     if (editingTransactionId) {
       const index = state.transactions.findIndex((item) => item.id === editingTransactionId);
-      if (index >= 0) state.transactions[index] = { ...state.transactions[index], ...tx };
+      if (index >= 0) {
+        const label = state.tags.find(item => item.id === lastLabelEdit?.labelId);
+        if (label && Boolean(state.transactions[index].tags?.includes(label.name)) !== tx.tags.includes(label.name)) {
+          lastLabelEdit.changed = lastLabelEdit.changed.filter(id => id !== tx.id);
+          if (!lastLabelEdit.changed.length) lastLabelEdit = null;
+        }
+        state.transactions[index] = { ...state.transactions[index], ...tx };
+      }
       editingTransactionId = null;
       showToast("Entry updated.");
     } else {
@@ -2241,7 +2451,7 @@ function transactionFromForm() {
   const date = document.querySelector("#txDate").value;
   const note = document.querySelector("#txNote").value.trim();
   const explicitTags = normalizeTagInput(document.querySelector("#txTags").value);
-  const tags = explicitTags.length ? explicitTags : detectTags(`${description} ${category}`);
+  const tags = editingTransactionId || explicitTags.length ? explicitTags : detectTags(`${description} ${category}`);
 
   if (!amount || amount <= 0 || !description || !date || !accountId) {
     showToast("Fill the required entry fields.");
@@ -3219,6 +3429,7 @@ function confirmedStatementMappingAccount(currentState, key) {
 
 if (typeof window.addEventListener === "function") {
   window.addEventListener("maniman-vault-locked", clearStatementImport);
+  window.addEventListener("maniman-vault-locked", () => { labelReview = null; lastLabelEdit = null; });
   window.addEventListener("maniman-vault-locked", cancelPdfConversion);
 }
 
@@ -3553,6 +3764,11 @@ function renderStatementImportPreview() {
       transferHint += `<p class="muted">Possible ${transferDirectionLabel(row.direction)} ${row.direction === "debit" ? "to" : "from"} ${label}. ${hint.kind === "masked" ? "The masked ending matches. Confirm the account." : "The full account number matches."}</p>
         <button class="button ghost small" type="button" data-suggest-transfer="${rowKey}" data-suggest-account="${escapeHtml(suggestedAccount.id)}">Use ${label} for this transfer</button>`;
     }
+    const labelSuggestions = existingObservation || choice.linkTransactionId ? "" :
+      statementLabelSuggestions(state, input.source.profile, row).map(({ label, phrase, field }) =>
+        `<label class="statement-review-check"><input type="checkbox" data-review-label="${escapeHtml(label.id)}"
+          data-label-row="${rowKey}" ${choice.labelIds?.includes(label.id) ? "checked" : ""}>
+          ${escapeHtml(label.name)} · ${field === "counterparty" ? "Counterparty" : "Description"} matches ${escapeHtml(maskNarratedAccountNumbers(phrase))}</label>`).join("");
     const isTransfer = choice.type === "transfer" || candidates.some(tx => tx.id === choice.linkTransactionId && tx.type === "transfer") ||
       state.transactions.some(tx => existingObservation && tx.id === existingObservation.transactionId && tx.type === "transfer");
     if (!choice.linkTransactionId && choice.type === "transfer" &&
@@ -3563,7 +3779,7 @@ function renderStatementImportPreview() {
       <td>${escapeHtml(row.currency)} ${(row.amountMinor / (10 ** window.ManimanStatement.currencyExponent(row.currency))).toLocaleString(undefined, { minimumFractionDigits: window.ManimanStatement.currencyExponent(row.currency) })}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
       <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
         ${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
-        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? "Link other side: " : "Link: "}${escapeHtml(maskNarratedAccountNumbers(tx.description))}</option>`).join("")}</select>` : ""}${transferHint}`}</td></tr>`;
+        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? "Link other side: " : "Link: "}${escapeHtml(maskNarratedAccountNumbers(tx.description))}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
     <div class="card-header"><h2 class="card-title">Review statement JSON</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="Discard statement preview" title="Discard statement preview">${actionIcon("x")}</button></div>
@@ -3676,6 +3892,15 @@ function bindStatementImportEvents() {
     if (field !== "keepSeparate") row.keepSeparate = false;
     pending.reviewed = false;
     render();
+  }));
+  document.querySelectorAll("[data-review-label]").forEach(input => input.addEventListener("change", () => {
+    const [section, row] = input.dataset.labelRow.split(":").map(Number);
+    const choice = pending.sections[section].rows[row];
+    const checked = new Set(choice.labelIds);
+    if (input.checked) checked.add(input.dataset.reviewLabel);
+    else checked.delete(input.dataset.reviewLabel);
+    choice.labelIds = [...checked];
+    invalidateStatementReview(pending);
   }));
   document.querySelectorAll("[data-narration-field]").forEach(input => input.addEventListener("change", () => {
     const [sectionIndex, rowIndex] = input.dataset.narrationRow.split(":").map(Number);
@@ -3872,7 +4097,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
           fromAccountId = row.direction === "debit" ? account.id : other.id;
           toAccountId = row.direction === "debit" ? other.id : account.id;
         }
-        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: maskNarratedAccountNumbers(row.description), category: choice.type === "transfer" ? "Transfer" : "Other", accountId: fromAccountId, toAccountId, note: "", tags: [], billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
+        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: maskNarratedAccountNumbers(row.description), category: choice.type === "transfer" ? "Transfer" : "Other", accountId: fromAccountId, toAccountId, note: "", tags: balancesOnly ? [] : statementLabelSuggestions(currentState, input.source.profile, row).filter(({ label }) => choice.labelIds?.includes(label.id)).map(({ label }) => label.name), billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
         next.transactions.push(transaction);
         batch.createdTransactionIds.push(transaction.id);
       }
@@ -4335,7 +4560,7 @@ function detectTransferAccounts(text) {
 function detectTags(text) {
   const lower = String(text || "").toLowerCase();
   return state.tags
-    .filter((tag) => tag.keywords.some((keyword) => lower.includes(keyword.toLowerCase())) || lower.includes(tag.name.toLowerCase()))
+    .filter((tag) => !tag.manualOnly && (tag.keywords.some((keyword) => lower.includes(keyword.toLowerCase())) || lower.includes(tag.name.toLowerCase())))
     .map((tag) => tag.name)
     .slice(0, 5);
 }
