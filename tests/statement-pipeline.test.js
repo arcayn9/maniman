@@ -36,7 +36,20 @@ for (const scenario of [
   }
   const process = spawnSync(python, ["-m", "tools.statement_converter", input, ...(scenario.pdf ? [] : ["--text-input"]), "-o", output], { cwd: root, encoding: "utf8" });
   assert.equal(process.status, 0, process.stderr);
-  const source = JSON.parse(fs.readFileSync(output, "utf8"));
+  const cliSource = JSON.parse(fs.readFileSync(output, "utf8"));
+  let source = cliSource;
+  if (scenario.pdf) {
+    const desktopOutput = path.join(temp, "desktop-statement.json");
+    const desktop = spawnSync(python, ["-c", [
+      "import sys",
+      "from pathlib import Path",
+      "from tools.statement_converter.desktop import convert_for_review, load_profile, save_reviewed_json",
+      "save_reviewed_json(Path(sys.argv[2]), convert_for_review(Path(sys.argv[1]), load_profile()['id']))"
+    ].join("\n"), input, desktopOutput], { cwd: root, encoding: "utf8" });
+    assert.equal(desktop.status, 0, desktop.stderr);
+    source = JSON.parse(fs.readFileSync(desktopOutput, "utf8"));
+    assert.deepEqual(source, cliSource);
+  }
   const context = vm.createContext({ console, document: { addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; } }, setTimeout() {}, clearTimeout() {} });
   context.window = context;
   vm.runInContext(fs.readFileSync(path.join(root, "lib/statement-contract.js"), "utf8"), context);

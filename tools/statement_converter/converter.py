@@ -511,15 +511,19 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
 
 
 def convert_file(path: Path, *, text_input: bool = False, password: str | None = None,
-                 ocr: bool = False, currency: str | None = None, max_pages: int = MAX_PAGES) -> dict:
+                 ocr: bool = False, currency: str | None = None, max_pages: int = MAX_PAGES,
+                 required_profile: str | None = None, max_bytes: int = MAX_BYTES) -> dict:
     if path.is_symlink() or not path.is_file():
         raise ConversionError("Input must be a regular local file, not a symbolic link.")
-    if path.stat().st_size > MAX_BYTES:
-        raise ConversionError("Input exceeds the 25 MiB limit.")
+    limit = min(MAX_BYTES, max_bytes)
+    if path.stat().st_size > limit:
+        raise ConversionError(f"Input exceeds the {limit / (1024 * 1024):g} MiB limit.")
     with path.open("rb") as handle:
-        data = handle.read(MAX_BYTES + 1)
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ConversionError(f"Input exceeds the {limit / (1024 * 1024):g} MiB limit.")
     return convert_bytes(data, text_input=text_input, password=password, ocr=ocr,
-                         currency=currency, max_pages=max_pages)
+                         currency=currency, max_pages=max_pages, required_profile=required_profile)
 
 
 def convert_bytes(data: bytes, *, text_input: bool = False, password: str | None = None,
