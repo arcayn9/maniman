@@ -4,22 +4,52 @@ The converter reads a local PDF and writes a `maniman.statement` v1.0 JSON file.
 
 ## Desktop window
 
-From this checkout, launch the GUI with a Python 3.10+ environment that has both Tkinter and the pinned converter dependencies. The window was verified on macOS with Python 3.11 and Tk 8.6. Use the same interpreter to create the environment, install the dependencies and launch the window.
+### Launch after setup
+
+Open a terminal in the **Maniman project folder**, where `requirements-converter.lock` is located. In VS Code, use **Terminal → New Terminal** with the Maniman folder open. Run this command to open the **Maniman Statement Converter** window:
 
 ```sh
-python3 -c 'import tkinter; print(tkinter.TkVersion)'
-python3 -m venv .venv-converter-gui
-.venv-converter-gui/bin/python -m pip install -r requirements-converter.lock
-.venv-converter-gui/bin/python -m tools.statement_converter.gui
+.venv-converter-gui/tk311/bin/python -m tools.statement_converter.gui
 ```
 
-1. Choose **HDFC Bank — Savings** and select a local PDF. The picker supports the native-text layout described below.
-2. Enter the PDF password if needed and select **Convert PDF**. The window reports the verified row count or an error. You can cancel an active conversion.
-3. Select **Save JSON As…** and choose a new filename in a writable local folder. The output is plaintext and is created with owner-only permissions. Open the JSON in **Imports & review** to confirm the account and transaction treatments.
+If the path is missing, complete the one-time setup below. Use the same launch command each time you reopen the window.
 
-The window uses the shared strict profile registry. For this profile the limit is 25 MiB and 100 pages. It rejects incompatible or incomplete layouts. The app keeps pending PDFs, passwords and results on the computer and clears the result after saving. Installation requires the dependencies above. Conversion and export run offline.
+### One-time setup on macOS
 
-## Setup and commands
+1. **Check that your Python has Tk.** Run these commands in the project terminal. The check must print the Tk version, such as `8.6`.
+
+   ```sh
+   MANIMAN_GUI_PYTHON=python3
+   "$MANIMAN_GUI_PYTHON" -c 'import tkinter; print(tkinter.TkVersion)'
+   ```
+
+   If you see `No module named '_tkinter'`, select a different Python installation with Tk support and rerun the check. For example, if Anaconda is installed at `/opt/anaconda3`, use its Python:
+
+   ```sh
+   MANIMAN_GUI_PYTHON=/opt/anaconda3/bin/python3
+   "$MANIMAN_GUI_PYTHON" -c 'import tkinter; print(tkinter.TkVersion)'
+   ```
+
+2. **Install the converter dependencies.** After the Tk check succeeds, run this in the same terminal. The GUI requires Python 3.10 or later and was verified with Python 3.11 and Tk 8.6. The dependency install is the one-time online step.
+
+   ```sh
+   "$MANIMAN_GUI_PYTHON" -m venv .venv-converter-gui/tk311 &&
+     .venv-converter-gui/tk311/bin/python -m pip install -r requirements-converter.lock &&
+     .venv-converter-gui/tk311/bin/python -c 'import tkinter, pdfplumber; print(tkinter.TkVersion, pdfplumber.__version__)'
+   ```
+
+3. **Open the window.** Run the command under [Launch after setup](#launch-after-setup).
+
+### Convert and import a statement
+
+1. Select **HDFC Bank — Savings**, then click **Choose PDF…**. Use a PDF with selectable text and the supported HDFC layout. The limits are 25 MiB and 100 pages.
+2. Enter the PDF password if it has one, then click **Convert PDF**. Wait for the verified transaction count. If a protected PDF cannot be opened, re-enter its password and retry. Use **Cancel conversion** to stop an active job.
+3. Click **Save JSON As…** and choose a new filename in a writable local folder. The window enables this button after successful conversion. The file contains plaintext financial data and is created with owner-only permissions.
+4. Open Maniman’s **Imports & review**, click **Choose JSON, CSV or text file**, and select the exported JSON. Review the account, dates and transaction treatments before saving to the encrypted vault.
+
+Conversion and export run offline. The window clears the result after saving.
+
+## Command-line setup and commands
 
 Python 3.10 or later is required. Use a virtual environment to keep PDF dependencies local to this checkout:
 
