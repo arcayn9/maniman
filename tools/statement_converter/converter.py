@@ -25,9 +25,16 @@ import sys
 from typing import Any
 
 from .hdfc_savings import HdfcLayoutError, HdfcSavingsReader, PROFILE as HDFC_PROFILE
-from .icici_savings import IciciLayoutError, IciciSavingsReader, PROFILE as ICICI_PROFILE
+from .icici_savings import (
+    IciciLayoutError, IciciModeSavingsReader, IciciSavingsReader,
+    LAYOUT_PROFILES as ICICI_LAYOUTS, LOCAL_PROFILE as ICICI_LOCAL_PROFILE,
+    MODE_PROFILE as ICICI_MODE_PROFILE,
+)
 
-NATIVE_PROFILES = (HDFC_PROFILE, ICICI_PROFILE)
+NATIVE_READERS = ((HDFC_PROFILE, HdfcSavingsReader),
+                  (IciciSavingsReader.profile, IciciSavingsReader),
+                  (ICICI_MODE_PROFILE, IciciModeSavingsReader))
+NATIVE_PROFILES = tuple(profile for profile, _ in NATIVE_READERS) + (ICICI_LOCAL_PROFILE,)
 
 VERSION = "0.3.0"
 PROFILE = "generic-bank-columns-v1"
@@ -70,6 +77,10 @@ class PdfOpenError(ConversionError):
 
 class UnsupportedProfileError(ConversionError):
     """The input does not match the requested parser profile."""
+
+
+class IciciProfileError(ConversionError):
+    """Content-free ICICI layout or ledger validation details."""
 
 
 class SafeArgumentParser(argparse.ArgumentParser):
@@ -342,6 +353,9 @@ def parse_transaction(cells: list[str], fields: list[str | None], currency: str,
     running = parse_minor(row.get("balance", ""), currency, allow_empty=True)
     references = [{"type": "bank_reference", "value": row["reference"]}] if row.get("reference") else []
     rail = next((mode for mode in ("UPI", "IMPS", "NEFT", "RTGS") if re.search(r"\b" + mode + r"\b", description, re.I)), None)
+    hints = {"paymentRail": rail, "transactionApp": None, "counterparty": None}
+    if row.get("sourceMode"):
+        hints["sourceMode"] = row["sourceMode"]
     return {
         "observationId": f"{document_id}:p{location['page']}:r{location['row']}",
         "sourceTransactionId": None, "transactionDate": date,
@@ -349,7 +363,7 @@ def parse_transaction(cells: list[str], fields: list[str | None], currency: str,
         "valueDate": parse_date(row["valueDate"]) if row.get("valueDate") else None,
         "description": description, "direction": direction, "amountMinor": amount,
         "currency": currency, "runningBalanceMinor": running, "references": references,
-        "hints": {"paymentRail": rail, "transactionApp": None, "counterparty": None},
+        "hints": hints,
         "sourceLocation": location, "issues": [],
     }
 
@@ -373,6 +387,8 @@ def convert_pages(pages: list[str], fingerprint: str, extraction_method: str = "
                 continue
             new_fields = header_fields(raw_line)
             if new_fields:
+                if native_profile == ICICI_MODE_PROFILE:
+                    new_fields[-1] = "sourceMode"
                 fields, recognized = new_fields, True
                 value_post = value_post or fields == VALUE_POST_FIELDS
                 continue
@@ -397,7 +413,7 @@ def convert_pages(pages: list[str], fingerprint: str, extraction_method: str = "
                 reason = "currency_unknown"
             else:
                 try:
-                    cells = raw_line.split("\t") if native_profile == ICICI_PROFILE else split_cells(raw_line)
+                    cells = raw_line.split("\t") if native_profile in ICICI_LAYOUTS else split_cells(raw_line)
                     tx = parse_transaction(cells, fields, currency, location, document_id)
                     transactions.append(tx)
                 except ValueError as exc:
@@ -456,7 +472,8 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
     previous_columns = None
     reader, detected_profile = None, None
     try:
-        if len(document.pages) > max_pages:
+        page_count = len(document.pages)
+        if page_count > max_pages:
             raise ConversionError("PDF exceeds the configured page limit.")
         for index, page in enumerate(document.pages):
             estimated_pixels = float(page.width) * float(page.height) * (200 / 72) ** 2
@@ -488,8 +505,9 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
             else:
                 used_text = True
                 if index == 0:
-                    for profile, reader_class in ((HDFC_PROFILE, HdfcSavingsReader), (ICICI_PROFILE, IciciSavingsReader)):
-                        if required_profile and required_profile != profile:
+                    accepted = ICICI_LAYOUTS if required_profile == ICICI_LOCAL_PROFILE else (required_profile,)
+                    for profile, reader_class in NATIVE_READERS:
+                        if required_profile and profile not in accepted:
                             continue
                         reader = reader_class.start(page, text, parse_minor, parse_date)
                         if reader is not None:
@@ -498,17 +516,24 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
                     if required_profile and reader is None:
                         raise UnsupportedProfileError("The selected statement layout was not detected.")
                 if reader is not None:
-                    reader.consume(page)
+                    try:
+                        reader.consume(page)
+                    except IciciLayoutError as exc:
+                        raise IciciProfileError(f"Page {index + 1}: {exc}") from None
                 else:
                     text, previous_columns = ruled_value_post_page(page, text, previous_columns)
             pages.append(text)
             if sum(map(len, pages)) > MAX_CHARACTERS:
                 raise ConversionError("Extracted text exceeds the local resource limit.")
+            if isinstance(reader, IciciModeSavingsReader) and reader.ledger_ended:
+                break
         if reader is not None:
-            pages = reader.finish()
+            pages = reader.finish(page_count) if isinstance(reader, IciciModeSavingsReader) else reader.finish()
             if sum(map(len, pages)) > MAX_CHARACTERS:
                 raise ConversionError("Extracted text exceeds the local resource limit.")
-    except (HdfcLayoutError, IciciLayoutError) as exc:
+    except IciciLayoutError as exc:
+        raise IciciProfileError(str(exc)) from None
+    except HdfcLayoutError as exc:
         raise ConversionError(str(exc)) from None
     except ConversionError:
         raise

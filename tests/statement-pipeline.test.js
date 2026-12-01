@@ -11,8 +11,10 @@ for (const scenario of [
   { fixture: "synthetic-bank.txt", amounts: [80000, 2000000] },
   { fixture: "synthetic-value-post.txt", amounts: [12345, 50000] },
   { fixture: "hdfc-savings", pdf: true, profile: "hdfc-bank-columns-v1", layout: "layout.json", amounts: [50000, 20000, 12000, 12000, 100000, 4999] },
-  { fixture: "icici-savings", pdf: true, profile: "icici-savings-columns-v1", layout: "legacy.json", amounts: [12525, 3525, 1000, 1000] }
-]) test(`local converter ${scenario.fixture} flows through reviewed import, encrypted persistence, reload and undo`, async (t) => {
+  { fixture: "icici-savings", pdf: true, profile: "icici-savings-columns-v1", layout: "legacy.json", amounts: [12525, 3525, 1000, 1000] },
+  { fixture: "icici-savings", pdf: true, profile: "icici-savings-mode-columns-v1",
+    selection: "icici-savings-columns-v1", layout: "mode-columns.json", amounts: [15975, 6000, 1000, 200] }
+]) test(`local converter ${scenario.profile || scenario.fixture} flows through reviewed import, encrypted persistence, reload and undo`, async (t) => {
   const root = path.resolve(__dirname, "..");
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "maniman-pipeline-"));
   t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
@@ -46,7 +48,7 @@ for (const scenario of [
       "from pathlib import Path",
       "from tools.statement_converter.desktop import convert_for_review, save_reviewed_json",
       "save_reviewed_json(Path(sys.argv[2]), convert_for_review(Path(sys.argv[1]), sys.argv[3]))"
-    ].join("\n"), input, desktopOutput, scenario.profile], { cwd: root, encoding: "utf8" });
+    ].join("\n"), input, desktopOutput, scenario.selection || scenario.profile], { cwd: root, encoding: "utf8" });
     assert.equal(desktop.status, 0, desktop.stderr);
     source = JSON.parse(fs.readFileSync(desktopOutput, "utf8"));
     assert.deepEqual(source, cliSource);
@@ -110,6 +112,16 @@ for (const scenario of [
     assert.equal(repeated.noChanges, true);
     assert.deepEqual(repeated.nextState.transactions.map(tx => tx.amountMinor), scenario.amounts);
     assert.equal(restored.statementObservations[0].data.description, source.statements[0].transactions[0].description);
+  }
+  if (scenario.layout === "mode-columns.json") {
+    assert.equal(restored.statementObservations[1].data.hints.sourceMode, "MOBILE BANKING");
+    assert.equal(plan.nextState.transactions[1].paymentRail, "IMPS");
+    assert.equal(source.statements[0].balances.opening.amountMinor, 100000);
+    assert.equal(source.statements[0].balances.closing.amountMinor, 89225);
+    const observation = restored.statementObservations[1];
+    assert.deepEqual(Object.fromEntries(observation.narrationDetails.map(detail => [detail.field, detail.value])), {
+      paymentRail: "IMPS", reference: "000123456789"
+    });
   }
   context.batchId = plan.batch.id;
   const undone = JSON.parse(vm.runInContext('JSON.stringify(undoStatementImportBatch(JSON.parse(restored), batchId))', context));
