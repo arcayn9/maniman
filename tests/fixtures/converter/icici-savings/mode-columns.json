@@ -1,0 +1,44 @@
+{
+  "columns": ["DATE", "MODE**", "PARTICULARS", "DEPOSITS", "WITHDRAWALS", "BALANCE"],
+  "boundaries": [25, 86, 178, 395, 472, 549, 625],
+  "metadata": [
+    "ICICI Bank | Invented test statement",
+    "Page 1 of 3",
+    "Summary of Accounts held under Cust ID: XXXX0000",
+    "ACCOUNT DETAILS - INR",
+    "Savings A/c XXXX1357 892.25",
+    "Statement of Transactions in Savings Account Number: XXXX1357 in INR",
+    "for the period January 1, 2026 - January 31, 2026"
+  ],
+  "footer": "www.icici.bank.in Dial your Bank synthetic support",
+  "pages": [
+    {
+      "headers": true, "headerFills": true, "pageStamp": false,
+      "tableTop": 210, "headerBottom": 229, "tableBottom": 360,
+      "bodyRules": [250, 316],
+      "segments": [
+        {"top": 242, "cells": ["01-01-2026", "", "B/F", "", "", "1,000.00"]},
+        {"top": 263, "columnOffsets": {"0": 12, "4": 12, "5": 12},
+         "cells": ["01-01-2026", "", "SYNTHETIC SHOP / ACCOUNT\n000012341234 order 44 | sample\nJanuary order 2", "", "159.75", "840.25"]},
+        {"top": 335, "cells": ["01-01-2026", "MOBILE BANKING", "SYNTHETIC REFUND", "60.00", "", "900.25"]}
+      ]
+    },
+    {
+      "headers": true, "headerFills": true, "pageStamp": false,
+      "tableTop": 100, "headerBottom": 119, "tableBottom": 172,
+      "metadata": ["ICICI Bank", "Page 2 of 3"],
+      "segments": [
+        {"top": 140, "cells": ["04-01-2026", "", "SYNTHETIC PAYMENT", "", "10.00", "890.25"]}
+      ]
+    },
+    {
+      "headers": false, "headerFills": false, "bodyVertical": false, "pageStamp": false,
+      "tableTop": 108, "tableBottom": 210, "bodyRules": [26, 168],
+      "metadata": ["ICICI Bank", "Page 3 of 3"],
+      "segments": [
+        {"top": 128, "cells": ["07-01-2026", "", "SYNTHETIC REFUND", "2.00", "", "892.25"]},
+        {"top": 188, "cells": ["31-01-2026", "", "Closing Balance", "", "", "892.25"]}
+      ]
+    }
+  ]
+}

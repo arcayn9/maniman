@@ -24,14 +24,19 @@ def render_pdf(layout: dict) -> bytes:
         xs = [x + page.get("columnOffset", 0) for x in layout["boundaries"]]
         for i, value in enumerate(page.get("metadata", layout["metadata"])):
             text(30, 42 + i * 16, value)
-        text(550, 42, f"Page No : {number}")
+        if page.get("pageStamp", True):
+            text(550, 42, f"Page No : {number}")
         top, bottom = page.get("tableTop", 235), page.get("tableBottom", 620)
         header_bottom = page.get("headerBottom", top + 20)
         vertical_bottom = bottom if page.get("bodyVertical", True) else header_bottom
-        for x in xs:
-            commands.append(f"{x} {842-vertical_bottom} m {x} {842-top} l S")
+        if page.get("headerFills"):
+            for left, right in zip(xs, xs[1:]):
+                commands.append(f"0.7 g {left + 1} {842-header_bottom} {right-left-2} {header_bottom-top} re f 0 g")
+        else:
+            for x in xs:
+                commands.append(f"{x} {842-vertical_bottom} m {x} {842-top} l S")
         rules = [] if page.get("legendOnly") else [top, bottom]
-        for y in rules + ([header_bottom] if page["headers"] else []) + page.get("bodyRules", []):
+        for y in rules + ([header_bottom] if page["headers"] and not page.get("headerFills") else []) + page.get("bodyRules", []):
             commands.append(f"{xs[0]} {842-y} m {xs[-1]} {842-y} l S")
         if page["headers"]:
             for x, label in zip(xs, layout["columns"]):
@@ -42,7 +47,8 @@ def render_pdf(layout: dict) -> bytes:
                 for line, part in enumerate(value.split("\n")):
                     if part:
                         padding = page.get("columnPadding", [3] * 7)[column]
-                        text(x + padding, segment["top"] + line * 12, part)
+                        offset = segment.get("columnOffsets", {}).get(str(column), 0)
+                        text(x + padding, segment["top"] + offset + line * 12, part)
         for line, value in enumerate(page.get("summary", [])):
             text(30, 660 + line * 14, value)
         text(30, 804, layout["footer"], 7)

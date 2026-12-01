@@ -42,7 +42,7 @@ If the path is missing, complete the one-time setup below. Use the same launch c
 
 ### Convert and import a statement
 
-1. Select **HDFC Bank — Savings** or **ICICI Bank — Savings**, then click **Choose PDF…**. Use a selectable-text PDF with the corresponding [HDFC](#hdfc-date--narration-bank-table-profile) or [ICICI](#icici-savings-seven-column-bank-table) layout. The limits are 25 MiB and 100 pages.
+1. Select **HDFC Bank — Savings** or **ICICI Bank — Savings**, then click **Choose PDF…**. Choose a selectable-text PDF matching a layout below. The ICICI selection detects the seven- and six-column layouts. The limits are 25 MiB and 100 pages.
 2. Enter the PDF password if it has one, then click **Convert PDF**. Wait for the verified transaction count. If a protected PDF cannot be opened, re-enter its password and retry. Use **Cancel conversion** to stop an active job.
 3. Click **Save JSON As…** and choose a new filename in a writable local folder. The window enables this button after successful conversion. The file contains plaintext financial data and is created with owner-only permissions.
 4. Open Maniman’s **Imports & review**, click **Choose JSON, CSV or text file**, and select the exported JSON. Review the account, dates and transaction treatments before saving to the encrypted vault.
@@ -79,9 +79,9 @@ The converter refuses an existing output path and creates a new output file with
 
 ## Supported profile and limits
 
-The converter has four deterministic profiles: **generic-bank-columns-v1**,
-**value-post-grid-v1**, **hdfc-bank-columns-v1** and **icici-savings-columns-v1**. These are tested layouts,
-not universal HDFC/ICICI/SBI/card support. The generic profile recognizes explicit
+The converter has five deterministic profiles: **generic-bank-columns-v1**,
+**value-post-grid-v1**, **hdfc-bank-columns-v1**, **icici-savings-columns-v1** and
+**icici-savings-mode-columns-v1**. The generic profile recognizes explicit
 headers separated by pipes, tabs or two or more spaces:
 
 ```text
@@ -165,13 +165,25 @@ The local `icici-savings-columns-v1` profile requires an ICICI Savings statement
 S No. | Transaction Date | Cheque Number | Transaction Remarks | Withdrawal Amount (INR) | Deposit Amount (INR) | Balance (INR)
 ```
 
-The reader maps amounts by header labels, preserves cheque references and keeps wrapped narration together. It checks printed serials and running balances across pages. A balance-only line does not create a movement. A dated B/F can establish an opening balance. The final running balance is the last observed balance until the statement supplies an explicit closing anchor. The six-column Date/Mode/Particulars template awaits a representative native-text PDF before activation.
+The reader maps amounts by header labels, preserves cheque references and keeps wrapped narration together. It checks printed serials and running balances across pages. A balance-only line does not create a movement. A dated B/F can establish an opening balance. The final running balance is the last observed balance until the statement supplies an explicit closing anchor.
 
 For an explicit CLI selection:
 
 ```sh
 .venv-converter/bin/python -m tools.statement_converter private-statements/statement.pdf --profile icici-savings-columns-v1 -o private-statements/statement.json
 ```
+
+### ICICI Savings six-column bank table
+
+The `icici-savings-mode-columns-v1` profile recognizes this ledger after the separate account summary:
+
+```text
+Date | Mode | Particulars | Deposits | Withdrawals | Balance
+```
+
+The reader maps amounts by label, retains the printed Mode as source evidence when present, and groups wrapped Particulars within row boundaries. It checks printed page numbering and running balances. A B/F dated at the start of the period can establish the opening balance. A labelled, reconciled closing row dated at the end can establish the closing balance. The layout was verified on invented native-text PDFs based on the masked first-page design. Verify your own statement's totals in Maniman before committing the import.
+
+The desktop **ICICI Bank — Savings** selection detects this profile automatically. The CLI accepts `--profile icici-savings-mode-columns-v1` for this layout or `--profile icici-savings` to detect either ICICI layout.
 
 ## Implementation and validation
 

@@ -12,7 +12,7 @@ import unittest
 from helpers.hdfc_savings_pdf import render_pdf
 from tools.statement_converter.converter import ConversionError, UnsupportedProfileError, convert_bytes
 from tools.statement_converter.desktop import convert_for_review, load_profiles, save_reviewed_json
-from tools.statement_converter.icici_savings import PROFILE, header_map
+from tools.statement_converter.icici_savings import MODE_PROFILE, PROFILE, header_map
 
 FIXTURE = Path(__file__).parent / "fixtures/converter/icici-savings/legacy.json"
 LEGACY = json.loads(FIXTURE.read_text())
@@ -114,3 +114,108 @@ class IciciConverterTests(unittest.TestCase):
         ]}]
         with self.assertRaises(UnsupportedProfileError):
             convert_bytes(render_pdf(layout), required_profile=PROFILE)
+
+
+@unittest.skipUnless(importlib.util.find_spec("pdfplumber"), "optional PDF dependency unavailable")
+class IciciModeConverterTests(unittest.TestCase):
+    layout = json.loads(FIXTURE.with_name("mode-columns.json").read_text())
+
+    def test_printed_page_count_and_balance_chain_scale_to_65_pages(self):
+        layout = deepcopy(self.layout)
+        layout["metadata"][1] = "Page 1 of 65"
+        layout["pages"] = layout["pages"][:1]
+        for page_number in range(2, 66):
+            balance_minor = 90025 + 101 * (page_number - 1)
+            page = {
+                "headers": True, "headerFills": True, "pageStamp": False,
+                "tableTop": 108, "headerBottom": 127, "tableBottom": 180,
+                "metadata": ["ICICI Bank", f"Page {page_number} of 65"],
+                "segments": [{"top": 145, "cells": [
+                    "04-01-2026", "", "INVENTED CREDIT", "1.01", "",
+                    f"{balance_minor // 100}.{balance_minor % 100:02d}",
+                ]}],
+            }
+            layout["pages"].append(page)
+        result = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+        rows = result["statements"][0]["transactions"]
+        self.assertEqual(result["source"]["pageCount"], 65)
+        self.assertEqual(len(rows), 66)
+        self.assertEqual(rows[-1]["sourceLocation"]["page"], 65)
+        self.assertEqual(rows[-1]["runningBalanceMinor"], 96489)
+
+    def test_detects_filled_headers_and_reconciles_rows_across_both_continuation_styles(self):
+        pdf = render_pdf(self.layout)
+        payload = convert_bytes(pdf, required_profile=MODE_PROFILE)
+        self.assertEqual(payload, convert_bytes(pdf))
+        self.assertEqual(payload["source"]["profile"], MODE_PROFILE)
+        self.assertEqual(payload["source"]["pageCount"], 3)
+        section = payload["statements"][0]
+        self.assertEqual(section["account"], {"kind": "savings", "maskedIdentifier": "XXXX1357", "currency": "INR"})
+        self.assertEqual(section["period"]["start"], "2026-01-01")
+        self.assertEqual(section["period"]["end"], "2026-01-31")
+        self.assertEqual(section["extraction"]["transactionRowCount"], 4)
+        self.assertEqual(section["extraction"]["status"], "complete")
+        self.assertEqual(section["balances"]["opening"]["amountMinor"], 100000)
+        self.assertEqual(section["balances"]["closing"]["amountMinor"], 89225)
+        transactions = section["transactions"]
+        self.assertEqual(
+            [(t["sourceLocation"]["page"], t["direction"], t["amountMinor"], t["runningBalanceMinor"]) for t in transactions],
+            [(1, "debit", 15975, 84025), (1, "credit", 6000, 90025),
+             (2, "debit", 1000, 89025), (3, "credit", 200, 89225)],
+        )
+        self.assertEqual(transactions[0]["description"],
+                         "SYNTHETIC SHOP / ACCOUNT 000012341234 order 44 | sample January order 2")
+        self.assertEqual(transactions[0]["transactionDate"], transactions[1]["transactionDate"])
+        self.assertEqual([t["hints"].get("sourceMode") for t in transactions],
+                         [None, "MOBILE BANKING", None, None])
+        self.assertIsNone(transactions[1]["hints"]["paymentRail"])
+        self.assertEqual(transactions[1]["references"], [])
+
+    def test_desktop_uses_existing_icici_selection_for_both_layouts(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "invented.pdf"
+            source.write_bytes(render_pdf(self.layout))
+            self.assertEqual(convert_for_review(source, PROFILE)["source"]["profile"], MODE_PROFILE)
+            with self.assertRaises(UnsupportedProfileError):
+                convert_for_review(source, HDFC)
+            source.write_bytes(render_pdf(LEGACY))
+            self.assertEqual(convert_for_review(source, PROFILE)["source"]["profile"], PROFILE)
+
+    def test_missing_pages_or_balance_mismatch_fail_without_sensitive_diagnostics(self):
+        for path, bad_value, message in [
+            ((1, 0, 5), "123.45", "Page 2: ICICI running balances do not reconcile"),
+            ((2, 1, 5), "123.45", "Page 3: The ICICI closing balance"),
+            ((0, 1, 0), "31-02-2026", "Page 1: An ICICI date or monetary cell is invalid"),
+            ((0, 1, 3), "1.00", "Page 1: An ICICI row has missing remarks or ambiguous debit and credit"),
+        ]:
+            with self.subTest(path=path):
+                layout = deepcopy(self.layout)
+                page, row, column = path
+                layout["pages"][page]["segments"][row]["cells"][column] = bad_value
+                with self.assertRaisesRegex(ConversionError, message) as failed:
+                    convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+                self.assertNotIn(bad_value, str(failed.exception))
+        layout = deepcopy(self.layout)
+        layout["pages"].pop()
+        with self.assertRaisesRegex(ConversionError, "printed page count does not match"):
+            convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+
+    def test_last_transaction_balance_stays_an_observation_and_narration_cannot_supply_page_count(self):
+        layout = deepcopy(self.layout)
+        layout["pages"][-1]["segments"].pop()
+        section = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)["statements"][0]
+        self.assertIsNone(section["balances"]["closing"])
+        self.assertEqual(section["transactions"][-1]["runningBalanceMinor"], 89225)
+        for metadata in [layout["metadata"], *(page.get("metadata", []) for page in layout["pages"])]:
+            metadata[:] = [line for line in metadata if not line.startswith("Page ")]
+        layout["pages"][0]["segments"][1]["cells"][2] = "Invented reference Page 1 of 3"
+        with self.assertRaisesRegex(ConversionError, "no verified printed page count"):
+            convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+
+    def test_uncertain_headerless_continuation_does_not_discard_unattached_remarks(self):
+        layout = deepcopy(self.layout)
+        layout["pages"][2]["segments"].insert(0, {
+            "top": 90, "cells": ["", "", "INVENTED ORPHAN REMARKS 451", "", "", ""],
+        })
+        with self.assertRaisesRegex(ConversionError, "Unverified content precedes"):
+            convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
