@@ -16,7 +16,10 @@ function harness() {
     clearTimeout() {}
   });
   context.window = context;
-  context.addEventListener = (event, handler) => { events[event] = handler; };
+  context.addEventListener = (event, handler) => {
+    const previous = events[event];
+    events[event] = () => { previous?.(); handler(); };
+  };
   vm.runInContext(fs.readFileSync(path.join(root, "lib/statement-contract.js"), "utf8"), context);
   vm.runInContext(fs.readFileSync(path.join(root, "app.js"), "utf8"), context);
   return {
@@ -464,4 +467,114 @@ test("confirming another statement with the same closing balance preserves share
   const undoFirst = app.call("undoStatementImportBatch", linked.nextState, first.batch.id);
   assert.equal(app.call("accountBalance", "icici", undoFirst), 9200);
   assert.deepEqual(undoFirst.accounts[0].balanceCheckpoints[0].statementBatchIds, [linked.batch.id]);
+});
+
+function draftTransferReview() {
+  const input = clone(example);
+  const section = input.statements[0];
+  section.transactions.push({
+    ...section.transactions[0], observationId: "synthetic-credit", direction: "credit",
+    runningBalanceMinor: 1000000, sourceLocation: { page: 1, row: 2 }
+  });
+  section.balances.closing.amountMinor = 1000000;
+  section.extraction.transactionRowCount = 2;
+  const review = config(input);
+  review.transferAccountDrafts = [{
+    account: { id: "draft-other", name: "Synthetic other", categoryId: "acctcat_savings", currency: "INR",
+      bankAccountNumber: "00012345", openingBalance: null, balanceCheckpoints: [] },
+    owned: true
+  }];
+  for (const row of review.sections[0].rows) Object.assign(row, { type: "transfer", toAccountId: "draft-other" });
+  return { input, review };
+}
+
+test("one owned-account draft serves both directions and survives encrypted restore and undo", async () => {
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage");
+  const app = harness();
+  const { input, review } = draftTransferReview();
+  const before = state();
+  before.accounts[1].bankAccountNumber = "123412345";
+  const plan = app.call("buildStatementImportPlan", input, before, review);
+  assert.equal(plan.valid, true, JSON.stringify(plan.errors));
+  assert.deepEqual(plan.batch.createdAccountIds, ["draft-other"]);
+  assert.deepEqual(plan.nextState.transactions.map(tx => [tx.accountId, tx.toAccountId]), [
+    ["icici", "draft-other"], ["draft-other", "icici"]
+  ]);
+  assert.equal(before.accounts.length, 2);
+  const encrypted = await createEnvelope("synthetic passphrase", plan.nextState);
+  const restored = await unlockEnvelope(encrypted.envelope, "synthetic passphrase");
+  const ledger = app.call("prepareBackupState", restored.state);
+  assert.equal(ledger.accounts.at(-1).bankAccountNumber, "00012345");
+  assert.equal(ledger.accounts.at(-1).openingBalance, null);
+  const undo = existing => app.call("undoStatementImportBatch", existing, plan.batch.id);
+  assert.equal(undo(ledger).accounts.length, 2);
+  const edited = clone(ledger);
+  edited.accounts.at(-1).name = "Edited";
+  assert.equal(undo(edited).accounts.at(-1).name, "Edited");
+  const reused = clone(ledger);
+  reused.transactions.push({ ...ledger.transactions[0], id: "manual", importBatchId: "", statementOrigin: null, statementEvidence: [] });
+  assert.equal(undo(reused).accounts.at(-1).id, "draft-other");
+  assert.equal(undo(reused).transactions.length, 1);
+  const supported = clone(ledger);
+  const surviving = { ...supported.statementObservations[0], id: "later-credit", accountId: "draft-other" };
+  supported.statementObservations.push(surviving);
+  supported.transactions[0].statementEvidence.push(surviving.id);
+  assert.equal(undo(supported).accounts.at(-1).id, "draft-other");
+  assert.equal(undo(supported).transactions.length, 1);
+  const checkpoint = clone(ledger);
+  checkpoint.accounts.at(-1).balanceCheckpoints.push({ id: "later-anchor", date: "2026-11-01", balance: 0, source: "manual" });
+  assert.equal(undo(checkpoint).accounts.at(-1).id, "draft-other");
+  const legacy = clone(ledger);
+  delete legacy.importBatches[0].transferAccountSnapshots;
+  assert.equal(undo(legacy).accounts.length, 3);
+});
+
+test("draft restrictions are checked while unused drafts never enter the ledger", () => {
+  const app = harness();
+  const { input, review } = draftTransferReview();
+  const before = state();
+  const plan = () => app.call("buildStatementImportPlan", input, before, review);
+  const draft = review.transferAccountDrafts[0];
+  draft.owned = false;
+  assert.match(plan().errors.join(" "), /confirm you own/);
+  draft.owned = true;
+  draft.account.currency = "USD";
+  assert.match(plan().errors.join(" "), /currency/);
+  draft.account.currency = "INR";
+  before.accounts[1].bankAccountNumber = draft.account.bankAccountNumber;
+  assert.match(plan().errors.join(" "), /choose the existing account/);
+  review.sections[0].rows[0].toAccountId = "icici";
+  assert.match(plan().errors.join(" "), /different owned account/);
+  review.sections[0].rows[0].toAccountId = "hdfc";
+  review.sections[0].rows[1].toAccountId = "hdfc";
+  const result = plan();
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  assert.deepEqual(result.batch.createdAccountIds, []);
+  assert.equal(result.nextState.accounts.length, 2);
+  const repeated = app.call("buildStatementImportPlan", input, result.nextState, config(input));
+  assert.equal(repeated.noChanges, true);
+});
+
+test("failed encrypted save keeps the review and retry commits the draft once", async () => {
+  const app = harness();
+  const { input, review } = draftTransferReview();
+  app.context.fixture = JSON.stringify({ seed: state(), review: { ...review, document: input } });
+  let saves = 0;
+  app.context.ManimanSecureStorage = {
+    isUnlocked: () => true, save: async () => {
+      if (++saves === 1) throw Error("Synthetic storage failure");
+    }
+  };
+  vm.runInContext("const prepared = JSON.parse(fixture); state = prepared.seed; pendingStatementImport = prepared.review; render = showToast = syncEncryptedState = () => {};", app.context);
+  await vm.runInContext("commitPendingStatementImport()", app.context);
+  assert.equal(vm.runInContext("state.accounts.length", app.context), 2);
+  assert.match(vm.runInContext("pendingStatementImport.error", app.context), /Encrypted save failed/);
+  await vm.runInContext("commitPendingStatementImport()", app.context);
+  assert.equal(vm.runInContext("state.accounts.length", app.context), 3);
+  assert.equal(vm.runInContext("state.transactions.length", app.context), 2);
+  assert.equal(vm.runInContext("pendingStatementImport", app.context), null);
+  vm.runInContext("pendingStatementImport = prepared.review;", app.context);
+  app.events["maniman-vault-locked"]();
+  assert.equal(vm.runInContext("pendingStatementImport", app.context), null);
+  assert.equal(saves, 2);
 });

@@ -128,7 +128,7 @@ Count a financial event once while retaining its source evidence.
 
 1. For each preview row, choose its confirmed treatment: a new expense, new income, transfer to another owned account, or a link to an existing transaction.
 2. For a suspected duplicate, inspect the offered existing-transaction candidates and choose a link only when it is the same event. Equal date and amount alone do not prove a duplicate.
-3. For an owned-account transfer, select the other account and verify direction. Review credit-card repayments, refunds, lending and split recoveries individually rather than treating all credits as income.
+3. For an owned-account transfer, select the receiver for a debit or the sender for a credit. If you own the missing account, choose Create owned account. Reuse its draft on other rows and save it with the reviewed transfers. Review credit-card repayments, refunds, lending and split recoveries individually rather than treating all credits as income.
 4. Use the debit/credit bulk actions only after checking exceptions. Move through every page with the arrow icons. Inspect warnings. Compare the current checkpoint, the statement closing balance and the projected balance. Select a closing balance to use it as a checkpoint.
 5. Tick the completed-review checkbox and select Save reviewed statement to encrypted vault. Check the saved/linked/skipped counts, then use Transactions to refine categories, tags and notes.
 
