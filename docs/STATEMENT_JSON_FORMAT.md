@@ -40,6 +40,8 @@ References are arrays of `{type, value}` with string values, preserving leading 
 
 For the native HDFC bank-table profile (`hdfc-bank-columns-v1`), Maniman derives narration details during app review. Supported details include an explicit payment rail, reference, counterparty, UPI ID, IFSC and masked bank account or card endings. Positional rules require the expected token format and surrounding fields. Conflicting or unsupported details stay blank.
 
+For six-column ICICI Savings (`icici-savings-mode-columns-v1`), the same review displays explicit UPI, IMPS and ACH markers, proposed names and UPI IDs from supported slash-delimited rows, proposed references following `MMT/IMPS` or `BIL/INFT`, and labelled masked bank account endings. Variable trailing narration stays available in the original text.
+
 The encrypted vault stores these details beside the original observation, with the field, displayed value, rule version, status and start/end offsets into the original narration. Offsets use JavaScript string indices and recover the matching substring. Bank account and card endings store only the masked display value in the added details. Confirming a detail changes its status to `user_confirmed`. Original statement identity, source metadata and financial fields stay intact. The statement JSON format stays at version 1.0.
 
 ## Row accounting and incomplete extraction

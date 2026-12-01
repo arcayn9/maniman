@@ -13,6 +13,7 @@ from unittest.mock import patch
 from helpers.hdfc_savings_pdf import render_pdf
 from tools.statement_converter.converter import ConversionError, UnsupportedProfileError, convert_bytes
 from tools.statement_converter.desktop import convert_for_review, load_profiles, save_reviewed_json
+from tools.statement_converter.gui import ConversionJob
 from tools.statement_converter.icici_savings import MODE_PROFILE, PROFILE, header_map
 
 FIXTURE = Path(__file__).parent / "fixtures/converter/icici-savings/legacy.json"
@@ -166,7 +167,7 @@ class IciciModeConverterTests(unittest.TestCase):
         self.assertEqual(len(rows), 65)
         self.assertEqual(rows[-1]["sourceLocation"]["page"], 64)
         self.assertEqual(rows[-1]["runningBalanceMinor"], 96388)
-        self.assertIsNone(section["balances"]["closing"])
+        self.assertEqual(section["balances"]["closing"], {"amountMinor": 96388, "date": "2026-01-31", "position": "end"})
         self.assertNotIn("SUPPLEMENT", json.dumps(section))
         self.assertNotIn("unreadable", json.dumps(section))
 
@@ -196,7 +197,7 @@ class IciciModeConverterTests(unittest.TestCase):
         self.assertEqual(result["source"]["pageCount"], 4)
         self.assertEqual(section["extraction"]["transactionRowCount"], 3)
         self.assertEqual(section["transactions"][-1]["runningBalanceMinor"], 89025)
-        self.assertIsNone(section["balances"]["closing"])
+        self.assertEqual(section["balances"]["closing"]["amountMinor"], 89025)
         self.assertNotIn("SUPPLEMENT", json.dumps(section))
 
     def test_footer_after_last_visible_rule_ignores_its_cells(self):
@@ -208,8 +209,46 @@ class IciciModeConverterTests(unittest.TestCase):
                 result = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
                 section = result["statements"][0]
                 self.assertEqual(section["extraction"]["transactionRowCount"], 4)
-                self.assertIsNone(section["balances"]["closing"])
+                self.assertEqual(section["balances"]["closing"]["amountMinor"], 89225)
                 self.assertEqual(section["transactions"][-1]["runningBalanceMinor"], 89225)
+
+    def test_unlabelled_row_19_ends_the_ledger_only_when_all_amounts_match(self):
+        layout = deepcopy(self.layout)
+        layout["metadata"][1] = "Page 1 of 4"
+        layout["pages"][1]["metadata"][1] = "Page 2 of 4"
+        final_table = layout["pages"][2]
+        final_table["metadata"][1] = "Page 3 of 4"
+        final_table["tableBottom"] = 750
+        final_table["bodyRules"] = [130 + 34 * index for index in range(18)]
+        final_table["segments"] = [{
+            "top": 120 + 34 * index,
+            "cells": ["07-01-2026", "", "INVENTED CREDIT", "2.00", "", f"{892 + 2 * index}.25"],
+        } for index in range(18)]
+        footer = {"top": 732, "cells": ["", "", "", "96.00", "169.75", "926.25"]}
+        final_table["segments"].append(footer)
+        layout["pages"].append({"headers": False, "pageStamp": False, "legendOnly": True,
+                                "metadata": ["INVENTED SUPPLEMENT", "Page 1 of 4"], "segments": []})
+
+        for mode in ("", "TOTAL", "T O T A L"):
+            with self.subTest(mode=mode):
+                footer["cells"][1] = mode
+                result = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+                section = result["statements"][0]
+                self.assertEqual(result["source"]["pageCount"], 4)
+                self.assertEqual(section["extraction"]["transactionRowCount"], 21)
+                self.assertEqual(section["transactions"][-1]["runningBalanceMinor"], 92625)
+                self.assertEqual(section["balances"]["closing"]["amountMinor"], 92625)
+
+        footer["cells"][1] = ""
+        for column, replacement in [(3, "95.99"), (4, ""), (5, "926.26")]:
+            with self.subTest(column=column):
+                cells = footer["cells"][:]
+                footer["cells"][column] = replacement
+                with self.assertRaisesRegex(ConversionError, "Page 3: An ICICI transaction row is missing its date") as error:
+                    convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)
+                self.assertIn("Table row 19 on this page, about 86% down from the top.", str(error.exception))
+                self.assertIn("Columns with text:", str(error.exception))
+                footer["cells"] = cells
 
     def test_wrapped_total_word_remains_part_of_the_transaction(self):
         layout = deepcopy(self.layout)
@@ -224,6 +263,19 @@ class IciciModeConverterTests(unittest.TestCase):
         section = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)["statements"][0]
         self.assertEqual(section["transactions"][2]["description"], "TOTAL")
         self.assertEqual(section["extraction"]["transactionRowCount"], 4)
+
+    def test_first_brought_forward_row_anchors_opening_when_postings_start_later(self):
+        for date_cell in ("", "02-01-2026"):
+            with self.subTest(date_cell=date_cell):
+                layout = deepcopy(self.layout)
+                opening, *first_movements = layout["pages"][0]["segments"]
+                opening["cells"][0] = date_cell
+                for movement in first_movements:
+                    movement["cells"][0] = "02-01-2026"
+                section = convert_bytes(render_pdf(layout), required_profile=MODE_PROFILE)["statements"][0]
+                self.assertEqual(section["balances"]["opening"], {"amountMinor": 100000, "date": "2026-01-01", "position": "start"})
+                self.assertEqual(section["extraction"]["transactionRowCount"], 4)
+                self.assertEqual(section["extraction"]["status"], "complete")
 
     def test_detects_filled_headers_and_reconciles_rows_across_both_continuation_styles(self):
         pdf = render_pdf(self.layout)
@@ -250,7 +302,7 @@ class IciciModeConverterTests(unittest.TestCase):
         self.assertEqual(transactions[0]["transactionDate"], transactions[1]["transactionDate"])
         self.assertEqual([t["hints"].get("sourceMode") for t in transactions],
                          [None, "MOBILE BANKING", None, None])
-        self.assertIsNone(transactions[1]["hints"]["paymentRail"])
+        self.assertEqual(transactions[1]["hints"]["paymentRail"], "IMPS")
         self.assertEqual(transactions[1]["references"], [])
 
     def test_desktop_uses_existing_icici_selection_for_both_layouts(self):
@@ -263,12 +315,41 @@ class IciciModeConverterTests(unittest.TestCase):
             source.write_bytes(render_pdf(LEGACY))
             self.assertEqual(convert_for_review(source, PROFILE)["source"]["profile"], PROFILE)
 
+    def test_failed_row_location_reaches_desktop_worker_and_cli_without_source_text(self):
+        layout = deepcopy(self.layout)
+        cells = layout["pages"][1]["segments"][0]["cells"]
+        cells[2] = "PRIVATE-SYNTHETIC-NOTE\nTOTAL"
+        cells[5] = "890.25\n123.45"
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "private-synthetic-filename.pdf"
+            output = Path(directory) / "unused.json"
+            source.write_bytes(render_pdf(layout))
+            job = ConversionJob(source, load_profiles()[PROFILE], None)
+            try:
+                self.assertTrue(job.receiver.poll(10), "desktop worker did not return the failure")
+                payload, message = job.result()
+            finally:
+                job.close()
+            cli = subprocess.run([sys.executable, "-m", "tools.statement_converter", str(source),
+                                  "--profile", MODE_PROFILE, "-o", str(output)], capture_output=True, text=True)
+            self.assertIsNone(payload)
+            self.assertEqual(cli.returncode, 1)
+            self.assertEqual(cli.stderr.strip(), f"Conversion failed: {message}")
+            self.assertFalse(output.exists())
+
+        self.assertIn("Page 2: An ICICI monetary cell is invalid.", message)
+        self.assertIn("Table row 1 on this page, about 16% down from the top.", message)
+        self.assertIn("Balance: 2 text lines.", message)
+        self.assertIn("TOTAL seen in Particulars.", message)
+        for value in (source.name, "PRIVATE-SYNTHETIC-NOTE", "04-01-2026", "890.25", "123.45"):
+            self.assertNotIn(value, message)
+
     def test_missing_pages_or_balance_mismatch_fail_without_sensitive_diagnostics(self):
         for path, bad_value, message in [
             ((1, 0, 5), "123.45", "Page 2: ICICI running balances do not reconcile"),
             ((2, 1, 5), "123.45", "Page 3: The ICICI closing balance"),
             ((0, 1, 0), "31-02-2026", "Page 1: An ICICI transaction date is invalid"),
-            ((0, 1, 3), "1.00", "Page 1: An ICICI row has missing remarks or ambiguous debit and credit"),
+            ((0, 1, 3), "1.00", "Page 1: An ICICI transaction has ambiguous debit and credit"),
         ]:
             with self.subTest(path=path):
                 layout = deepcopy(self.layout)

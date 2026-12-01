@@ -115,9 +115,13 @@ for (const scenario of [
   }
   if (scenario.layout === "mode-columns.json") {
     assert.equal(restored.statementObservations[1].data.hints.sourceMode, "MOBILE BANKING");
-    assert.equal(plan.nextState.transactions[1].paymentRail, "");
+    assert.equal(plan.nextState.transactions[1].paymentRail, "IMPS");
     assert.equal(source.statements[0].balances.opening.amountMinor, 100000);
     assert.equal(source.statements[0].balances.closing.amountMinor, 89225);
+    const observation = restored.statementObservations[1];
+    assert.deepEqual(Object.fromEntries(observation.narrationDetails.map(detail => [detail.field, detail.value])), {
+      paymentRail: "IMPS", reference: "000123456789"
+    });
   }
   context.batchId = plan.batch.id;
   const undone = JSON.parse(vm.runInContext('JSON.stringify(undoStatementImportBatch(JSON.parse(restored), batchId))', context));

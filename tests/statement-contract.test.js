@@ -208,3 +208,35 @@ test("narration rules omit competing values, unlabelled fragments and malformed 
   const text = "IMPS-123456789012-EXAMPLE | UTR: SYNT12345678 | IFSC: SYNT0001234";
   assert.deepEqual(parse(text).map(detail => detail.field), ["paymentRail", "ifsc"]);
 });
+
+test("ICICI narration exposes bounded slash-delimited evidence and masked account endings", () => {
+  const profile = "icici-savings-mode-columns-v1";
+  const cases = [
+    ["UPI/Invented Stores/demo.45@okbank/Order 500/BankAccountXXXX5678/122344556677",
+      { paymentRail: "UPI", counterparty: "Invented Stores", vpa: "demo.45@okbank", accountEnding: "••••5678" }],
+    ["UPI/Bank Account/demo@bank/Rent/Bank Account XXXXXXXX4321", { paymentRail: "UPI", vpa: "demo@bank", accountEnding: "••••4321" }],
+    ["UPI/987654321/demo@bank/900.00", { paymentRail: "UPI", vpa: "demo@bank" }],
+    ["MMT / IMPS / 000123456789 / Cash Transfer / Invented Trader", { paymentRail: "IMPS", reference: "000123456789" }],
+    ["BIL/INFT/011234567890/CC BillPay-2006/Self", { reference: "011234567890" }],
+    ["ACH INVENTED 2026121234567890", { paymentRail: "ACH" }],
+    ["UPI/Invented/Bank Account XXXX1111/Bank Account XXXX2222/87654321", { paymentRail: "UPI" }],
+    ["UPI/Invented/demo@bank@else/1234.00", { paymentRail: "UPI" }],
+    ["invoice 400.00 and 009912341234, remittance pending", {}]
+  ];
+  for (const [text, expected] of cases) {
+    const details = contract.extractNarrationDetails(profile, text);
+    assert.deepEqual(Object.fromEntries(details.map(({ field, value }) => [field, value])), expected);
+    assert.equal(contract.validNarrationDetails(details, text), true);
+    assert.deepEqual(contract.extractNarrationDetails("icici-savings-columns-v1", text), []);
+    for (const detail of details) {
+      assert.match(detail.rule, /^icici-.+-v1$/);
+      const evidence = text.slice(detail.start, detail.end);
+      if (detail.field === "accountEnding") assert.equal(detail.value, "••••" + evidence.slice(-4));
+      else assert.equal(detail.value, evidence);
+      if (detail.field === "counterparty" || detail.field === "vpa" || detail.field === "reference") {
+        assert.equal(detail.status, "suggested");
+      }
+      assert.equal(contract.validNarrationDetails([{ ...detail, start: detail.start + 1 }], text), false);
+    }
+  }
+});

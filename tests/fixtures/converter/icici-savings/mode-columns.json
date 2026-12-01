@@ -20,7 +20,7 @@
         {"top": 242, "cells": ["01-01-2026", "", "B/F", "", "", "1,000.00"]},
         {"top": 263, "columnOffsets": {"0": 12, "4": 12, "5": 12},
          "cells": ["01-01-2026", "", "SYNTHETIC SHOP / ACCOUNT\n000012341234 order 44 | sample\nJanuary order 2", "", "159.75", "840.25"]},
-        {"top": 335, "cells": ["01-01-2026", "MOBILE BANKING", "SYNTHETIC REFUND", "60.00", "", "900.25"]}
+        {"top": 335, "cells": ["01-01-2026", "MOBILE BANKING", "MMT/IMPS/000123456789/Invented refund", "60.00", "", "900.25"]}
       ]
     },
     {
