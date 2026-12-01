@@ -1,6 +1,7 @@
 config.js
 project_docs
 .venv-converter/
+.venv-converter-gui/
 __pycache__/
 *.py[cod]
 .DS_Store

@@ -2,6 +2,23 @@
 
 The converter reads a local PDF and writes a `maniman.statement` v1.0 JSON file. PDF passwords, extraction, and optional OCR stay on the user's computer. There are no network requests, telemetry, or AI/model calls in this implementation. An ordinary output JSON file is sensitive plaintext; select it in Maniman's local import preview and manage its retention separately.
 
+## Desktop window
+
+From this checkout, launch the GUI with a Python 3.10+ environment that has both Tkinter and the pinned converter dependencies. The window was verified on macOS with Python 3.11 and Tk 8.6. Use the same interpreter to create the environment, install the dependencies and launch the window.
+
+```sh
+python3 -c 'import tkinter; print(tkinter.TkVersion)'
+python3 -m venv .venv-converter-gui
+.venv-converter-gui/bin/python -m pip install -r requirements-converter.lock
+.venv-converter-gui/bin/python -m tools.statement_converter.gui
+```
+
+1. Choose **HDFC Bank — Savings** and select a local PDF. The picker supports the native-text layout described below.
+2. Enter the PDF password if needed and select **Convert PDF**. The window reports the verified row count or an error. You can cancel an active conversion.
+3. Select **Save JSON As…** and choose a new filename in a writable local folder. The output is plaintext and is created with owner-only permissions. Open the JSON in **Imports & review** to confirm the account and transaction treatments.
+
+The window uses the shared strict profile registry. For this profile the limit is 25 MiB and 100 pages. It rejects incompatible or incomplete layouts. The app keeps pending PDFs, passwords and results on the computer and clears the result after saving. Installation requires the dependencies above. Conversion and export run offline.
+
 ## Setup and commands
 
 Python 3.10 or later is required. Use a virtual environment to keep PDF dependencies local to this checkout:
