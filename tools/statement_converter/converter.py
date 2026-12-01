@@ -480,7 +480,8 @@ def read_pdf_pages(data: bytes, password: str | None, ocr: bool, max_pages: int,
                 raise ConversionError("PDF page exceeds the local rendering/layout pixel limit.")
             text = page.extract_text(layout=True) or ""
             large_scan = any(image.get("width", 0) * image.get("height", 0) >= page.width * page.height * 0.5 for image in page.images)
-            if not text.strip() or (large_scan and len(text.strip()) < 200):
+            after_icici_totals = isinstance(reader, IciciModeSavingsReader) and reader.totals_seen
+            if not after_icici_totals and (not text.strip() or (large_scan and len(text.strip()) < 200)):
                 if required_profile:
                     raise UnsupportedProfileError("This profile requires selectable text on every page.")
                 if reader is not None:

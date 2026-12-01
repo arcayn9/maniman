@@ -38,6 +38,8 @@ def render_pdf(layout: dict) -> bytes:
         rules = [] if page.get("legendOnly") else [top, bottom]
         for y in rules + ([header_bottom] if page["headers"] and not page.get("headerFills") else []) + page.get("bodyRules", []):
             commands.append(f"{xs[0]} {842-y} m {xs[-1]} {842-y} l S")
+        for start, end in page.get("shadedRows", []):
+            commands.append(f"0.85 g {xs[0]} {842-end} {xs[-1]-xs[0]} {end-start} re f 0 g")
         if page["headers"]:
             for x, label in zip(xs, layout["columns"]):
                 for line, part in enumerate(label.split("\n")):
