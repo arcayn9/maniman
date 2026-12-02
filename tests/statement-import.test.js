@@ -62,6 +62,104 @@ function config(document = example) {
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
+test("metadata renames preserve seeded IDs, references, and unchanged import ownership after reload", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", {
+    ...state(),
+    budgets: [{ id: "budget", category: "Other", limit: 100 }],
+    bills: [{ id: "bill", category: "Other", accountId: "icici", amount: 15 }],
+    labelRules: [{ labelId: "tag_food", field: "description", phrase: "example grocer" }],
+    transactions: [{ id: "income", type: "income", accountId: "icici", date: "2026-10-05", amount: 10, category: "Other" }]
+  });
+  const review = config();
+  review.sections[0].rows[0].labelIds = ["tag_food"];
+  const imported = app.call("buildStatementImportPlan", example, ledger, review);
+  assert.equal(imported.valid, true);
+  const renamed = app.call("buildMetadataEdit", imported.nextState, "transactionCategories", "cat_other_expense",
+    { name: "Unsorted expenses", type: "expense", color: "#445566", keywords: "uncategorized" }).next;
+  const retagged = app.call("buildMetadataEdit", renamed, "tags", "tag_food",
+    { name: "meals", color: "#345678", keywords: "coffee, lunch", autoTag: true }).next;
+  const restored = app.call("prepareBackupState", retagged);
+  assert.equal(restored.transactionCategories.find(item => item.id === "cat_other_expense").name, "Unsorted expenses");
+  assert.equal(restored.transactionCategories.some(item => item.type === "expense" && item.name === "Other"), false);
+  assert.equal(restored.transactions[0].category, "Other");
+  assert.equal(restored.transactions[1].category, "Unsorted expenses");
+  assert.equal(restored.budgets[0].category, "Unsorted expenses");
+  assert.equal(restored.bills[0].category, "Unsorted expenses");
+  assert.deepEqual(restored.transactions[1].tags, ["meals"]);
+  assert.equal(restored.labelRules[0].labelId, "tag_food");
+  assert.equal(restored.tags.some(item => item.name === "food"), false);
+  assert.deepEqual(restored.statementObservations, imported.nextState.statementObservations);
+  assert.equal(app.call("undoStatementImportBatch", restored, imported.batch.id).transactions.length, 1);
+
+  const another = clone(example);
+  another.source.documentId = "synthetic-new-import";
+  assert.equal(app.call("buildStatementImportPlan", another, restored, config(another)).nextState.transactions.at(-1).category,
+    "Unsorted expenses");
+  assert.match(app.call("buildMetadataEdit", restored, "transactionCategories", "cat_other_expense",
+    { name: "Unsorted expenses", type: "income", color: "#445566" }).error, /current type/);
+  assert.match(app.call("buildMetadataEdit", restored, "tags", "tag_food",
+    { name: "COMMUTE", color: "#445566" }).error, /already in use/);
+  restored.transactionCategories.push({ id: "custom", type: "expense", name: "Custom spending", color: "#445566", keywords: [] });
+  assert.equal(app.call("buildMetadataEdit", restored, "transactionCategories", "custom",
+    { name: "Custom income", type: "income", color: "#445566" }).next.transactionCategories.find(item => item.id === "custom").type, "income");
+  restored.bills[0].category = "Custom spending";
+  assert.match(app.call("buildMetadataEdit", restored, "transactionCategories", "custom",
+    { name: "Custom income", type: "income", color: "#445566" }).error, /current type/);
+});
+
+test("editing account metadata retains bank numbers and checkpoints and blocks incompatible reclassification", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", state());
+  Object.assign(ledger.accounts[0], { bankAccountNumber: "0001234567", balanceCheckpoints: [
+    { id: "checkpoint", date: "2026-10-01", position: "end", balance: 35 }
+  ] });
+  const changes = { name: "Main renamed", color: "#112233", categoryId: "acctcat_savings" };
+  const edited = app.call("buildMetadataEdit", ledger, "accounts", "icici", changes).next;
+  assert.equal(edited.accounts[0].id, "icici");
+  assert.equal(edited.accounts[0].name, "Main renamed");
+  assert.equal(edited.accounts[0].bankAccountNumber, "0001234567");
+  assert.deepEqual(edited.accounts[0].balanceCheckpoints, ledger.accounts[0].balanceCheckpoints);
+  assert.match(app.call("buildMetadataEdit", ledger, "accounts", "icici",
+    { ...changes, categoryId: "acctcat_cash" }).error, /retain the saved account number/);
+  const category = app.call("buildMetadataEdit", edited, "accountCategories", "acctcat_savings",
+    { name: "Bank accounts", color: "#334455", kind: "payment" }).next;
+  const restored = app.call("normalizeState", category);
+  assert.equal(restored.accountCategories.find(item => item.id === "acctcat_savings").name, "Bank accounts");
+  assert.equal(restored.accountCategories.some(item => item.name === "Savings Account"), false);
+});
+
+test("bulk category and tag edits guard filtered entries and undo only memberships and values that still match", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", state());
+  ledger.transactions = [
+    { id: "expense", type: "expense", accountId: "icici", date: "2026-10-05", amount: 5, note: "original",
+      description: "Coffee shop", category: "Food", tags: ["travel"], statementEvidence: ["source"] },
+    { id: "transfer", type: "transfer", accountId: "hdfc", toAccountId: "icici", date: "2026-10-05", amount: 7,
+      description: "Coffee reimbursement", category: "Transfer", tags: [] },
+    { id: "not-matching", type: "income", accountId: "icici", date: "2026-09-02", amount: 15, description: "Coffee" }
+  ];
+  const view = { scope: "month", account: "icici", query: "coffee", type: "all", tag: "all" };
+  const options = { expense: "cat_groceries", addTag: "tag_food", removeTag: "tag_travel" };
+  assert.match(app.call("buildLedgerBulkPlan", ledger, view, ["expense", "not-matching"], options).error, /selected entries changed/);
+  const plan = app.call("buildLedgerBulkPlan", ledger, view, ["expense", "transfer"], options);
+  assert.equal(plan.changes.length, 2);
+  const staged = app.call("applyLedgerBulkChanges", ledger, plan.changes);
+  assert.equal(staged.next.transactions[0].category, "Groceries");
+  assert.deepEqual(staged.next.transactions[0].tags, ["food"]);
+  assert.deepEqual(staged.next.transactions[0].statementEvidence, ["source"]);
+  assert.equal(staged.next.transactions[1].category, "Transfer");
+  assert.deepEqual(staged.next.transactions[1].tags, ["food"]);
+  Object.assign(staged.next.transactions[0], { category: "Health", note: "later edit", tags: ["food", "commute"] });
+  staged.next.transactions[1].tags = ["travel"];
+  const undone = app.call("applyLedgerBulkChanges", staged.next, plan.changes, true);
+  assert.equal(undone.next.transactions[0].category, "Health");
+  assert.equal(undone.next.transactions[0].note, "later edit");
+  assert.deepEqual(undone.next.transactions[0].tags, ["commute", "travel"]);
+  assert.deepEqual(undone.next.transactions[1].tags, ["travel"]);
+  assert.deepEqual(ledger.transactions[0].tags, ["travel"]);
+});
+
 function narratedTransfer(direction, { date = direction === "debit" ? "2026-10-05" : "2026-10-08",
   id = "000123456789", treatment = "transfer", description } = {}) {
   const input = clone(example);

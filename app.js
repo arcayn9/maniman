@@ -65,6 +65,8 @@ const defaultLedgerView = Object.freeze({ scope: "month", month: "", query: "", 
   tag: "all", sort: "date", direction: "desc", page: 0 });
 let ledgerView = { ...defaultLedgerView };
 let manageTagsOpen = false;
+let ledgerBulk = null;
+let lastLedgerBulk = null;
 let expenseRange = { mode: "month" };
 let expenseDetail = null;
 let selectedActivityAccountId = "";
@@ -731,7 +733,8 @@ function normalizeState(value = {}) {
   const accountCategories = normalizeAccountCategories(value.accountCategories || starter.accountCategories);
   const legacyWallets = Array.isArray(value.wallets) ? value.wallets : null;
   const accounts = normalizeAccounts(value.accounts || legacyWallets || starter.accounts, accountCategories);
-  const transactions = normalizeTransactions(value.transactions || starter.transactions, accounts);
+  const transactionCategories = normalizeTransactionCategories(value.transactionCategories || starter.transactionCategories);
+  const transactions = normalizeTransactions(value.transactions || starter.transactions, accounts, transactionCategories);
 
   const next = {
     version: 4,
@@ -739,7 +742,7 @@ function normalizeState(value = {}) {
     accountCategories,
     accounts,
     transactions,
-    transactionCategories: normalizeTransactionCategories(value.transactionCategories || starter.transactionCategories),
+    transactionCategories,
     tags: normalizeTags(value.tags || starter.tags),
     labelRules: Array.isArray(value.labelRules) ? value.labelRules : [],
     budgets: Array.isArray(value.budgets) ? value.budgets : starter.budgets,
@@ -759,7 +762,7 @@ function normalizeState(value = {}) {
 
   next.budgets = next.budgets.map((budget) => ({
     id: budget.id || uid("budget"),
-    category: budget.category || "Other",
+    category: budget.category || unassignedCategory("expense", transactionCategories),
     limit: Number(budget.limit || 0)
   }));
 
@@ -777,7 +780,7 @@ function normalizeState(value = {}) {
     name: bill.name || "Bill",
     amount: Number(bill.amount || 0),
     dueDay: clamp(Number(bill.dueDay || 1), 1, 31),
-    category: bill.category || "Bills",
+    category: bill.category || transactionCategoryName("cat_bills", transactionCategories),
     accountId: bill.accountId || bill.walletId || next.accounts[0]?.id || "",
     paidMonths: Array.isArray(bill.paidMonths) ? bill.paidMonths : []
   })).filter((bill) => bill.amount > 0);
@@ -787,7 +790,8 @@ function normalizeState(value = {}) {
 
 function normalizeAccountCategories(categories) {
   const byName = new Map();
-  [...DEFAULT_ACCOUNT_CATEGORIES, ...categories].forEach((category) => {
+  const savedIds = new Set(categories.map(category => category.id));
+  [...DEFAULT_ACCOUNT_CATEGORIES.filter(category => !savedIds.has(category.id)), ...categories].forEach((category) => {
     const name = category.name || "Account Category";
     byName.set(name.toLowerCase(), {
       id: category.id || uid("acctcat"),
@@ -869,7 +873,7 @@ function normalizeBalanceCheckpoints(checkpoints) {
   return Array.from(byKey.values()).sort(compareCheckpointsAsc);
 }
 
-function normalizeTransactions(transactions, accounts) {
+function normalizeTransactions(transactions, accounts, categories) {
   const defaultAccountId = accounts[0]?.id || "";
   return (Array.isArray(transactions) ? transactions : []).map((tx) => {
     const type = tx.type === "income" || tx.type === "transfer" ? tx.type : "expense";
@@ -878,7 +882,7 @@ function normalizeTransactions(transactions, accounts) {
       type,
       amount: Math.abs(Number(tx.amount || 0)),
       description: tx.description || (type === "transfer" ? "Transfer" : "Transaction"),
-      category: type === "transfer" ? "Transfer" : tx.category || defaultCategory(type),
+      category: type === "transfer" ? "Transfer" : tx.category || defaultCategory(type, categories),
       accountId: tx.accountId || tx.walletId || defaultAccountId,
       toAccountId: type === "transfer" ? tx.toAccountId || "" : "",
       date: tx.date || todayIso(),
@@ -898,7 +902,8 @@ function normalizeTransactions(transactions, accounts) {
 
 function normalizeTransactionCategories(categories) {
   const byKey = new Map();
-  [...DEFAULT_TRANSACTION_CATEGORIES, ...categories].forEach((category) => {
+  const savedIds = new Set(categories.map(category => category.id));
+  [...DEFAULT_TRANSACTION_CATEGORIES.filter(category => !savedIds.has(category.id)), ...categories].forEach((category) => {
     const type = category.type === "income" ? "income" : "expense";
     const name = category.name || "Other";
     byKey.set(`${type}:${name.toLowerCase()}`, {
@@ -1265,6 +1270,7 @@ function renderTransactions() {
             </select>
           </div>
           <p class="muted ledger-count" id="ledgerResultCount" role="status">${ledgerResultCount(result)}</p>
+          <div id="ledgerBulkPanel">${renderLedgerBulkPanel(result)}</div>
           <div id="transactionList" data-transaction-context="ledger">${renderLedgerResults(result)}</div>
         </div>
       </article>
@@ -1275,15 +1281,8 @@ function renderTransactions() {
 const LEDGER_PAGE_SIZE = 50;
 
 function buildLedgerResult(transactions, month, view) {
-  const bounds = view.scope === "all" ? null : calendarMonthBounds(month);
+  const rows = filterLedgerTransactions(transactions, month, view);
   const accountId = view.account === "all" ? "" : view.account;
-  const query = view.query.trim().toLowerCase();
-  const rows = transactions.filter(tx =>
-    (!bounds || tx.date >= bounds.start && tx.date <= bounds.end) &&
-    (view.type === "all" || tx.type === view.type) &&
-    (!accountId || tx.accountId === accountId || tx.toAccountId === accountId) &&
-    matchesLedgerTag(tx, view.tag) &&
-    (!query || `${tx.description} ${tx.category} ${tx.note} ${(tx.tags || []).join(" ")}`.toLowerCase().includes(query)));
   const direction = view.direction === "asc" ? 1 : -1;
   const signedAmount = tx => transactionAmountDisplay(tx, accountId).sign === "-" ? -tx.amount : tx.amount;
   rows.sort((a, b) => {
@@ -1297,10 +1296,29 @@ function buildLedgerResult(transactions, month, view) {
   return { rows: rows.slice(start, start + LEDGER_PAGE_SIZE), count, start, page, accountId };
 }
 
+function filterLedgerTransactions(transactions, month, view) {
+  const bounds = view.scope === "all" ? null : calendarMonthBounds(month);
+  const accountId = view.account === "all" ? "" : view.account;
+  const query = view.query.trim().toLowerCase();
+  return transactions.filter(tx =>
+    (!bounds || tx.date >= bounds.start && tx.date <= bounds.end) &&
+    (view.type === "all" || tx.type === view.type) &&
+    (!accountId || tx.accountId === accountId || tx.toAccountId === accountId) &&
+    matchesLedgerTag(tx, view.tag) &&
+    (!query || `${tx.description} ${tx.category} ${tx.note} ${(tx.tags || []).join(" ")}`.toLowerCase().includes(query)));
+}
+
 function currentLedgerResult() {
   const month = state.settings.selectedMonth;
   if (ledgerView.scope === "month" && ledgerView.month !== month) ledgerView.page = 0;
   ledgerView.month = month;
+  const key = ledgerBulkKey();
+  if (ledgerBulk && ledgerBulk.key !== key) {
+    ledgerBulk.key = key;
+    ledgerBulk.selected.clear();
+    ledgerBulk.preview = null;
+    ledgerBulk.error = "";
+  }
   const result = buildLedgerResult(state.transactions, month, ledgerView);
   ledgerView.page = result.page;
   return result;
@@ -1313,7 +1331,7 @@ function ledgerResultCount(result) {
 }
 
 function renderLedgerResults(result) {
-  return `<div class="ledger-table-wrap">${renderLedgerTable(result.rows, result.accountId, ledgerView)}</div>
+  return `<div class="ledger-table-wrap">${renderLedgerTable(result.rows, result.accountId, ledgerView, ledgerBulk?.selected)}</div>
     ${result.count > LEDGER_PAGE_SIZE ? `<nav class="row-actions ledger-pagination" aria-label="Ledger pages">
       <button class="button ghost small" type="button" data-ledger-page="-1" ${result.page === 0 ? "disabled" : ""}>Previous</button>
       <span>Page ${result.page + 1} of ${Math.ceil(result.count / LEDGER_PAGE_SIZE)}</span>
@@ -1325,6 +1343,112 @@ function matchesLedgerTag(tx, filter) {
   if (filter === "all") return true;
   const tags = tx.tags || [];
   return filter === "none" ? !tags.some(Boolean) : tags.includes(filter.slice(4));
+}
+
+function ledgerBulkKey() {
+  return JSON.stringify([ledgerView.scope, ledgerView.scope === "month" ? state.settings.selectedMonth : "",
+    ledgerView.query.trim().toLowerCase(), ledgerView.type, ledgerView.account, ledgerView.tag]);
+}
+
+function buildLedgerBulkPlan(ledger, view, selected, options) {
+  const categoryByType = new Map();
+  for (const type of ["income", "expense"]) {
+    if (!options[type]) continue;
+    const category = ledger.transactionCategories.find(item => item.id === options[type] && item.type === type);
+    if (!category) return { error: "A category changed. Choose it again." };
+    categoryByType.set(type, category);
+  }
+  const added = ledger.tags.find(tag => tag.id === options.addTag);
+  const removed = ledger.tags.find(tag => tag.id === options.removeTag);
+  if (options.addTag && !added || options.removeTag && !removed) return { error: "A tag changed. Choose it again." };
+  if (added && added.id === removed?.id) return { error: "Choose different tags to add and remove." };
+  const rows = filterLedgerTransactions(ledger.transactions, ledger.settings.selectedMonth, view);
+  const ids = new Set(selected);
+  const matched = rows.filter(tx => ids.has(tx.id));
+  if (!matched.length || matched.length !== ids.size) return { error: "The selected entries changed. Select matching entries again." };
+  const changes = [];
+  for (const tx of matched) {
+    const category = categoryByType.get(tx.type);
+    const previous = category && category.name !== tx.category ?
+      ledger.transactionCategories.find(item => item.type === tx.type && sameMetadataName(item.name, tx.category)) : null;
+    const categoryEdit = category && category.name !== tx.category ? {
+      before: { id: previous?.id || "", name: tx.category }, after: { id: category.id, name: category.name }
+    } : null;
+    const tags = [];
+    if (added && !(tx.tags || []).includes(added.name)) tags.push({ id: added.id, name: added.name, after: true });
+    if (removed && (tx.tags || []).includes(removed.name)) tags.push({ id: removed.id, name: removed.name, after: false });
+    if (categoryEdit || tags.length) changes.push({ id: tx.id, type: tx.type, category: categoryEdit, tags });
+  }
+  return changes.length ? { changes } : { error: "No selected entries need these changes." };
+}
+
+function applyLedgerBulkChanges(ledger, changes, undo = false) {
+  const byId = new Map(changes.map(change => [change.id, change]));
+  const categoryNames = new Map(ledger.transactionCategories.map(item => [item.id, item.name]));
+  const tagNames = new Map(ledger.tags.map(item => [item.id, item.name]));
+  let count = 0;
+  const transactions = ledger.transactions.map(tx => {
+    const change = byId.get(tx.id);
+    if (!change) return tx;
+    const updated = { ...tx };
+    const edit = change.category;
+    if (edit && tx.type === change.type) {
+      const after = categoryNames.get(edit.after.id);
+      const before = categoryNames.get(edit.before.id) || edit.before.name;
+      if (after && (!undo || tx.category === after)) updated.category = undo ? before : after;
+    }
+    const tags = new Set(tx.tags || []);
+    let tagsChanged = false;
+    for (const edit of change.tags) {
+      const tag = tagNames.get(edit.id);
+      if (!tag || undo && tags.has(tag) !== edit.after) continue;
+      const add = undo ? !edit.after : edit.after;
+      if (tags.has(tag) === add) continue;
+      if (add) tags.add(tag);
+      else tags.delete(tag);
+      tagsChanged = true;
+    }
+    if (tagsChanged) updated.tags = [...tags];
+    if (tagsChanged || updated.category !== tx.category) {
+      count += 1;
+      return updated;
+    }
+    return tx;
+  });
+  return { next: { ...ledger, transactions }, count };
+}
+
+function renderLedgerBulkPanel(result) {
+  const undo = lastLedgerBulk ? '<button class="button ghost small" type="button" id="undoLedgerBulk">Undo last bulk edit</button>' : "";
+  if (!ledgerBulk) return result.count || undo ? `<div class="row-actions ledger-bulk-actions">
+    ${result.count ? '<button class="button ghost small" type="button" id="startLedgerBulk">Bulk edit</button>' : ""}${undo}</div>` : "";
+  const { selected, options, preview, error } = ledgerBulk;
+  const option = (item, current) => `<option value="${escapeHtml(item.id)}" ${current === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`;
+  const previewRows = preview && new Map(state.transactions.map(tx => [tx.id, tx]));
+  return `<section class="ledger-bulk-editor stack compact-stack" aria-label="Bulk edit transactions">
+    <div class="row-actions ledger-bulk-actions">
+      <strong id="ledgerBulkCount" role="status">${selected.size} selected</strong>
+      <button class="button ghost small" type="button" id="selectShownBulk" ${result.rows.length ? "" : "disabled"}>Select shown</button>
+      <button class="button ghost small" type="button" id="clearLedgerBulk" ${selected.size ? "" : "disabled"}>Clear selection</button>
+      <button class="button ghost small" type="button" id="cancelLedgerBulk">Close bulk edit</button>${undo}
+    </div>
+    <form id="ledgerBulkForm" class="workspace-filter-form">
+      ${["expense", "income"].map(type => `<label class="field"><span class="field-label">${titleCase(type)} category</span>
+        <select class="control" name="${type}"><option value="">Keep category</option>${transactionCategories(type).map(item => option(item, options[type])).join("")}</select></label>`).join("")}
+      ${[["addTag", "Add tag"], ["removeTag", "Remove tag"]].map(([name, label]) => `<label class="field"><span class="field-label">${label}</span>
+        <select class="control" name="${name}"><option value="">None</option>${state.tags.map(item => option(item, options[name])).join("")}</select></label>`).join("")}
+      <button class="button ghost" type="submit" ${selected.size ? "" : "disabled"}>Preview changes</button>
+    </form>
+    ${error ? `<p class="statement-error" role="alert">${escapeHtml(error)}</p>` : ""}
+    ${preview ? `<div class="stack compact-stack">
+      <details class="format-help ledger-bulk-preview" open><summary>${preview.length} ${preview.length === 1 ? "entry" : "entries"} will change</summary>
+        <ul>${preview.map(change => `<li><strong>${escapeHtml(previewRows.get(change.id)?.description || "Transaction")}</strong>
+          ${change.category ? `<span>${escapeHtml(change.category.before.name)} → ${escapeHtml(change.category.after.name)}</span>` : ""}
+          ${change.tags.map(tag => `<span>${tag.after ? "Add" : "Remove"} ${escapeHtml(tag.name)}</span>`).join("")}</li>`).join("")}</ul>
+      </details>
+      <div class="row-actions ledger-bulk-actions"><button class="button" id="applyLedgerBulk" type="button">Apply changes</button></div>
+    </div>` : ""}
+  </section>`;
 }
 
 function renderImports() {
@@ -1418,13 +1542,16 @@ function ledgerSortHeader(field, title, view) {
     ${active ? actionIcon(ascending ? "chevron-up" : "chevron-down") : ""}</button>` : title}</th>`;
 }
 
-function renderLedgerTable(txs, accountContextId = "", ledgerSort = null) {
+function renderLedgerTable(txs, accountContextId = "", ledgerSort = null, selection = null) {
   if (!txs.length) return emptyState("No matching transactions. Add one or import a statement to begin.");
-  return `<table class="ledger-table" role="table"><caption class="sr-only">Recorded transactions</caption><thead role="rowgroup"><tr role="row">${ledgerSortHeader("date", "Date", ledgerSort)}<th scope="col" role="columnheader">Transaction</th><th scope="col" role="columnheader">Account</th>${ledgerSortHeader("amount", "Amount", ledgerSort)}<th scope="col" role="columnheader">Actions</th></tr></thead><tbody role="rowgroup">${txs.map((tx) => {
+  return `<table class="ledger-table" role="table"><caption class="sr-only">Recorded transactions</caption><thead role="rowgroup"><tr role="row">${selection ? '<th scope="col" role="columnheader">Select</th>' : ""}${ledgerSortHeader("date", "Date", ledgerSort)}<th scope="col" role="columnheader">Transaction</th><th scope="col" role="columnheader">Account</th>${ledgerSortHeader("amount", "Amount", ledgerSort)}<th scope="col" role="columnheader">Actions</th></tr></thead><tbody role="rowgroup">${txs.map((tx) => {
     const from = findAccount(tx.accountId);
     const to = findAccount(tx.toAccountId);
     const display = transactionAmountDisplay(tx, accountContextId);
-    return `<tr role="row"><td role="cell" data-label="Date">${formatDate(tx.date)}</td><td role="cell" data-label="Transaction"><p class="transaction-title">${escapeHtml(tx.description)}</p><div class="transaction-meta"><span>${escapeHtml(tx.type === "transfer" ? display.label || "Transfer" : tx.category)}</span>${(tx.tags || []).map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}${tx.note ? `<span>${escapeHtml(tx.note)}</span>` : ""}</div></td><td role="cell" data-label="Account">${escapeHtml(from?.name || "Account")}${tx.type === "transfer" ? ` → ${escapeHtml(to?.name || "Account")}` : ""}</td><td role="cell" data-label="Amount"><span class="amount ${display.amountClass}">${display.sign}${formatMoney(tx.amount)}</span></td><td role="cell" data-label="Actions"><div class="row-actions"><button class="button ghost small icon" type="button" data-edit-transaction="${escapeHtml(tx.id)}" aria-label="Edit ${escapeHtml(tx.description)}" title="Edit ${escapeHtml(tx.description)}">${actionIcon("pencil")}</button><button class="button ghost small icon is-danger" type="button" data-delete-transaction="${escapeHtml(tx.id)}" aria-label="Delete ${escapeHtml(tx.description)}" title="Delete ${escapeHtml(tx.description)}">${actionIcon("trash")}</button></div></td></tr>`;
+    const checkbox = selection ? `<td role="cell" data-label="Select"><label class="ledger-select-row">
+      <input type="checkbox" data-bulk-row="${escapeHtml(tx.id)}" ${selection.has(tx.id) ? "checked" : ""} aria-label="Select ${escapeHtml(tx.description)}">
+      <span aria-hidden="true">Select entry</span></label></td>` : "";
+    return `<tr role="row">${checkbox}<td role="cell" data-label="Date">${formatDate(tx.date)}</td><td role="cell" data-label="Transaction"><p class="transaction-title">${escapeHtml(tx.description)}</p><div class="transaction-meta"><span>${escapeHtml(tx.type === "transfer" ? display.label || "Transfer" : tx.category)}</span>${(tx.tags || []).map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}${tx.note ? `<span>${escapeHtml(tx.note)}</span>` : ""}</div></td><td role="cell" data-label="Account">${escapeHtml(from?.name || "Account")}${tx.type === "transfer" ? ` → ${escapeHtml(to?.name || "Account")}` : ""}</td><td role="cell" data-label="Amount"><span class="amount ${display.amountClass}">${display.sign}${formatMoney(tx.amount)}</span></td><td role="cell" data-label="Actions"><div class="row-actions"><button class="button ghost small icon" type="button" data-edit-transaction="${escapeHtml(tx.id)}" aria-label="Edit ${escapeHtml(tx.description)}" title="Edit ${escapeHtml(tx.description)}">${actionIcon("pencil")}</button><button class="button ghost small icon is-danger" type="button" data-delete-transaction="${escapeHtml(tx.id)}" aria-label="Delete ${escapeHtml(tx.description)}" title="Delete ${escapeHtml(tx.description)}">${actionIcon("trash")}</button></div></td></tr>`;
   }).join("")}</tbody></table>`;
 }
 
@@ -1615,6 +1742,7 @@ function renderAccounts() {
             <button class="button icon" type="submit" aria-label="Add category" title="Add category">${actionIcon("plus")}</button>
           </div>
         </form>
+        ${renderMetadataList("accountCategories", "Edit account categories")}
       </article>
     </div>
 
@@ -1757,7 +1885,7 @@ function buildExpenseReport(transactions, month, range) {
   const sections = [
     { kind: "date", daily, title: daily ? "Daily timeline" : "Monthly timeline",
       groups: [...timeline].sort(([a], [b]) => a.localeCompare(b)), label: daily ? formatDate : monthLabel },
-    { kind: "category", title: "Spending by category", groups: [...groupReportExpenses(expenses, tx => [tx.category || "Other"])],
+    { kind: "category", title: "Spending by category", groups: [...groupReportExpenses(expenses, tx => [tx.category || unassignedCategory("expense")])],
       label: key => key },
     { kind: "tag", title: "Spending by tag", groups: [...groupReportExpenses(expenses, tx => {
       const tags = [...new Set((tx.tags || []).filter(Boolean))];
@@ -2154,6 +2282,7 @@ function renderSettings() {
             <button class="button icon" type="submit" aria-label="Add category" title="Add category">${actionIcon("plus")}</button>
           </div>
         </form>
+        ${renderMetadataList("transactionCategories", "Edit transaction categories")}
       </article>
 
       <article class="card">
@@ -2177,9 +2306,7 @@ function renderSettings() {
             <button class="button icon" type="submit" aria-label="Add tag" title="Add tag">${actionIcon("plus")}</button>
           </div>
         </form>
-        <div class="tag-list section-gap-small">
-          ${state.tags.map(renderTagChip).join("")}
-        </div>
+        ${renderMetadataList("tags", "Edit tags")}
       </article>
     </section>
   `;
@@ -2251,6 +2378,9 @@ function bindViewEvents() {
   if (activeView === "guide") window.ManimanGuide.bind(dom.viewRoot);
 
   bindTransactionRowActions();
+  dom.viewRoot.querySelectorAll("[data-edit-metadata]").forEach(button => button.addEventListener("click", () => {
+    openMetadataEditor(button.dataset.editMetadata, button.dataset.metadataId);
+  }));
 }
 
 function bindTransactionRowActions(root = document) {
@@ -2426,11 +2556,191 @@ function renameOrCreateLabel(ledger, id, rawName) {
     ledger.tags.push(created);
     return created.id;
   }
-  for (const tx of ledger.transactions) {
-    if (tx.tags?.includes(label.name)) tx.tags = [...new Set(tx.tags.map(tag => tag === label.name ? name : tag))];
-  }
+  if (label.name !== name) rewriteTransactionMetadata(ledger, tx => {
+    if (!tx.tags?.includes(label.name)) return false;
+    tx.tags = [...new Set(tx.tags.map(tag => tag === label.name ? name : tag))];
+    return true;
+  });
   label.name = name;
   return id;
+}
+
+function rewriteTransactionMetadata(ledger, rewrite) {
+  const updateSnapshot = snapshot => {
+    let original;
+    try { original = JSON.parse(snapshot); } catch (_) { return snapshot; }
+    return original && rewrite(original) ? stableStatementStringify(original) : snapshot;
+  };
+  for (const tx of ledger.transactions) {
+    rewrite(tx);
+    if (tx.statementOrigin?.snapshot) tx.statementOrigin.snapshot = updateSnapshot(tx.statementOrigin.snapshot);
+  }
+  for (const batch of ledger.importBatches || []) {
+    if (batch.kind !== "statement") continue;
+    for (const [id, snapshot] of Object.entries(batch.transactionSnapshots || {})) {
+      batch.transactionSnapshots[id] = updateSnapshot(snapshot);
+    }
+  }
+}
+
+const metadataLabels = { accounts: "account", accountCategories: "account category", transactionCategories: "transaction category", tags: "tag" };
+
+function sameMetadataName(first, second) {
+  return typeof first === "string" && typeof second === "string" && first.toLowerCase() === second.toLowerCase();
+}
+
+function categoryTypeEditable(ledger, category) {
+  if (DEFAULT_TRANSACTION_CATEGORIES.some(item => item.id === category.id)) return false;
+  const referenced = item => sameMetadataName(item.category, category.name);
+  return !ledger.transactions.some(tx => tx.type === category.type && referenced(tx)) &&
+    (category.type !== "expense" || !ledger.budgets.some(referenced) && !ledger.bills.some(referenced));
+}
+
+function buildMetadataEdit(ledger, collection, id, values) {
+  const existing = Object.hasOwn(metadataLabels, collection) && ledger[collection].find(item => item.id === id);
+  if (!existing) return { error: "This item is no longer available." };
+  const name = collection === "tags" ? cleanTagName(values.name) : String(values.name || "").trim();
+  const color = values.color;
+  const type = collection === "transactionCategories" ? values.type || existing.type : null;
+  if (!name || name.length > (collection === "tags" ? 60 : 16000) || !/^#[\da-f]{6}$/i.test(color || "")) {
+    return { error: "Enter a valid name and color." };
+  }
+  if (ledger[collection].some(item => item.id !== id && sameMetadataName(item.name, name) &&
+      (!type || item.type === type))) return { error: "That name is already in use." };
+  if (type && (!["expense", "income"].includes(type) || type !== existing.type && !categoryTypeEditable(ledger, existing))) {
+    return { error: "Keep the current type for a default category or one that is in use." };
+  }
+  if (collection === "accounts") {
+    const account = { ...existing, name, color, categoryId: values.categoryId };
+    if (!ledger.accountCategories.some(item => item.id === account.categoryId)) return { error: "Choose an account category." };
+    if (account.bankAccountNumber && !isBankAccount(account)) return { error: "Choose a bank category to retain the saved account number." };
+    return { next: { ...ledger, accounts: ledger.accounts.map(item => item.id === id ? account : item) } };
+  }
+  if (collection === "accountCategories") {
+    if (!["payment", "asset"].includes(values.kind)) return { error: "Choose Payment or Asset." };
+    const item = { ...existing, name, color, kind: values.kind };
+    return { next: { ...ledger, accountCategories: ledger.accountCategories.map(category => category.id === id ? item : category) } };
+  }
+  const next = JSON.parse(JSON.stringify(ledger));
+  const edited = next[collection].find(item => item.id === id);
+  const keywords = normalizeKeywordInput(values.keywords);
+  if (collection === "tags") {
+    if (!renameOrCreateLabel(next, id, name)) return { error: "Choose a valid tag name that is not in use." };
+    Object.assign(edited, { color, keywords });
+    if (values.autoTag) delete edited.manualOnly;
+    else edited.manualOnly = true;
+    return { next };
+  }
+  if (existing.name !== name) {
+    rewriteTransactionMetadata(next, tx => {
+      if (tx.type !== existing.type || !sameMetadataName(tx.category, existing.name)) return false;
+      tx.category = name;
+      return true;
+    });
+    if (existing.type === "expense") {
+      for (const item of [...next.budgets, ...next.bills]) {
+        if (sameMetadataName(item.category, existing.name)) item.category = name;
+      }
+    }
+  }
+  Object.assign(edited, { name, type, color, keywords });
+  return { next };
+}
+
+function metadataEditButton(collection, item, text = "") {
+  const label = `Edit ${metadataLabels[collection]} ${item.name}`;
+  return `<button class="button ghost ${text ? "" : "small icon"}" type="button" data-edit-metadata="${collection}" data-metadata-id="${escapeHtml(item.id)}"
+    aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${text || actionIcon("pencil")}</button>`;
+}
+
+function renderMetadataList(collection, title) {
+  return `<details class="format-help metadata-list section-gap-small" data-metadata-list="${collection}">
+    <summary>${title}</summary><ul>${state[collection].map(item => `<li><span>${escapeHtml(item.name)}
+      ${item.type || item.kind ? `<small class="muted"> · ${escapeHtml(titleCase(item.type || item.kind))}</small>` : ""}</span>
+      ${metadataEditButton(collection, item)}</li>`).join("")}</ul></details>`;
+}
+
+async function saveLedgerUpdate(next, onSaved, onFailure) {
+  if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+  const owner = captureVaultContext();
+  setVaultOperationBusy(true);
+  try {
+    await window.ManimanSecureStorage.save(next);
+  } catch (_) {
+    if (vaultContextMatches(owner)) onFailure();
+    return;
+  } finally {
+    setVaultOperationBusy(false);
+  }
+  if (!vaultContextMatches(owner)) return;
+  state = next;
+  onSaved();
+  void syncEncryptedState();
+}
+
+function openMetadataEditor(collection, id) {
+  const item = Object.hasOwn(metadataLabels, collection) && state[collection].find(entry => entry.id === id);
+  if (!item || vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+  const account = collection === "accounts";
+  const accountCategory = collection === "accountCategories";
+  const transactionCategory = collection === "transactionCategories";
+  const tag = collection === "tags";
+  const fields = account ? `<label class="field"><span class="field-label">Category</span><select class="control" name="categoryId">
+    ${accountCategoryOptions(item.categoryId)}</select></label>` :
+    accountCategory ? `<label class="field"><span class="field-label">Kind</span><select class="control" name="kind">
+      <option value="payment">Payment</option><option value="asset" ${item.kind === "asset" ? "selected" : ""}>Asset</option></select></label>` :
+    transactionCategory ? `<label class="field"><span class="field-label">Type</span><select class="control" name="type" ${categoryTypeEditable(state, item) ? "" : "disabled"}>
+      <option value="expense">Expense</option><option value="income" ${item.type === "income" ? "selected" : ""}>Income</option></select></label>` : "";
+  const color = /^#[\da-f]{3}$/i.test(item.color || "") ? "#" + [...item.color.slice(1)].map(char => char.repeat(2)).join("") : item.color;
+  const dialog = document.createElement("dialog");
+  dialog.className = "metadata-editor-dialog";
+  dialog.setAttribute("aria-labelledby", "metadataEditorTitle");
+  dialog.innerHTML = `<form class="stack compact-stack">
+    <h2 id="metadataEditorTitle" class="card-title">Edit ${metadataLabels[collection]}</h2>
+    <label class="field"><span class="field-label">Name</span><input name="name" class="control" value="${escapeHtml(item.name)}" ${tag ? 'maxlength="60"' : ""} required autofocus></label>
+    ${fields}
+    <label class="field"><span class="field-label">Color</span><input name="color" class="control" type="color" value="${escapeHtml(color)}"></label>
+    ${tag || transactionCategory ? `<label class="field"><span class="field-label">Keywords</span>
+      <input class="control" name="keywords" value="${escapeHtml((item.keywords || []).join(", "))}" placeholder="Separate with commas"></label>` : ""}
+    ${tag ? `<label class="statement-review-check"><input type="checkbox" name="autoTag" ${item.manualOnly ? "" : "checked"}> Suggest automatically in new entries</label>` : ""}
+    <p class="statement-error" role="alert" hidden></p>
+    <div class="row-actions"><button class="button ghost" type="button" data-cancel-metadata>Cancel</button><button class="button" type="submit">Save changes</button></div>
+  </form>`;
+  const form = dialog.querySelector("form");
+  const error = message => {
+    const feedback = form.querySelector("[role=alert]");
+    feedback.textContent = message;
+    feedback.hidden = false;
+  };
+  form.querySelector("[data-cancel-metadata]").addEventListener("click", () => dialog.close());
+  dialog.addEventListener("cancel", event => { if (vaultOperationDepth) event.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+    if (state[collection].find(entry => entry.id === id) !== item) return error("This item changed. Reopen the editor to review its current values.");
+    const change = buildMetadataEdit(state, collection, id, Object.fromEntries(new FormData(form)));
+    if (change.error) return error(change.error);
+    const submit = form.querySelector("[type=submit]");
+    submit.disabled = true;
+    form.querySelector("[data-cancel-metadata]").disabled = true;
+    await saveLedgerUpdate(change.next, () => {
+      if (tag && ledgerView.tag === `tag:${item.name}`) {
+        ledgerView.tag = `tag:${state.tags.find(entry => entry.id === id).name}`;
+      }
+      dialog.close();
+      render();
+      const list = [...document.querySelectorAll("[data-metadata-list]")].find(entry => entry.dataset.metadataList === collection);
+      if (list) list.open = true;
+      [...document.querySelectorAll("[data-edit-metadata]")].find(button => button.dataset.editMetadata === collection &&
+        button.dataset.metadataId === id)?.focus({ preventScroll: true });
+      showToast(`${titleCase(metadataLabels[collection])} saved.`);
+    }, () => error("The changes could not be saved. Try again."));
+    submit.disabled = false;
+    form.querySelector("[data-cancel-metadata]").disabled = false;
+  });
+  dom.viewRoot.append(dialog);
+  dialog.showModal();
 }
 
 function changeTransactionLabels(ledger, labelId, ids, add) {
@@ -2473,7 +2783,7 @@ function renderLabelManager() {
     <form id="labelNameForm" class="workspace-filter-form">
       <label class="field"><span class="field-label">Tag name</span><input class="control" name="name" maxlength="60" required></label>
       <button class="button ghost" type="submit" value="create">Create tag</button>
-      ${label ? `<button class="button ghost" type="submit" value="rename">Rename ${escapeHtml(label.name)}</button>` : ""}
+      ${label ? metadataEditButton("tags", label, "Edit selected tag") : ""}
     </form>
     <form id="labelPreviewForm" class="workspace-filter-form">
       <label class="field"><span class="field-label">Tag</span><select name="label" class="control" required>
@@ -2505,21 +2815,12 @@ function renderLabelManager() {
     </div></details>`;
 }
 
-async function saveLabelChange(next, onSaved, message) {
-  if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
-  const owner = captureVaultContext();
-  setVaultOperationBusy(true);
-  try {
-    await window.ManimanSecureStorage.save(next);
-    if (!vaultContextMatches(owner)) return;
-    state = next;
+function saveLabelChange(next, onSaved, message) {
+  return saveLedgerUpdate(next, () => {
     onSaved();
     render();
-    syncEncryptedState();
     showToast(message);
-  } catch (_) {
-    if (vaultContextMatches(owner)) showToast("Could not save tag changes. The ledger is unchanged.");
-  } finally { setVaultOperationBusy(false); }
+  }, () => showToast("Could not save tag changes. The ledger is unchanged."));
 }
 
 function bindLabelManager() {
@@ -2530,8 +2831,7 @@ function bindLabelManager() {
   document.querySelector("#labelNameForm")?.addEventListener("submit", event => {
     event.preventDefault();
     const next = JSON.parse(JSON.stringify(state));
-    const id = renameOrCreateLabel(next, event.submitter?.value === "rename" ? labelReview.labelId : "",
-      new FormData(event.currentTarget).get("name"));
+    const id = renameOrCreateLabel(next, "", new FormData(event.currentTarget).get("name"));
     if (!id) return showToast("Choose a valid tag name that is not already in use.");
     saveLabelChange(next, () => {
       labelReview = { labelId: id, field: "description", phrase: "", page: 0, selected: new Set() };
@@ -2630,12 +2930,20 @@ function bindTransactionEvents() {
   const sort = document.querySelector("#txLedgerSort");
   const list = document.querySelector("#transactionList");
   const count = document.querySelector("#ledgerResultCount");
+  const bulk = document.querySelector("#ledgerBulkPanel");
+  let result = currentLedgerResult();
+  const refreshBulk = focus => {
+    if (!bulk) return;
+    bulk.innerHTML = renderLedgerBulkPanel(result);
+    if (focus) bulk.querySelector(focus)?.focus({ preventScroll: true });
+  };
   const refresh = () => {
-    const result = currentLedgerResult();
+    result = currentLedgerResult();
     list.innerHTML = renderLedgerResults(result);
     count.innerHTML = ledgerResultCount(result);
     sort.value = `${ledgerView.sort}-${ledgerView.direction}`;
     bindTransactionRowActions(list);
+    refreshBulk();
   };
   const filter = () => {
     Object.assign(ledgerView, { query: search.value, scope: period.value, type: type.value, account: account.value,
@@ -2665,6 +2973,106 @@ function bindTransactionEvents() {
       const heading = document.querySelector("#ledgerHeading");
       heading.focus({ preventScroll: true });
       heading.scrollIntoView({ block: "start" });
+    }
+  });
+  if (bulk) bindLedgerBulk(bulk, list, refresh, refreshBulk);
+}
+
+function bindLedgerBulk(panel, list, refresh, refreshBulk) {
+  const updateSelection = () => {
+    ledgerBulk.preview = null;
+    ledgerBulk.error = "";
+    list.querySelectorAll("[data-bulk-row]").forEach(input => { input.checked = ledgerBulk.selected.has(input.dataset.bulkRow); });
+  };
+  list.addEventListener("change", event => {
+    const id = event.target.dataset.bulkRow;
+    if (!ledgerBulk || !id) return;
+    if (event.target.checked) ledgerBulk.selected.add(id);
+    else ledgerBulk.selected.delete(id);
+    updateSelection();
+    refreshBulk();
+  });
+  panel.addEventListener("change", event => {
+    if (!ledgerBulk || !event.target.closest("#ledgerBulkForm")) return;
+    const { name, value } = event.target;
+    ledgerBulk.options[name] = value;
+    ledgerBulk.preview = null;
+    ledgerBulk.error = "";
+    refreshBulk(`[name="${name}"]`);
+  });
+  panel.addEventListener("submit", event => {
+    event.preventDefault();
+    if (!ledgerBulk) return;
+    const plan = buildLedgerBulkPlan(state, ledgerView, ledgerBulk.selected, ledgerBulk.options);
+    ledgerBulk.preview = plan.changes || null;
+    ledgerBulk.error = plan.error || "";
+    refreshBulk(plan.changes ? "#applyLedgerBulk" : "#ledgerBulkForm button");
+  });
+  panel.addEventListener("click", async event => {
+    if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+    const id = event.target.closest("button")?.id;
+    switch (id) {
+      case "startLedgerBulk":
+        ledgerBulk = { key: ledgerBulkKey(), selected: new Set(), options: {}, preview: null, error: "" };
+        refresh();
+        panel.querySelector("#selectShownBulk")?.focus({ preventScroll: true });
+        break;
+      case "cancelLedgerBulk":
+        ledgerBulk = null;
+        refresh();
+        panel.querySelector("#startLedgerBulk")?.focus({ preventScroll: true });
+        break;
+      case "selectShownBulk":
+        list.querySelectorAll("[data-bulk-row]").forEach(input => ledgerBulk.selected.add(input.dataset.bulkRow));
+        updateSelection();
+        refreshBulk("#selectShownBulk");
+        break;
+      case "clearLedgerBulk":
+        ledgerBulk.selected.clear();
+        updateSelection();
+        refreshBulk("#selectShownBulk");
+        break;
+      case "applyLedgerBulk": {
+        const plan = buildLedgerBulkPlan(state, ledgerView, ledgerBulk.selected, ledgerBulk.options);
+        if (!plan.changes || ledgerBulk.key !== ledgerBulkKey() ||
+            stableStatementStringify(plan.changes) !== stableStatementStringify(ledgerBulk.preview)) {
+          ledgerBulk.preview = null;
+          ledgerBulk.error = "The entries or choices changed. Preview the changes again.";
+          return refreshBulk("#ledgerBulkForm button");
+        }
+        if (plan.changes.some(change => change.tags.some(tag => !tag.after)) &&
+            !confirmDestructiveAction("Remove tags from selected entries?", "This applies the tag removals shown in the preview.")) return;
+        const { next, count } = applyLedgerBulkChanges(state, plan.changes);
+        await saveLedgerUpdate(next, () => {
+          lastLedgerBulk = plan.changes;
+          ledgerBulk = null;
+          refresh();
+          panel.querySelector("#undoLedgerBulk")?.focus({ preventScroll: true });
+          showToast(`Updated ${count} ${count === 1 ? "entry" : "entries"}.`);
+        }, () => {
+          ledgerBulk.error = "The changes could not be saved. Try again.";
+          refreshBulk("#applyLedgerBulk");
+        });
+        break;
+      }
+      case "undoLedgerBulk": {
+        if (!lastLedgerBulk) return;
+        const { next, count } = applyLedgerBulkChanges(state, lastLedgerBulk, true);
+        if (!count) {
+          lastLedgerBulk = null;
+          refreshBulk(ledgerBulk ? "#selectShownBulk" : "#startLedgerBulk");
+          return showToast("The affected values changed after the bulk edit.");
+        }
+        if (lastLedgerBulk.some(change => change.tags.some(tag => tag.after)) &&
+            !confirmDestructiveAction("Undo the last bulk edit?", "This removes tags added by the bulk edit where they still apply.")) return;
+        await saveLedgerUpdate(next, () => {
+          lastLedgerBulk = null;
+          refresh();
+          panel.querySelector(ledgerBulk ? "#selectShownBulk" : "#startLedgerBulk")?.focus({ preventScroll: true });
+          showToast(`Undid changes on ${count} ${count === 1 ? "entry" : "entries"}.`);
+        }, () => showToast("Undo could not be saved. Try again."));
+        break;
+      }
     }
   });
 }
@@ -3106,22 +3514,11 @@ function bindAccountEvents() {
   });
 }
 
-async function saveAccountChange(next, message) {
-  if (!window.ManimanSecureStorage?.isUnlocked() || vaultOperationDepth) return;
-  const owner = captureVaultContext();
-  setVaultOperationBusy(true);
-  try {
-    await window.ManimanSecureStorage.save(next);
-    if (!vaultContextMatches(owner)) return;
-    state = next;
+function saveAccountChange(next, message) {
+  return saveLedgerUpdate(next, () => {
     render();
     showToast(message);
-    void syncEncryptedState();
-  } catch (_) {
-    if (vaultContextMatches(owner)) showToast("The account change could not be saved. Try again.");
-  } finally {
-    setVaultOperationBusy(false);
-  }
+  }, () => showToast("The account change could not be saved. Try again."));
 }
 
 function bindGoalEvents() {
@@ -3554,6 +3951,7 @@ function renderAccountRow(account) {
       </div>
       <div class="row-actions">
         <span class="amount">${formatAccountBalance(accountBalance(account.id))}</span>
+        ${metadataEditButton("accounts", account)}
         ${canDeleteCheckpoint ? `<button class="button ghost small icon" type="button" data-delete-checkpoint="${checkpoint.id}" data-checkpoint-account="${account.id}" aria-label="Remove balance checkpoint: ${escapeHtml(account.name)}" title="Remove balance checkpoint: ${escapeHtml(account.name)}">${actionIcon("circle-minus")}</button>` : ""}
         <button class="button ghost small icon is-danger" type="button" data-delete-account="${account.id}" aria-label="Delete account: ${escapeHtml(account.name)}" title="Delete account: ${escapeHtml(account.name)}">${actionIcon("trash")}</button>
       </div>
@@ -4055,6 +4453,8 @@ if (typeof window.addEventListener === "function") {
     lastLabelEdit = null;
     manageTagsOpen = false;
     ledgerView = { ...defaultLedgerView };
+    ledgerBulk = null;
+    lastLedgerBulk = null;
     expenseRange = { mode: "month" };
     expenseDetail = null;
   });
@@ -4174,7 +4574,8 @@ function transferCleanupCandidates(ledger) {
       catch (_) { return null; }
     });
     // Category edits on income or expenses cannot be represented as a transfer category.
-    if (legs.some(({ tx }, index) => tx.type !== "transfer" && tx.category !== (originals[index]?.category || "Other"))) continue;
+    if (legs.some(({ tx }, index) => tx.type !== "transfer" &&
+        tx.category !== (originals[index]?.category || unassignedCategory(tx.type, ledger.transactionCategories)))) continue;
     const descriptions = new Set(legs.filter(({ tx, data }) => tx.description !== maskNarratedAccountNumbers(data.description))
       .map(({ tx }) => tx.description));
     const dates = new Set(legs.flatMap(({ tx, data }, index) =>
@@ -4284,7 +4685,7 @@ function oppositeNarrationTransferMatches(row, accountId, ledger, profile, evide
   if (tx.billId || !statementAmountMatches(tx, row)) return [];
   const transfer = tx.type === "transfer";
   const oppositeType = row.direction === "debit" ? "income" : "expense";
-  if (!transfer && (tx.type !== oppositeType || tx.category !== "Other" || tx.toAccountId)) return [];
+  if (!transfer && (tx.type !== oppositeType || tx.category !== unassignedCategory(oppositeType, ledger.transactionCategories) || tx.toAccountId)) return [];
   const [sourceId, otherId] = !transfer ? [accountId, tx.accountId] :
     row.direction === "debit" ? [tx.accountId, tx.toAccountId] : [tx.toAccountId, tx.accountId];
   if (sourceId !== accountId || sourceId === otherId ||
@@ -4975,7 +5376,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
           fromAccountId = row.direction === "debit" ? account.id : other.id;
           toAccountId = row.direction === "debit" ? other.id : account.id;
         }
-        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: reviewedStatementDescription(row, choice), category: choice.type === "transfer" ? "Transfer" : "Other", accountId: fromAccountId, toAccountId, note: "", tags: balancesOnly ? [] : statementLabelSuggestions(currentState, input.source.profile, row).filter(({ label }) => choice.labelIds?.includes(label.id)).map(({ label }) => label.name), billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
+        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: reviewedStatementDescription(row, choice), category: choice.type === "transfer" ? "Transfer" : unassignedCategory(choice.type, next.transactionCategories), accountId: fromAccountId, toAccountId, note: "", tags: balancesOnly ? [] : statementLabelSuggestions(currentState, input.source.profile, row).filter(({ label }) => choice.labelIds?.includes(label.id)).map(({ label }) => label.name), billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
         next.transactions.push(transaction);
         batch.createdTransactionIds.push(transaction.id);
       }
@@ -5879,15 +6280,22 @@ function inferAccountCategoryId(text, categories) {
   const lower = String(text || "").toLowerCase();
   const match = categories.find((category) => lower.includes(category.name.toLowerCase()));
   if (match) return match.id;
-  if (lower.includes("card")) return categories.find((category) => category.name === "Credit Card")?.id;
-  if (lower.includes("cash")) return categories.find((category) => category.name === "Cash")?.id;
-  if (lower.includes("wallet")) return categories.find((category) => category.name === "Wallet/Top Up")?.id;
-  return categories.find((category) => category.name === "Savings Account")?.id;
+  const id = lower.includes("card") ? "acctcat_credit" : lower.includes("cash") ? "acctcat_cash" :
+    lower.includes("wallet") ? "acctcat_wallet" : "acctcat_savings";
+  return categories.find(category => category.id === id)?.id;
 }
 
-function defaultCategory(type) {
+function transactionCategoryName(id, categories = state?.transactionCategories) {
+  return categories?.find(category => category.id === id)?.name || DEFAULT_TRANSACTION_CATEGORIES.find(category => category.id === id)?.name;
+}
+
+function unassignedCategory(type, categories) {
+  return transactionCategoryName(type === "income" ? "cat_other_income" : "cat_other_expense", categories);
+}
+
+function defaultCategory(type, categories) {
   if (type === "transfer") return "Transfer";
-  return type === "income" ? "Salary" : "Other";
+  return type === "income" ? transactionCategoryName("cat_salary", categories) : unassignedCategory(type, categories);
 }
 
 function isBillPaid(bill, month) {

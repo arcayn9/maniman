@@ -314,6 +314,19 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .ledger-sort-button .ui-icon { width: 14px; height: 14px; }
 .ledger-count { margin: 0; font-size: 0.875rem; }
 .ledger-pagination { margin-top: 12px; }
+.ledger-bulk-actions { justify-content: flex-start; }
+.ledger-bulk-editor { padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface-strong); }
+.ledger-bulk-preview ul, .metadata-list ul { display: grid; margin: 0; padding: 0 12px; list-style: none; }
+.ledger-bulk-preview ul { max-height: 14rem; overflow: auto; }
+.ledger-bulk-preview li, .metadata-list li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.ledger-bulk-preview li { display: grid; gap: 2px; }
+.metadata-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ledger-select-row { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; }
+.ledger-select-row span { display: none; }
+.ledger-select-row input { width: 18px; height: 18px; margin: 0; }
+.metadata-editor-dialog { width: min(28rem, calc(100% - 24px)); max-height: calc(100% - 24px); padding: 20px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); }
+.metadata-editor-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.metadata-editor-dialog [role="alert"], .ledger-bulk-editor [role="alert"] { margin: 0; }
 .inline-transaction-editor { display: grid; gap: 14px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface-strong); text-align: left; }
 .inline-transaction-editor [role="alert"] { margin: 0; }
 .inline-transaction-editor .transaction-note { min-height: 44px; resize: vertical; }
@@ -646,6 +659,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .filter-row input[type="search"] { flex-basis: 100%; }
   .filter-row .ledger-mobile-sort, .ledger-sort-label { display: block; }
   .ledger-sort-button { display: none; }
+  .ledger-select-row span { display: inline; }
   .row-actions { justify-content: flex-start; }
   .ledger-table { display: block; min-width: 0; }
   .ledger-table thead { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }

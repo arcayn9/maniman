@@ -89,7 +89,9 @@ Find transactions by month, search terms and filters.
 4. Select the pencil to open the editor directly above the entry. Select the disk to save or Cancel to close it. The same editor opens in Overview and Insights.
 5. Select the trash icon, read the warning and confirm to remove an individual entry.
 
-Open Manage tags to create or rename a tag, preview matching transactions, and add or remove the tag on selected rows. Clear search resets the preview and selection while keeping your chosen tag. Use Undo last bulk tag edit to reverse the most recent bulk tag change. Clearing Tags in the transaction editor removes all tags from that entry. Removing the final entry from a legacy checkpoint-backed import can also remove that linked checkpoint.
+To change categories or tags on several entries, filter the ledger and choose Bulk edit. Select entries across pages or select the current page. Choose the category or tag changes, preview them, then apply them. Undo last bulk edit restores the affected values that still match the batch while retaining later changes.
+
+Open Manage tags to create or edit a tag, preview matching transactions, and add or remove the tag on selected rows. Clear search resets the preview and selection while keeping your chosen tag. Use Undo last bulk tag edit to reverse the most recent tag change. Clearing Tags in the transaction editor removes all tags from that entry.
 
 ## Convert a PDF statement locally
 
@@ -172,19 +174,19 @@ Add the accounts you track and enter a balance when you know it.
 1. Open Accounts → Add account and enter a recognizable name such as ICICI Savings, HDFC Card, Cash or Pluxee.
 2. Choose the matching account category. Savings, card, cash and wallet categories are payment accounts; investment categories are assets.
 3. Leave Opening balance blank if unknown, or enter the value, date and whether it is before or after that day’s transactions. Enter zero only for a known zero balance.
-4. Choose a color and select the plus icon. Use Account activity to inspect that account's movements and Balances to check its total.
+4. Choose a color and select the plus icon. In Balances, use the pencil to edit an account’s name, category or color. Use Balance checkpoint for balance changes.
 5. To remove an unused account, select its trash icon. At least one account must remain; accounts referenced by transactions or bills cannot be deleted until those references are moved or removed.
 
 Use a negative opening balance for an amount you owe on a credit card; purchases make it more negative and repayments increase it toward zero. For an eligible bank account, you can enter a bank account number when adding the account or update it from the account row. The vault stores the full number encrypted and displays the last four digits. Enter bank account numbers only. During statement review, a full number can suggest the other account. A matched masked ending can suggest an account for individual review. Transfer groups let you confirm selected links together when the opposite entry has the same date, amount, currency and reference. A confirmed link records both sides together. The sending account shows Transfer Debit and the receiving account shows Transfer Credit. An alias/funding-relationship management screen is a future feature, so use recognizable names today.
 
-## Create an account category
+## Create or edit an account category
 
 Group additional account types as payment accounts or assets.
 
 1. Open Accounts → Add account category.
 2. Enter a unique category name, such as PPF or an additional wallet type.
 3. Choose Payment or Asset and a color.
-4. Select the plus icon, then choose the new category when adding an account.
+4. Select the plus icon, then choose the new category when adding an account. Open Edit account categories to update a category already in use.
 
 An account category groups balances. A transaction category describes what a payment was for; create those separately in Settings.
 
@@ -260,7 +262,7 @@ Use a monthly bill template and its linked expense.
 
 This is a manually configured bill schedule, not automatic recurrence detection or automatic bank payment. If an imported payment is already in the ledger, reconcile it before marking paid to avoid an extra expense. Edit the resulting transaction if the actual payment date differs from the due date.
 
-## Create transaction categories and automatic tags
+## Create or edit transaction categories and tags
 
 Customize payment grouping and reusable keyword tags.
 
@@ -268,7 +270,7 @@ Customize payment grouping and reusable keyword tags.
 2. Choose your category when adding or editing a transaction. Quick text entry can suggest categories from recognized keywords.
 3. Open Settings → Tags. Enter a tag name, comma-separated automatic keywords and a color, then select plus.
 4. Leave a manual entry's Tags field blank for automatic keyword tags, or enter an explicit comma-separated list. Edit existing transactions to apply any desired changes.
-5. Use the tag filter in Transactions and Spending by tag in Insights to inspect the resulting groups.
+5. Use Edit transaction categories or Edit tags in Settings to update saved definitions. Rename changes linked entries and category references. Default and in-use transaction categories keep their current type.
 
 Adding keywords does not retroactively relabel all history. These categories and tags do not yet implement the requested reusable purpose/priority combination rules, long descriptions or transaction-couple labels.
 
