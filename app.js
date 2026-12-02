@@ -61,8 +61,10 @@ const STATEMENT_FIELD_ALIASES = {
 
 let state;
 let activeView = "dashboard";
-let editingTransactionId = null;
-let ledgerTagFilter = "all";
+const defaultLedgerView = Object.freeze({ scope: "month", month: "", query: "", type: "all", account: "all",
+  tag: "all", sort: "date", direction: "desc", page: 0 });
+let ledgerView = { ...defaultLedgerView };
+let manageTagsOpen = false;
 let expenseRange = { mode: "month" };
 let expenseDetail = null;
 let selectedActivityAccountId = "";
@@ -136,7 +138,6 @@ async function init() {
     button.addEventListener("click", () => {
       activeView = button.dataset.view;
       state.settings.lastView = activeView;
-      editingTransactionId = null;
       saveState();
       render();
     });
@@ -1110,7 +1111,7 @@ function renderDashboard() {
             <h2 class="card-title">Recent activity</h2>
             <button class="button ghost small" type="button" data-jump-view="transactions">View all</button>
           </div>
-          ${recent.length ? `<div class="transaction-list">${recent.map((tx) => renderTransactionRow(tx)).join("")}</div>` : emptyState("No transactions yet.")}
+          ${recent.length ? `<div class="transaction-list" data-transaction-context="recent">${recent.map((tx) => renderTransactionRow(tx)).join("")}</div>` : emptyState("No transactions yet.")}
         </article>
       </div>
 
@@ -1131,7 +1132,7 @@ function renderDashboard() {
             <h2 class="card-title">Transfers</h2>
             <span class="chip">${transfers.length} this month</span>
           </div>
-          ${transfers.length ? `<div class="transaction-list">${transfers.slice(0, 4).map((tx) => renderTransactionRow(tx)).join("")}</div>` : emptyState("No transfers this month.")}
+          ${transfers.length ? `<div class="transaction-list" data-transaction-context="overview-transfers">${transfers.slice(0, 4).map((tx) => renderTransactionRow(tx)).join("")}</div>` : emptyState("No transfers this month.")}
         </article>
 
         <article class="card">
@@ -1155,107 +1156,169 @@ function renderDashboard() {
   `;
 }
 
-function renderTransactions() {
-  const editing = state.transactions.find((tx) => tx.id === editingTransactionId) || null;
+function renderTransactionForm(editing = null) {
   const selectedType = editing?.type || "expense";
   const category = editing?.category || defaultCategory(selectedType);
+  const existingCategory = selectedType !== "transfer" && editing && !transactionCategories(selectedType).some(item => item.name === category) ?
+    `<option value="${escapeHtml(category)}" selected>${escapeHtml(category)}</option>` : "";
+  return `
+    <form ${editing ? "" : 'id="transactionForm"'} class="form-grid">
+      <label class="field span-2">
+        <span class="field-label">Type</span>
+        <select name="txType" class="control" required>
+          <option value="expense" ${selectedType === "expense" ? "selected" : ""}>Expense</option>
+          <option value="income" ${selectedType === "income" ? "selected" : ""}>Income</option>
+          <option value="transfer" ${selectedType === "transfer" ? "selected" : ""}>Transfer</option>
+        </select>
+      </label>
+      <label class="field span-3">
+        <span class="field-label">Amount</span>
+        <input name="txAmount" class="control" type="number" min="0.01" step="0.01" value="${editing ? escapeHtml(editing.amount) : ""}" required>
+      </label>
+      <label class="field span-3">
+        <span class="field-label">Date</span>
+        <input name="txDate" class="control" type="date" value="${editing ? escapeHtml(editing.date) : todayIso()}" required>
+      </label>
+      <label class="field span-4">
+        <span data-tx-account-label class="field-label">${selectedType === "transfer" ? "From account" : "Account"}</span>
+        <select name="txAccount" class="control" required>
+          ${accountOptions(editing?.accountId)}
+        </select>
+      </label>
+      <label data-tx-transfer-field class="field span-4 transfer-only" ${selectedType === "transfer" ? "" : "hidden"}>
+        <span class="field-label">To account</span>
+        <select name="txToAccount" class="control">
+          ${accountOptions(editing?.toAccountId)}
+        </select>
+      </label>
+      <label data-tx-category-field class="field span-4" ${selectedType === "transfer" ? "hidden" : ""}>
+        <span class="field-label">Category</span>
+        <select name="txCategory" class="control">
+          ${existingCategory}${categoryOptions(selectedType, category)}
+        </select>
+      </label>
+      <label class="field span-8">
+        <span class="field-label">Description</span>
+        <input name="txDescription" class="control" type="text" value="${editing ? escapeHtml(editing.description) : ""}" placeholder="Coffee, rent, salary, SIP" required>
+      </label>
+      <label class="field span-4">
+        <span class="field-label">Tags</span>
+        <input name="txTags" class="control" type="text" value="${editing ? escapeHtml((editing.tags || []).join(", ")) : ""}" placeholder="${editing ? "Leave empty to remove all tags" : "Auto if empty"}">
+      </label>
+      <label class="field span-12">
+        <span class="field-label">Note</span>
+        ${editing ? `<textarea name="txNote" class="control transaction-note" rows="2" placeholder="Optional">${escapeHtml(editing.note)}</textarea>` :
+          '<input name="txNote" class="control" type="text" placeholder="Optional">'}
+      </label>
+      ${editing ? '<p class="span-12 statement-error" role="alert" hidden></p>' : ""}
+      <div class="span-12 row-actions">
+        ${editing ? '<button class="button ghost" type="button" data-cancel-inline-edit>Cancel</button>' : ""}
+        <button class="button icon" type="submit" aria-label="${editing ? "Save changes" : "Add transaction"}" title="${editing ? "Save changes" : "Add transaction"}">${actionIcon(editing ? "save" : "plus")}</button>
+      </div>
+    </form>
+    ${editing ? renderSavedNarrationDetails(editing.id) : ""}`;
+}
+
+function renderTransactions() {
   const tags = [...new Set([...state.tags.map(tag => tag.name), ...state.transactions.flatMap(tx => tx.tags || [])])]
     .filter(Boolean).sort((left, right) => left.localeCompare(right));
-  if (ledgerTagFilter.startsWith("tag:") && !tags.includes(ledgerTagFilter.slice(4))) ledgerTagFilter = "all";
-  const txs = sortedTransactions(state.transactions).filter(tx => matchesLedgerTag(tx, ledgerTagFilter));
+  if (ledgerView.tag.startsWith("tag:") && !tags.includes(ledgerView.tag.slice(4))) ledgerView.tag = "all";
+  if (ledgerView.account !== "all" && !findAccount(ledgerView.account)) ledgerView.account = "all";
+  const result = currentLedgerResult();
 
   return `
     ${pageHeader("Transactions", `${state.transactions.length} total entries`, "")}
     <div class="stack">
-      <details class="card transaction-compose" ${editing ? "open" : ""}><summary>${editing ? "Edit transaction" : "+ Add transaction"}</summary><div>
-        <div class="card-header">
-          <h2 class="card-title">${editing ? "Edit transaction" : "New transaction"}</h2>
-          ${editing ? `<button id="cancelEditBtn" class="button ghost small icon" type="button" aria-label="Cancel editing" title="Cancel editing">${actionIcon("x")}</button>` : ""}
-        </div>
-        <form id="transactionForm" class="form-grid">
-          <label class="field span-2">
-            <span class="field-label">Type</span>
-            <select id="txType" class="control" required>
-              <option value="expense" ${selectedType === "expense" ? "selected" : ""}>Expense</option>
-              <option value="income" ${selectedType === "income" ? "selected" : ""}>Income</option>
-              <option value="transfer" ${selectedType === "transfer" ? "selected" : ""}>Transfer</option>
-            </select>
-          </label>
-          <label class="field span-3">
-            <span class="field-label">Amount</span>
-            <input id="txAmount" class="control" type="number" min="0.01" step="0.01" value="${editing ? editing.amount : ""}" required>
-          </label>
-          <label class="field span-3">
-            <span class="field-label">Date</span>
-            <input id="txDate" class="control" type="date" value="${editing ? escapeHtml(editing.date) : todayIso()}" required>
-          </label>
-          <label class="field span-4">
-            <span id="txAccountLabel" class="field-label">${selectedType === "transfer" ? "From account" : "Account"}</span>
-            <select id="txAccount" class="control" required>
-              ${accountOptions(editing?.accountId)}
-            </select>
-          </label>
-          <label id="txToAccountField" class="field span-4 transfer-only" ${selectedType === "transfer" ? "" : "hidden"}>
-            <span class="field-label">To account</span>
-            <select id="txToAccount" class="control">
-              ${accountOptions(editing?.toAccountId)}
-            </select>
-          </label>
-          <label id="txCategoryField" class="field span-4" ${selectedType === "transfer" ? "hidden" : ""}>
-            <span class="field-label">Category</span>
-            <select id="txCategory" class="control">
-              ${categoryOptions(selectedType, category)}
-            </select>
-          </label>
-          <label class="field span-8">
-            <span class="field-label">Description</span>
-            <input id="txDescription" class="control" type="text" value="${editing ? escapeHtml(editing.description) : ""}" placeholder="Coffee, rent, salary, SIP" required>
-          </label>
-          <label class="field span-4">
-            <span class="field-label">Tags</span>
-            <input id="txTags" class="control" type="text" value="${editing ? escapeHtml((editing.tags || []).join(", ")) : ""}" placeholder="${editing ? "Leave empty to remove all tags" : "Auto if empty"}">
-          </label>
-          <label class="field span-12">
-            <span class="field-label">Note</span>
-            <input id="txNote" class="control" type="text" value="${editing ? escapeHtml(editing.note) : ""}" placeholder="Optional">
-          </label>
-          <div class="span-12 row-actions">
-            <button class="button icon" type="submit" aria-label="${editing ? "Save changes" : "Add transaction"}" title="${editing ? "Save changes" : "Add transaction"}">${actionIcon(editing ? "save" : "plus")}</button>
-          </div>
-        </form>
-        ${editing ? renderSavedNarrationDetails(editing.id) : ""}
+      <details class="card transaction-compose"><summary>+ Add transaction</summary><div>
+        ${renderTransactionForm()}
       </div></details>
 
       ${renderLabelManager()}
       ${renderTransferCleanup()}
-      <article class="card">
-        <div class="toolbar">
-          <h2 class="card-title">Ledger</h2>
+      <article class="card ledger-card">
+        <div class="stack compact-stack">
+          <h2 id="ledgerHeading" class="card-title" tabindex="-1">Ledger</h2>
           <div class="filter-row">
-            <input id="txSearch" class="control" type="search" placeholder="Search transactions" aria-label="Search transactions">
+            <input id="txSearch" class="control" type="search" placeholder="Search transactions" aria-label="Search transactions"
+              value="${escapeHtml(ledgerView.query)}">
+            <select id="txLedgerPeriod" class="control" aria-label="Ledger period">
+              <option value="month" ${ledgerView.scope === "month" ? "selected" : ""}>${escapeHtml(monthLabel(state.settings.selectedMonth))}</option>
+              <option value="all" ${ledgerView.scope === "all" ? "selected" : ""}>All history</option>
+            </select>
             <select id="txFilterType" class="control" aria-label="Filter type">
-              <option value="all">All types</option>
-              <option value="expense">Expenses</option>
-              <option value="income">Income</option>
-              <option value="transfer">Transfers</option>
+              ${[["all", "All types"], ["expense", "Expenses"], ["income", "Income"], ["transfer", "Transfers"]].map(([value, label]) =>
+                `<option value="${value}" ${ledgerView.type === value ? "selected" : ""}>${label}</option>`).join("")}
             </select>
             <select id="txFilterAccount" class="control" aria-label="Filter account">
               <option value="all">All accounts</option>
-              ${accountOptions()}
+              ${accountOptions(ledgerView.account)}
             </select>
             <select id="txFilterTag" class="control" aria-label="Filter by tag">
               <option value="all">All tags</option>
-              <option value="none" ${ledgerTagFilter === "none" ? "selected" : ""}>No tags</option>
-              ${tags.map(tag => `<option value="tag:${escapeHtml(tag)}" ${ledgerTagFilter === `tag:${tag}` ? "selected" : ""}>${escapeHtml(tag)}</option>`).join("")}
+              <option value="none" ${ledgerView.tag === "none" ? "selected" : ""}>No tags</option>
+              ${tags.map(tag => `<option value="tag:${escapeHtml(tag)}" ${ledgerView.tag === `tag:${tag}` ? "selected" : ""}>${escapeHtml(tag)}</option>`).join("")}
+            </select>
+            <select id="txLedgerSort" class="control ledger-mobile-sort" aria-label="Sort transactions">
+              ${[["date-desc", "Date · newest first"], ["date-asc", "Date · oldest first"],
+                ["amount-desc", "Amount · high to low"], ["amount-asc", "Amount · low to high"]].map(([value, label]) =>
+                `<option value="${value}" ${value === `${ledgerView.sort}-${ledgerView.direction}` ? "selected" : ""}>${label}</option>`).join("")}
             </select>
           </div>
-        </div>
-        <div id="transactionList" class="ledger-table-wrap">
-          ${renderLedgerTable(txs)}
+          <p class="muted ledger-count" id="ledgerResultCount" role="status">${ledgerResultCount(result)}</p>
+          <div id="transactionList" data-transaction-context="ledger">${renderLedgerResults(result)}</div>
         </div>
       </article>
     </div>
   `;
+}
+
+const LEDGER_PAGE_SIZE = 50;
+
+function buildLedgerResult(transactions, month, view) {
+  const bounds = view.scope === "all" ? null : calendarMonthBounds(month);
+  const accountId = view.account === "all" ? "" : view.account;
+  const query = view.query.trim().toLowerCase();
+  const rows = transactions.filter(tx =>
+    (!bounds || tx.date >= bounds.start && tx.date <= bounds.end) &&
+    (view.type === "all" || tx.type === view.type) &&
+    (!accountId || tx.accountId === accountId || tx.toAccountId === accountId) &&
+    matchesLedgerTag(tx, view.tag) &&
+    (!query || `${tx.description} ${tx.category} ${tx.note} ${(tx.tags || []).join(" ")}`.toLowerCase().includes(query)));
+  const direction = view.direction === "asc" ? 1 : -1;
+  const signedAmount = tx => transactionAmountDisplay(tx, accountId).sign === "-" ? -tx.amount : tx.amount;
+  rows.sort((a, b) => {
+    const byDate = a.date.localeCompare(b.date);
+    const comparison = view.sort === "amount" ? signedAmount(a) - signedAmount(b) : byDate;
+    return direction * comparison || -byDate || b.id.localeCompare(a.id);
+  });
+  const count = rows.length;
+  const page = Math.max(0, Math.min(view.page, Math.ceil(count / LEDGER_PAGE_SIZE) - 1));
+  const start = page * LEDGER_PAGE_SIZE;
+  return { rows: rows.slice(start, start + LEDGER_PAGE_SIZE), count, start, page, accountId };
+}
+
+function currentLedgerResult() {
+  const month = state.settings.selectedMonth;
+  if (ledgerView.scope === "month" && ledgerView.month !== month) ledgerView.page = 0;
+  ledgerView.month = month;
+  const result = buildLedgerResult(state.transactions, month, ledgerView);
+  ledgerView.page = result.page;
+  return result;
+}
+
+function ledgerResultCount(result) {
+  const period = ledgerView.scope === "all" ? "All history" : monthLabel(state.settings.selectedMonth);
+  const range = result.count > 1 ? `${result.start + 1}–${result.start + result.rows.length} of ${result.count}` : result.count;
+  return `${escapeHtml(period)} · ${range} ${result.count === 1 ? "entry" : "entries"}`;
+}
+
+function renderLedgerResults(result) {
+  return `<div class="ledger-table-wrap">${renderLedgerTable(result.rows, result.accountId, ledgerView)}</div>
+    ${result.count > LEDGER_PAGE_SIZE ? `<nav class="row-actions ledger-pagination" aria-label="Ledger pages">
+      <button class="button ghost small" type="button" data-ledger-page="-1" ${result.page === 0 ? "disabled" : ""}>Previous</button>
+      <span>Page ${result.page + 1} of ${Math.ceil(result.count / LEDGER_PAGE_SIZE)}</span>
+      <button class="button ghost small" type="button" data-ledger-page="1" ${result.start + result.rows.length >= result.count ? "disabled" : ""}>Next</button>
+    </nav>` : ""}`;
 }
 
 function matchesLedgerTag(tx, filter) {
@@ -1346,9 +1409,18 @@ function renderStatementCoverage(month) {
   return `<article class="card workspace-coverage"><div class="card-header"><h2 class="card-title">Statement coverage</h2><button class="button ghost small" data-jump-view="imports" type="button">Manage</button></div>${rows || emptyState("No confirmed statement coverage for this month.")}<p class="muted">Confirmed statement periods only. Recorded activity alone does not prove complete coverage.</p></article>`;
 }
 
-function renderLedgerTable(txs, accountContextId = "") {
+function ledgerSortHeader(field, title, view) {
+  const active = view?.sort === field;
+  const ascending = view?.direction === "asc";
+  const sortState = active ? ` aria-sort="${ascending ? "ascending" : "descending"}"` : "";
+  return `<th scope="col" role="columnheader"${sortState}>${view ? `<span class="ledger-sort-label">${title}</span><button class="ledger-sort-button" type="button" data-ledger-sort="${field}"
+    aria-label="Sort by ${title.toLowerCase()} ${active && !ascending ? "ascending" : "descending"}">${title}
+    ${active ? actionIcon(ascending ? "chevron-up" : "chevron-down") : ""}</button>` : title}</th>`;
+}
+
+function renderLedgerTable(txs, accountContextId = "", ledgerSort = null) {
   if (!txs.length) return emptyState("No matching transactions. Add one or import a statement to begin.");
-  return `<table class="ledger-table" role="table"><caption class="sr-only">Recorded transactions</caption><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Date</th><th scope="col" role="columnheader">Transaction</th><th scope="col" role="columnheader">Account</th><th scope="col" role="columnheader">Amount</th><th scope="col" role="columnheader">Actions</th></tr></thead><tbody role="rowgroup">${txs.map((tx) => {
+  return `<table class="ledger-table" role="table"><caption class="sr-only">Recorded transactions</caption><thead role="rowgroup"><tr role="row">${ledgerSortHeader("date", "Date", ledgerSort)}<th scope="col" role="columnheader">Transaction</th><th scope="col" role="columnheader">Account</th>${ledgerSortHeader("amount", "Amount", ledgerSort)}<th scope="col" role="columnheader">Actions</th></tr></thead><tbody role="rowgroup">${txs.map((tx) => {
     const from = findAccount(tx.accountId);
     const to = findAccount(tx.toAccountId);
     const display = transactionAmountDisplay(tx, accountContextId);
@@ -1779,7 +1851,7 @@ function renderExpenseDetails(selection, requestedPage = 0) {
   const page = Math.min(requestedPage, Math.max(0, Math.ceil(count / pageSize) - 1));
   const start = page * pageSize;
   const rows = sortedTransactions(selection.rows).slice(start, start + pageSize);
-  return `<section id="expenseDetail" class="expense-chart-section">
+  return `<section id="expenseDetail" class="expense-chart-section" data-transaction-context="insights">
     <div class="toolbar"><h3 id="expenseDetailHeading" tabindex="-1" class="card-title">${escapeHtml(selection.label)} transactions</h3>
     <button class="button ghost small" id="closeExpenseDetail" type="button">Close details</button></div>
     <p class="muted">${expenseGroupValue(selection)}</p>
@@ -2183,15 +2255,105 @@ function bindViewEvents() {
 
 function bindTransactionRowActions(root = document) {
   root.querySelectorAll("[data-edit-transaction]").forEach((button) => {
-    button.addEventListener("click", () => {
-      editingTransactionId = button.dataset.editTransaction;
-      activeView = "transactions";
-      render();
-    });
+    button.addEventListener("click", () => openInlineTransactionEditor(button));
   });
 
   root.querySelectorAll("[data-delete-transaction]").forEach((button) => {
     button.addEventListener("click", () => deleteTransaction(button.dataset.deleteTransaction));
+  });
+}
+
+function openInlineTransactionEditor(button) {
+  const id = button.dataset.editTransaction;
+  const transaction = state.transactions.find(item => item.id === id);
+  const row = button.closest("tr, .transaction-row");
+  if (!transaction || !row || vaultOperationDepth) return;
+  const previous = document.querySelector("[data-inline-transaction-editor]");
+  if (previous?.nextElementSibling === row) {
+    previous.querySelector('[name="txDescription"]').focus();
+    return;
+  }
+  if (previous) {
+    previous.nextElementSibling?.querySelector("[data-edit-transaction]")?.setAttribute("aria-expanded", "false");
+    previous.remove();
+  }
+  const list = row.closest("[data-transaction-context]");
+  const context = list?.dataset.transactionContext;
+  const scroll = { left: window.scrollX, top: window.scrollY };
+  const previousTop = button.getBoundingClientRect().top;
+  const table = row.tagName === "TR";
+  const editor = document.createElement(table ? "tr" : "div");
+  editor.dataset.inlineTransactionEditor = "";
+  const panel = `<section class="inline-transaction-editor" aria-label="Edit transaction">
+    <h3 class="card-title">Edit transaction</h3>${renderTransactionForm(transaction)}</section>`;
+  editor.innerHTML = table ? `<td colspan="${row.cells.length}">${panel}</td>` : panel;
+  row.before(editor);
+  button.setAttribute("aria-expanded", "true");
+  const form = editor.querySelector("form");
+  bindTransactionFormFields(form);
+  form.elements.txDescription.focus();
+  editor.querySelector("[data-cancel-inline-edit]").addEventListener("click", () => {
+    editor.remove();
+    button.setAttribute("aria-expanded", "false");
+    window.scrollTo({ ...scroll, behavior: "instant" });
+    button.focus({ preventScroll: true });
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+    const fields = transactionFromForm(form, id);
+    if (!fields) return;
+    const feedback = form.querySelector("[role=alert]");
+    const current = state.transactions.find(item => item.id === id);
+    if (current !== transaction) {
+      feedback.textContent = "This entry changed. Reopen the editor to use its current values.";
+      feedback.hidden = false;
+      return;
+    }
+    const nextTransaction = { ...current, ...fields };
+    if (Number.isSafeInteger(current.amountMinor) && nextTransaction.amount !== current.amount) {
+      const factor = 10 ** window.ManimanStatement.currencyExponent(current.currency || state.settings.currency);
+      const minor = Math.round(nextTransaction.amount * factor);
+      if (!Number.isSafeInteger(minor) || minor <= 0) return showToast("Enter an amount within the supported range.");
+      nextTransaction.amountMinor = minor;
+    }
+    const next = { ...state, transactions: state.transactions.map(item => item.id === id ? nextTransaction : item), tags: [...state.tags] };
+    ensureTags(nextTransaction.tags, next);
+    const owner = captureVaultContext();
+    feedback.hidden = true;
+    setVaultOperationBusy(true);
+    try {
+      await window.ManimanSecureStorage.save(next);
+    } catch (_) {
+      if (vaultContextMatches(owner)) {
+        feedback.textContent = "The changes could not be saved. Your entry is unchanged. Try again.";
+        feedback.hidden = false;
+      }
+      return;
+    } finally {
+      setVaultOperationBusy(false);
+    }
+    if (!vaultContextMatches(owner)) return;
+    const label = state.tags.find(item => item.id === lastLabelEdit?.labelId);
+    if (label && Boolean(current.tags?.includes(label.name)) !== nextTransaction.tags.includes(label.name)) {
+      lastLabelEdit.changed = lastLabelEdit.changed.filter(item => item !== id);
+      if (!lastLabelEdit.changed.length) lastLabelEdit = null;
+    }
+    state = next;
+    render();
+    window.scrollTo({ ...scroll, behavior: "instant" });
+    const restoredList = [...document.querySelectorAll("[data-transaction-context]")].find(item => item.dataset.transactionContext === context);
+    const pencils = [...(restoredList?.querySelectorAll("[data-edit-transaction]") || [])];
+    const target = pencils.find(item => item.dataset.editTransaction === id) ||
+      pencils.reduce((nearest, item) => !nearest ||
+        Math.abs(item.getBoundingClientRect().top - previousTop) < Math.abs(nearest.getBoundingClientRect().top - previousTop) ? item : nearest, null) ||
+      document.querySelector("#ledgerHeading, #expenseDetailHeading") ||
+      document.querySelector("#expenseRangeForm select") || document.querySelector("#viewRoot h1");
+    if (target?.matches("h1")) target.tabIndex = -1;
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest" });
+    void syncEncryptedState();
+    showToast("Entry updated.");
   });
 }
 
@@ -2302,10 +2464,11 @@ function labelReviewMatches(ledger, review) {
 function renderLabelManager() {
   const review = labelReview;
   const label = state.tags.find(item => item.id === review?.labelId);
-  const matches = review ? labelReviewMatches(state, review) : [];
+  const showingMatches = review && label && review.previewed !== false;
+  const matches = showingMatches ? labelReviewMatches(state, review) : [];
   const start = (review?.page || 0) * 30;
   const displayed = matches.slice(start, start + 30);
-  return `<details class="card transaction-compose" ${review || lastLabelEdit ? "open" : ""}>
+  return `<details id="manageTags" class="card transaction-compose" ${manageTagsOpen ? "open" : ""}>
     <summary>Manage tags</summary><div class="stack">
     <form id="labelNameForm" class="workspace-filter-form">
       <label class="field"><span class="field-label">Tag name</span><input class="control" name="name" maxlength="60" required></label>
@@ -2322,8 +2485,9 @@ function renderLabelManager() {
       <label class="field"><span class="field-label">Find similar transactions</span>
         <input name="phrase" class="control" maxlength="120" value="${escapeHtml(review?.phrase || "")}" placeholder="All transactions if blank"></label>
       <button class="button ghost" type="submit">Preview matches</button>
+      <button class="button ghost" type="button" id="clearLabelSearch">Clear search</button>
     </form>
-    ${review && label ? `<div>
+    ${showingMatches ? `<div>
       <p class="muted">${matches.length} matching transactions${review.phrase ? ` · ${review.field === "counterparty" ? "Counterparty" : "Description"} · ${escapeHtml(maskNarratedAccountNumbers(review.phrase))}` : ""}</p>
       <div class="row-actions"><button class="button ghost small" id="selectLabelRows" type="button" ${displayed.length ? "" : "disabled"}>Select shown</button>
       <span id="selectedLabelCount" aria-live="polite">${review.selected.size} selected</span></div>
@@ -2359,6 +2523,10 @@ async function saveLabelChange(next, onSaved, message) {
 }
 
 function bindLabelManager() {
+  const panel = document.querySelector("#manageTags");
+  panel?.addEventListener("toggle", () => {
+    if (panel.isConnected) manageTagsOpen = panel.open;
+  });
   document.querySelector("#labelNameForm")?.addEventListener("submit", event => {
     event.preventDefault();
     const next = JSON.parse(JSON.stringify(state));
@@ -2376,6 +2544,12 @@ function bindLabelManager() {
     if (phrase && !labelMatchPhrase(phrase)) return showToast("Use a specific description phrase or counterparty.");
     labelReview = { labelId: form.get("label"), field: form.get("field"), phrase, page: 0, selected: new Set() };
     render();
+  });
+  document.querySelector("#clearLabelSearch")?.addEventListener("click", () => {
+    const { label, field } = document.querySelector("#labelPreviewForm").elements;
+    labelReview = { labelId: label.value, field: field.value, phrase: "", page: 0, selected: new Set(), previewed: false };
+    render();
+    document.querySelector("#labelPreviewForm").elements.phrase.focus({ preventScroll: true });
   });
   const toggle = input => {
     if (input.checked) labelReview.selected.add(input.dataset.labelTransaction);
@@ -2420,6 +2594,17 @@ function bindLabelManager() {
   });
 }
 
+function bindTransactionFormFields(form) {
+  const { txType, txCategory } = form.elements;
+  txType.addEventListener("change", () => {
+    const transfer = txType.value === "transfer";
+    form.querySelector("[data-tx-transfer-field]").hidden = !transfer;
+    form.querySelector("[data-tx-category-field]").hidden = transfer;
+    form.querySelector("[data-tx-account-label]").textContent = transfer ? "From account" : "Account";
+    if (!transfer) txCategory.innerHTML = categoryOptions(txType.value, defaultCategory(txType.value));
+  });
+}
+
 function bindTransactionEvents() {
   bindLabelManager();
   document.querySelectorAll("[data-reconcile-transfer]").forEach(button => button.addEventListener("click", () => {
@@ -2427,80 +2612,61 @@ function bindTransactionEvents() {
     void commitTransferCleanup(debitId, creditId);
   }));
   const form = document.querySelector("#transactionForm");
-  const type = document.querySelector("#txType");
-  const category = document.querySelector("#txCategory");
-  const search = document.querySelector("#txSearch");
-  const filterType = document.querySelector("#txFilterType");
-  const filterAccount = document.querySelector("#txFilterAccount");
-  const filterTag = document.querySelector("#txFilterTag");
-  const cancel = document.querySelector("#cancelEditBtn");
-  const updateTypeFields = () => {
-    const isTransfer = type.value === "transfer";
-    document.querySelector("#txToAccountField").hidden = !isTransfer;
-    document.querySelector("#txCategoryField").hidden = isTransfer;
-    document.querySelector("#txAccountLabel").textContent = isTransfer ? "From account" : "Account";
-    if (!isTransfer) category.innerHTML = categoryOptions(type.value, defaultCategory(type.value));
-  };
-
-  type.addEventListener("change", updateTypeFields);
-
-  form.addEventListener("submit", (event) => {
+  bindTransactionFormFields(form);
+  form.addEventListener("submit", event => {
     event.preventDefault();
-    const tx = transactionFromForm();
+    const tx = transactionFromForm(form);
     if (!tx) return;
-
-    if (editingTransactionId) {
-      const index = state.transactions.findIndex((item) => item.id === editingTransactionId);
-      if (index >= 0) {
-        const label = state.tags.find(item => item.id === lastLabelEdit?.labelId);
-        if (label && Boolean(state.transactions[index].tags?.includes(label.name)) !== tx.tags.includes(label.name)) {
-          lastLabelEdit.changed = lastLabelEdit.changed.filter(id => id !== tx.id);
-          if (!lastLabelEdit.changed.length) lastLabelEdit = null;
-        }
-        state.transactions[index] = { ...state.transactions[index], ...tx };
-      }
-      editingTransactionId = null;
-      showToast("Entry updated.");
-    } else {
-      addTransactions([tx]);
-      showToast("Entry added.");
-    }
-
-    saveState();
+    addTransactions([{ ...tx, billId: null, importBatchId: "" }]);
+    showToast("Entry added.");
     render();
   });
 
-  if (cancel) {
-    cancel.addEventListener("click", () => {
-      editingTransactionId = null;
-      render();
-    });
-  }
-
-  const filter = () => {
-    const query = search.value.trim().toLowerCase();
-    const typeValue = filterType.value;
-    const accountValue = filterAccount.value;
-    const filtered = sortedTransactions(state.transactions).filter((tx) => {
-      const tagText = (tx.tags || []).join(" ");
-      const matchesQuery = !query || `${tx.description} ${tx.category} ${tx.note} ${tagText}`.toLowerCase().includes(query);
-      const matchesType = typeValue === "all" || tx.type === typeValue;
-      const matchesAccount = accountValue === "all" || tx.accountId === accountValue || tx.toAccountId === accountValue;
-      return matchesQuery && matchesType && matchesAccount && matchesLedgerTag(tx, ledgerTagFilter);
-    });
-    const list = document.querySelector("#transactionList");
-    list.innerHTML = renderLedgerTable(filtered, accountValue === "all" ? "" : accountValue);
+  const search = document.querySelector("#txSearch");
+  const period = document.querySelector("#txLedgerPeriod");
+  const type = document.querySelector("#txFilterType");
+  const account = document.querySelector("#txFilterAccount");
+  const tag = document.querySelector("#txFilterTag");
+  const sort = document.querySelector("#txLedgerSort");
+  const list = document.querySelector("#transactionList");
+  const count = document.querySelector("#ledgerResultCount");
+  const refresh = () => {
+    const result = currentLedgerResult();
+    list.innerHTML = renderLedgerResults(result);
+    count.innerHTML = ledgerResultCount(result);
+    sort.value = `${ledgerView.sort}-${ledgerView.direction}`;
     bindTransactionRowActions(list);
   };
-
+  const filter = () => {
+    Object.assign(ledgerView, { query: search.value, scope: period.value, type: type.value, account: account.value,
+      tag: tag.value, page: 0 });
+    refresh();
+  };
   search.addEventListener("input", filter);
-  filterType.addEventListener("change", filter);
-  filterAccount.addEventListener("change", filter);
-  filterTag.addEventListener("change", () => {
-    ledgerTagFilter = filterTag.value;
-    filter();
+  for (const select of [period, type, account, tag]) select.addEventListener("change", filter);
+  sort.addEventListener("change", () => {
+    const [field, direction] = sort.value.split("-");
+    Object.assign(ledgerView, { sort: field, direction, page: 0 });
+    refresh();
   });
-
+  list.addEventListener("click", event => {
+    const order = event.target.closest("[data-ledger-sort]");
+    if (order) {
+      const field = order.dataset.ledgerSort;
+      const direction = ledgerView.sort === field && ledgerView.direction === "desc" ? "asc" : "desc";
+      Object.assign(ledgerView, { sort: field, direction, page: 0 });
+      refresh();
+      list.querySelector(`[data-ledger-sort="${field}"]`)?.focus({ preventScroll: true });
+    }
+    const page = event.target.closest("[data-ledger-page]");
+    if (page) {
+      ledgerView.page += Number(page.dataset.ledgerPage);
+      refresh();
+      const heading = document.querySelector("#ledgerHeading");
+      heading.focus({ preventScroll: true });
+      heading.scrollIntoView({ block: "start" });
+    }
+  });
 }
 
 function cancelPdfConversion() {
@@ -2686,42 +2852,29 @@ function bindImportEvents() {
   bindStatementImportEvents();
 }
 
-function transactionFromForm() {
-  const type = document.querySelector("#txType").value;
-  const amount = Number(document.querySelector("#txAmount").value);
-  const description = document.querySelector("#txDescription").value.trim();
-  const accountId = document.querySelector("#txAccount").value;
-  const toAccountId = type === "transfer" ? document.querySelector("#txToAccount").value : "";
-  const category = type === "transfer" ? "Transfer" : document.querySelector("#txCategory").value;
-  const date = document.querySelector("#txDate").value;
-  const note = document.querySelector("#txNote").value.trim();
-  const explicitTags = normalizeTagInput(document.querySelector("#txTags").value);
-  const tags = editingTransactionId || explicitTags.length ? explicitTags : detectTags(`${description} ${category}`);
+function transactionFromForm(form, editingId = null) {
+  const { txType, txAmount, txDescription, txAccount, txToAccount, txCategory, txDate, txNote, txTags } = form.elements;
+  const type = txType.value;
+  const amount = Number(txAmount.value);
+  const description = txDescription.value.trim();
+  const accountId = txAccount.value;
+  const toAccountId = type === "transfer" ? txToAccount.value : "";
+  const category = type === "transfer" ? "Transfer" : txCategory.value;
+  const date = txDate.value;
+  const note = txNote.value.trim();
+  const explicitTags = normalizeTagInput(txTags.value);
+  const tags = editingId || explicitTags.length ? explicitTags : detectTags(`${description} ${category}`);
 
-  if (!amount || amount <= 0 || !description || !date || !accountId) {
+  if (!Number.isFinite(amount) || amount <= 0 || !description || !isCalendarDate(date) || !findAccount(accountId)) {
     showToast("Fill the required entry fields.");
     return null;
   }
-  if (type === "transfer" && (!toAccountId || toAccountId === accountId)) {
+  if (type === "transfer" && (!findAccount(toAccountId) || toAccountId === accountId)) {
     showToast("Choose two different accounts for a transfer.");
     return null;
   }
 
-  ensureTags(tags);
-  return {
-    id: editingTransactionId || uid("tx"),
-    type,
-    amount,
-    description,
-    category,
-    accountId,
-    toAccountId,
-    date,
-    note,
-    tags,
-    billId: null,
-    importBatchId: ""
-  };
+  return { id: editingId || uid("tx"), type, amount, description, category, accountId, toAccountId, date, note, tags };
 }
 
 function bindBudgetEvents() {
@@ -3169,6 +3322,8 @@ const ACTION_ICON_SHAPES = {
     "rotate-ccw": "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\" /><path d=\"M3 3v5h5\" />",
     "chevron-left": "<path d=\"m15 18-6-6 6-6\" />",
     "chevron-right": "<path d=\"m9 18 6-6-6-6\" />",
+    "chevron-up": "<path d=\"m18 15-6-6-6 6\" />",
+    "chevron-down": "<path d=\"m6 9 6 6 6-6\" />",
     "check": "<path d=\"M20 6 9 17l-5-5\" />",
     "eraser": "<path d=\"M21 21H8a2 2 0 0 1-1.42-.587l-3.994-3.999a2 2 0 0 1 0-2.828l10-10a2 2 0 0 1 2.829 0l5.999 6a2 2 0 0 1 0 2.828L12.834 21\" /><path d=\"m5.082 11.09 8.828 8.828\" />",
     "plus": "<path d=\"M5 12h14\" /><path d=\"M12 5v14\" />",
@@ -3895,7 +4050,14 @@ function confirmedStatementMappingAccount(currentState, key) {
 
 if (typeof window.addEventListener === "function") {
   window.addEventListener("maniman-vault-locked", clearStatementImport);
-  window.addEventListener("maniman-vault-locked", () => { labelReview = null; lastLabelEdit = null; ledgerTagFilter = "all"; expenseRange = { mode: "month" }; expenseDetail = null; });
+  window.addEventListener("maniman-vault-locked", () => {
+    labelReview = null;
+    lastLabelEdit = null;
+    manageTagsOpen = false;
+    ledgerView = { ...defaultLedgerView };
+    expenseRange = { mode: "month" };
+    expenseDetail = null;
+  });
   window.addEventListener("maniman-vault-locked", cancelPdfConversion);
 }
 
@@ -5807,10 +5969,10 @@ function importData(event) {
   reader.readAsText(file);
 }
 
-function ensureTags(tags) {
+function ensureTags(tags, ledger = state) {
   normalizeTagInput(tags).forEach((name) => {
-    if (!state.tags.some((tag) => tag.name === name)) {
-      state.tags.push({ id: uid("tag"), name, color: "#6b7280", keywords: [name] });
+    if (!ledger.tags.some((tag) => tag.name === name)) {
+      ledger.tags.push({ id: uid("tag"), name, color: "#6b7280", keywords: [name] });
     }
   });
 }

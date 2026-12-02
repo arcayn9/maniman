@@ -21,13 +21,13 @@ System sans-serif, tabular monetary amounts, 6–8px corners, restrained borders
 
 - Desktop: 220px sidebar, grouped workspace/planning navigation, topbar period picker and primary Import statement action. Vault operations are in a separate menu.
 - Overview: recorded spending, income and net cash flow; import/review prompt; category and trend panels; confirmed statement coverage. Quick entry stays collapsed until requested.
-- Transactions: searchable/filterable ledger and expandable entry editor. Imports & review: local conversion guidance, upload, account/period/treatment review and read-only import history. Settings → Data handles statement deletion with a warning, explicit retention choices and projected balances.
+- Transactions: searchable ledger with period, type, account and tag filters, Date and Amount sorting, 50-row pages and an editor directly above the selected entry. Imports & review: local conversion guidance, upload, account/period/treatment review and read-only import history. Settings → Data handles statement deletion with a warning, explicit retention choices and projected balances.
 - Mobile at 720px and below: four-item bottom navigation, More menu for secondary views, 16px form controls, 44px touch targets and ledger records that reflow without losing table semantics. Statement evidence tables retain contained horizontal scrolling.
 - Vault: branded setup/unlock/recovery dialog, background inertness, contained keyboard focus, field-linked errors, selectable recovery key and password-manager support.
 
 ## Reporting honesty
 
-Monthly selectors filter reports; they never bound stored history. Ledger and imports retain all dates. Statement coverage displays only confirmed periods intersecting the selected month and never infers coverage from observed transaction dates. Income/spending exclude own-account transfers. No baseline, priority or card-influence figures appear until their underlying features exist.
+The global Period filters monthly reports and the default ledger view. All history in Transactions shows every recorded date. Statement coverage displays only confirmed periods intersecting the selected month and never infers coverage from observed transaction dates. Income/spending exclude own-account transfers. No baseline, priority or card-influence figures appear until their underlying features exist.
 
 ## Checks
 

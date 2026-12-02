@@ -1118,14 +1118,12 @@ test("clearing the last label in the transaction form does not restore keyword t
   const app = harness();
   const inputs = { txType: "expense", txAmount: "80", txDescription: "Lunch", txAccount: "icici",
     txCategory: "Food", txDate: "2026-10-05", txNote: "", txTags: "" };
-  app.context.document.querySelector = selector => ({ value: inputs[selector.slice(1)] });
+  app.context.transactionFields = Object.fromEntries(Object.entries(inputs).map(([name, value]) => [name, { value }]));
   app.context.labelState = JSON.stringify(state());
   const result = JSON.parse(vm.runInContext(`(() => {
     state = normalizeState(JSON.parse(labelState));
-    editingTransactionId = "saved";
-    const edited = transactionFromForm();
-    editingTransactionId = null;
-    const created = transactionFromForm();
+    const edited = transactionFromForm({ elements: transactionFields }, "saved");
+    const created = transactionFromForm({ elements: transactionFields });
     return JSON.stringify({ edited, created });
   })()`, app.context));
   assert.deepEqual(result.edited.tags, []);
