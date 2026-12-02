@@ -11,12 +11,15 @@
     "build": "node tools/build-static.cjs",
     "deploy": "wrangler deploy",
     "preview:upload": "wrangler versions upload",
+    "preview:browser-pdf": "node tools/browser-statement/preview.cjs",
     "deploy:check": "wrangler versions upload --dry-run"
   },
   "engines": {
     "node": ">=22"
   },
   "devDependencies": {
+    "esbuild": "0.28.2",
+    "pdfjs-dist": "6.5.438",
     "wrangler": "4.166.0"
   }
 }

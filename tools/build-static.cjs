@@ -25,6 +25,7 @@ function buildStaticSite({ rootDir = path.resolve(__dirname, ".."), env = proces
   const root = fs.realpathSync(rootDir);
   const out = path.join(root, "dist");
   const config = browserConfig(env);
+  const browserPdfPreview = env.MANIMAN_ENABLE_BROWSER_PDF_PREVIEW === "true";
   if (env.MANIMAN_ENABLE_PDF_CONVERSION === "true" && config.supabaseUrl) config.statementConversion = true;
   const sources = [...PUBLIC_FILES].filter((file) => file !== "config.js");
   // Validate every input before replacing an existing generated artifact.
@@ -44,6 +45,16 @@ function buildStaticSite({ rootDir = path.resolve(__dirname, ".."), env = proces
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       fs.copyFileSync(path.join(root, file), destination);
     }
+    if (browserPdfPreview) {
+      const { buildBrowserPdf } = require("./browser-statement/build.cjs");
+      const indexPath = path.join(staging, "index.html");
+      const index = fs.readFileSync(indexPath, "utf8");
+      const marker = '<script src="app.js"></script>';
+      if (!index.includes(marker)) throw new Error("Cannot add the PDF reader to the application entry point.");
+      fs.writeFileSync(indexPath, index.replace(marker, '<script src="browser-pdf.js"></script>\n    ' + marker));
+      fs.writeFileSync(path.join(staging, "browser-pdf.js"), buildBrowserPdf());
+      fs.copyFileSync(path.join(__dirname, "../node_modules/pdfjs-dist/LICENSE"), path.join(staging, "pdfjs-LICENSE.txt"));
+    }
     const serialized = JSON.stringify(config, null, 2).replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
     fs.writeFileSync(path.join(staging, "config.js"), `window.MANIMAN_CONFIG = ${serialized};\n`);
     fs.writeFileSync(path.join(staging, "_headers"), "/*\n  X-Content-Type-Options: nosniff\n  Referrer-Policy: no-referrer\n/config.js\n  Cache-Control: no-store\n/sw.js\n  Cache-Control: no-cache\n");
@@ -52,7 +63,8 @@ function buildStaticSite({ rootDir = path.resolve(__dirname, ".."), env = proces
   } finally {
     fs.rmSync(staging, { recursive: true, force: true });
   }
-  return { directory: out, files: [...PUBLIC_FILES, "_headers"].sort(), cloudEnabled: !!config.supabaseUrl };
+  const files = [...PUBLIC_FILES, "_headers", ...(browserPdfPreview ? ["browser-pdf.js", "pdfjs-LICENSE.txt"] : [])].sort();
+  return { directory: out, files, cloudEnabled: !!config.supabaseUrl };
 }
 
 if (require.main === module) {

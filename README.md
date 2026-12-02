@@ -20,6 +20,14 @@ The server binds to loopback by default. Non-loopback hosting requires `MANIMAN_
 
 ## Local PDF conversion and statement JSON import
 
+### Preview direct PDF import in Maniman
+
+From this checkout, run `npm ci` and `npm run preview:browser-pdf`. Open `http://127.0.0.1:4180` in your browser and create a test vault. In **Imports & review**, choose HDFC Savings or the six-column ICICI Savings layout, choose a synthetic selectable-text PDF, and select **Review PDF**. Check the statement account, dates and transactions before saving. Enter a PDF password only when the file requires one.
+
+The preview serves the Maniman app on a separate localhost port with a test vault. It processes PDFs and passwords on the device and accepts files up to 25 MiB and 200 pages. Offline processing after the app loads is verified in Chrome. Safari and phone validation is tracked in [MAN-32](https://arcayn9-dev.youtrack.cloud/issue/MAN-32).
+
+### Local converter
+
 The statement workflow includes a local converter, a versioned statement contract, a staged importer, and encrypted persistence. The converter supports tested generic explicit-column statements, ruled Value Date/Post Date grids, and a bounded HDFC Date/Narration native-text bank layout. The HDFC profile retains cross-page narration and requires a reconciling final statement summary. It does not claim support for every bank PDF or HDFC/card layout.
 
 ```sh

@@ -11,7 +11,8 @@ function json(response, status, value) {
   response.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
   response.end(JSON.stringify(value));
 }
-function createServer({ rootDir = ROOT, dataFile = path.join(ROOT, "data", "maniman.vault.json"), token = process.env.MANIMAN_LOCAL_TOKEN || "" } = {}) {
+function createServer({ rootDir = ROOT, dataFile = path.join(ROOT, "data", "maniman.vault.json"),
+  token = process.env.MANIMAN_LOCAL_TOKEN || "", browserPdfPreview = false } = {}) {
   return http.createServer(async (request, response) => {
     try {
       const host = request.headers.host || "localhost";
@@ -57,7 +58,8 @@ function createServer({ rootDir = ROOT, dataFile = path.join(ROOT, "data", "mani
       let relative;
       try { relative = decodeURIComponent(url.pathname).replace(/^\//, "") || "index.html"; }
       catch (_) { return json(response, 400, { error: "Invalid path." }); }
-      if (!PUBLIC_FILES.has(relative)) return json(response, 404, { error: "Not found." });
+      const previewFile = browserPdfPreview && ["browser-pdf.js", "pdfjs-LICENSE.txt"].includes(relative);
+      if (!PUBLIC_FILES.has(relative) && !previewFile) return json(response, 404, { error: "Not found." });
       const file = path.join(rootDir, relative);
       if (!fs.existsSync(file)) return json(response, 404, { error: "Not found." });
       response.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer" });
