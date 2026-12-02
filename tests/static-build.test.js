@@ -42,6 +42,20 @@ test("static artifact contains only allowlisted public files and generated brows
   assert.match(fs.readFileSync(path.join(result.directory, "_headers"), "utf8"), /\/config\.js\n  Cache-Control: no-store/);
 });
 
+test("the PDF reader is built and loaded only for an explicitly enabled application preview", (t) => {
+  const rootDir = fixture(t);
+  fs.writeFileSync(path.join(rootDir, "index.html"), '<script src="app.js"></script>');
+  const env = { MANIMAN_ENABLE_BROWSER_PDF_PREVIEW: "true" };
+  const preview = buildStaticSite({ rootDir, env });
+  assert.match(fs.readFileSync(path.join(preview.directory, "index.html"), "utf8"), /browser-pdf\.js"><\/script>\s*<script src="app\.js"/);
+  assert.ok(preview.files.includes("pdfjs-LICENSE.txt"));
+  assert.ok(preview.files.includes("browser-pdf.js"));
+  assert.equal(preview.cloudEnabled, false);
+  const normal = buildStaticSite({ rootDir, env: {} });
+  assert.equal(fs.existsSync(path.join(normal.directory, "browser-pdf.js")), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(normal.directory, "index.html"), "utf8"), /browser-pdf\.js/);
+});
+
 test("rebuilding drops stale output files without changing private source files", (t) => {
   const rootDir = fixture(t);
   const first = buildStaticSite({ rootDir, env: publicEnv });

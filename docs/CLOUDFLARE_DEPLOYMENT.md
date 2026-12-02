@@ -30,6 +30,8 @@ Public browser keys are visible in the deployed asset. Owner-based database acce
 
 ## Uploaded files and runtime behavior
 
+The browser PDF prototype is available only when a preview build sets `MANIMAN_ENABLE_BROWSER_PDF_PREVIEW=true`. The build includes the PDF.js bundle as a static asset and runs conversion on the device. Keep the variable unset for the regular build while MAN-32 browser and privacy qualification is in progress.
+
 The build recreates `dist` from the local server's explicit public-file allowlist plus generated config and response headers. It includes the app, guide, manifest, icons and pinned SDK. It excludes repository data files, statements, local config, tests, tools and Node server code. Stale files in a previous `dist` are removed. **Upload `dist`, never the repository root.**
 
 Unknown paths remain 404; there is no SPA fallback for `/api/state`. Hosted financial persistence uses the encrypted browser vault and optional configured Supabase sync, rather than the local Node state API. PDF conversion still runs locally.

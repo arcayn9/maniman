@@ -1524,9 +1524,10 @@ function renderLedgerBulkPanel(result) {
 }
 
 function renderImports() {
+  const browser = Boolean(window.ManimanBrowserPdf);
   return `
     ${pageHeader("Imports & review", "Bring your statements together, one confirmed transaction at a time.", "")}
-    <div class="imports-intro card"><ol class="import-steps"><li><strong>1. Convert PDF</strong><span>PDF → statement JSON</span></li><li><strong>2. Review</strong><span>Accounts, dates and overlaps</span></li><li><strong>3. Save</strong><span>Into your encrypted ledger</span></li></ol><p class="muted">Statement JSON opens a review before saving. Legacy CSV and text imports use the selected default account and import directly.</p></div>
+    ${browser ? "" : '<div class="imports-intro card"><ol class="import-steps"><li><strong>1. Convert PDF</strong><span>PDF → statement JSON</span></li><li><strong>2. Review</strong><span>Accounts, dates and overlaps</span></li><li><strong>3. Save</strong><span>Into your encrypted ledger</span></li></ol><p class="muted">Statement JSON opens a review before saving. Legacy CSV and text imports use the selected default account and import directly.</p></div>'}
     <div class="stack">
       ${renderPdfConversion()}
       <article class="card">
@@ -1550,7 +1551,7 @@ function renderImports() {
           </label>
           <div class="import-dropzone span-12">
             <strong>Choose a converted statement</strong>
-            <p class="muted">For offline conversion, use the local PDF converter and import its JSON here.</p>
+            <p class="muted">${browser ? "Statement JSON opens a review. CSV and text files import to the default account." : "For offline conversion, use the local PDF converter and import its JSON here."}</p>
             <label class="button file-button" for="bulkFile">Choose JSON, CSV or text file</label>
             <input id="bulkFile" class="sr-only" type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json">
           </div>
@@ -1569,13 +1570,17 @@ function renderImports() {
 }
 
 function renderPdfConversion() {
-  if (window.MANIMAN_CONFIG?.statementConversion !== true || !cloud.user) return "";
+  const browser = window.ManimanBrowserPdf;
+  if (!browser && (window.MANIMAN_CONFIG?.statementConversion !== true || !cloud.user)) return "";
   return `<article class="card">
-    <h2 class="card-title">Convert a bank statement PDF</h2>
-    <p class="muted">Maniman temporarily reads the PDF on its server. Review the extracted transactions before saving them to your encrypted vault.</p>
+    <h2 class="card-title">${browser ? "Import a bank statement PDF" : "Convert a bank statement PDF"}</h2>
+    <p class="muted">${browser ? "Maniman reads your selectable-text PDF on this device." : "Maniman temporarily reads the PDF on its server."} Review the extracted transactions before saving them to your encrypted vault.</p>
     <form id="pdfConversionForm" class="form-grid">
       <label class="field span-4"><span class="field-label">Bank and statement type</span>
-        <select id="pdfConversionProfile" class="control" required disabled><option value="">Loading supported statements…</option></select>
+        <select id="pdfConversionProfile" class="control" required ${browser ? "" : "disabled"}>
+          <option value="">${browser ? "Choose a bank and statement type" : "Loading supported statements…"}</option>
+          ${browser ? browser.profiles.map(item => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label)}</option>`).join("") : ""}
+        </select>
       </label>
       <label class="field span-4"><span class="field-label">Statement PDF</span>
         <input id="pdfConversionFile" class="control" type="file" accept=".pdf,application/pdf" required>
@@ -1584,7 +1589,7 @@ function renderPdfConversion() {
         <input id="pdfConversionPassword" class="control" type="password" autocomplete="off" maxlength="256">
       </label>
       <div class="span-12 row-actions">
-        <button id="pdfConversionSubmit" class="button" type="submit" disabled>Convert PDF</button>
+        <button id="pdfConversionSubmit" class="button" type="submit" ${browser && !pendingPdfConversion ? "" : "disabled"}>${browser ? "Review PDF" : "Convert PDF"}</button>
         <button id="pdfConversionCancel" class="button ghost" type="button" ${pendingPdfConversion ? "" : "hidden"}>Cancel conversion</button>
       </div>
       <p id="pdfConversionStatus" class="muted span-12" role="status">${pendingPdfConversion ? "Converting statement…" : ""}</p>
@@ -3533,7 +3538,8 @@ function bindPdfConversion() {
   const cancel = form.querySelector("#pdfConversionCancel");
   const status = form.querySelector("#pdfConversionStatus");
   const owner = captureVaultContext();
-  let limits;
+  const browser = window.ManimanBrowserPdf;
+  let limits = browser;
 
   async function loadProfiles() {
     try {
@@ -3581,27 +3587,35 @@ function bindPdfConversion() {
     submit.disabled = true;
     cancel.hidden = false;
     status.textContent = "Converting statement…";
-    const body = new FormData();
-    body.append("statement", file, "statement.pdf");
-    if (passwordInput.value) body.append("pdfPassword", passwordInput.value);
+    const password = passwordInput.value;
+    let body;
     fileInput.value = "";
     passwordInput.value = "";
     const current = () => pendingPdfConversion === operation && vaultContextMatches(owner);
     try {
-      const token = await statementConversionToken(owner);
-      if (!current()) return;
-      const response = await fetch("/api/statements/convert", {
-        method: "POST", body, cache: "no-store", redirect: "error",
-        headers: { Authorization: `Bearer ${token}`, "X-Maniman-Profile": limits.id },
-        signal: AbortSignal.any([operation.signal, AbortSignal.timeout(95_000)])
-      });
-      const value = await readConversionJson(response, 8 * 1024 * 1024);
-      if (!current()) return;
-      if (!response.ok) {
-        status.textContent = typeof value.error?.message === "string" && value.error.message.length <= 200
-          ? value.error.message : "Conversion failed. Choose the PDF again to retry.";
-        return;
+      let value;
+      if (browser) {
+        value = await browser.start(file, profile.value, password, operation.signal);
+      } else {
+        const token = await statementConversionToken(owner);
+        if (!current()) return;
+        body = new FormData();
+        body.append("statement", file, "statement.pdf");
+        if (password) body.append("pdfPassword", password);
+        const response = await fetch("/api/statements/convert", {
+          method: "POST", body, cache: "no-store", redirect: "error",
+          headers: { Authorization: `Bearer ${token}`, "X-Maniman-Profile": limits.id },
+          signal: AbortSignal.any([operation.signal, AbortSignal.timeout(95_000)])
+        });
+        value = await readConversionJson(response, 8 * 1024 * 1024);
+        if (!current()) return;
+        if (!response.ok) {
+          status.textContent = typeof value.error?.message === "string" && value.error.message.length <= 200
+            ? value.error.message : "Conversion failed. Choose the PDF again to retry.";
+          return;
+        }
       }
+      if (!current()) return;
       if (previewAtSubmit !== pendingStatementImport) {
         showToast("Another statement is open for review. Choose the PDF again when ready.");
         return;
@@ -3611,12 +3625,13 @@ function bindPdfConversion() {
         return;
       }
       pendingPdfConversion = null;
-      stageStatementImport(value, { createCheckpoint: false });
-    } catch {
-      if (current()) status.textContent = "Conversion could not finish. Choose the PDF again to retry.";
+      stageStatementImport(value, { createCheckpoint: false, ...(browser ? { fromPdf: true } : {}) });
+    } catch (error) {
+      if (current()) status.textContent = browser && typeof error?.message === "string" && error.message.length <= 200
+        ? error.message : "Conversion could not finish. Choose the PDF again to retry.";
     } finally {
-      body.delete("statement");
-      body.delete("pdfPassword");
+      body?.delete("statement");
+      body?.delete("pdfPassword");
       if (current()) {
         pendingPdfConversion = null;
         submit.disabled = false;
@@ -3625,7 +3640,7 @@ function bindPdfConversion() {
       }
     }
   });
-  void loadProfiles();
+  if (!browser) void loadProfiles();
 }
 
 function bindImportEvents() {
@@ -5657,7 +5672,7 @@ function renderStatementImportPreview() {
         ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
-    <div class="card-header"><h2 class="card-title">Review statement JSON</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="Discard statement preview" title="Discard statement preview">${actionIcon("x")}</button></div>
+    <div class="card-header"><h2 class="card-title">${pending.options?.fromPdf ? "Review statement PDF" : "Review statement JSON"}</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="Discard statement preview" title="Discard statement preview">${actionIcon("x")}</button></div>
     <p>Review account identity, coverage and transaction treatment before saving. Equal amounts and dates are suggestions for linking, not proof of a duplicate.</p>
     ${locked ? `<p class="statement-warning">Unlock the encrypted local vault before committing statement data. <button class="button ghost small" data-jump-view="settings" type="button">Open Settings</button></p>` : ""}
     ${errors.length ? `<div class="statement-error" role="alert"><strong>Import blocked</strong><ul>${errors.slice(0, 10).map((error) => `<li>${escapeHtml(error)}</li>`).join("")}</ul></div>` : ""}
