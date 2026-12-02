@@ -210,6 +210,8 @@ Anchor balances without letting older history change a newer known balance.
 
 A checkpoint sets a balance anchor; it does not create income or spending. Imported historical transactions still appear in reports. A start-of-day checkpoint includes movements on that date in the calculated balance. An end-of-day checkpoint only adds later movements. A statement cannot replace a newer or conflicting current checkpoint. Confirm credit-card sign conventions before using statement checkpoints.
 
+To see statement history, choose a month in Period and an account in Accounts → Daily closing balance. Select a day to see its status and source row. A carried-forward balance covers a date with no transactions inside a verified statement period. Gaps and conflicts have no plotted balance. The chart uses retained HDFC and ICICI savings statement rows independently of the current balance checkpoint.
+
 ## Read Overview and Insights
 
 Understand recorded activity and recognize incomplete coverage.

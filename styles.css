@@ -356,6 +356,36 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .expense-chart-column { display: flex; align-items: flex-end; justify-content: center; }
 .expense-chart-fill { width: min(62%, 26px); border-radius: 2px 2px 0 0; background: var(--brand); }
 .expense-chart-tick { padding-top: 4px; color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+.balance-chart-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.balance-chart-header p, .balance-chart-help { margin: 0; }
+.balance-chart-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); font-size: 0.8125rem; }
+.balance-chart-legend > span { display: inline-flex; align-items: center; gap: 6px; }
+.balance-marker { display: inline-block; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--brand); background: var(--brand); flex: none; }
+.balance-marker[data-status="carried"] { background: var(--surface); }
+.balance-marker[data-status="unknown"] { width: 8px; height: 0; border: 0; border-top: 2px solid var(--muted); border-radius: 0; }
+.balance-marker[data-status="conflict"] { border-radius: 0; border-color: var(--danger); background: var(--surface); transform: rotate(45deg); }
+.balance-chart { --plot-height: 10rem; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; margin-top: 12px; }
+.balance-chart-axis { display: flex; flex-direction: column; justify-content: space-between; height: var(--plot-height); max-inline-size: 34vw; overflow-x: auto; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; text-align: end; white-space: nowrap; }
+.balance-axis-flat { margin-block: auto; }
+.balance-chart-scroll { min-width: 0; overflow-x: auto; }
+.balance-chart-track { --chart-step: 2rem; position: relative; display: grid; grid-template-columns: repeat(var(--chart-points), minmax(0, 1fr)); min-width: calc(var(--chart-points) * var(--chart-step)); }
+.balance-chart-line { position: absolute; inset: 8px 0 auto; width: 100%; height: calc(var(--plot-height) - 16px); pointer-events: none; overflow: visible; }
+.balance-chart-line path { fill: none; stroke: var(--brand); stroke-width: 2; }
+.balance-chart-line path[data-status="carried"] { stroke-dasharray: 4 4; }
+.balance-chart-line .balance-chart-grid { stroke: var(--line-strong); stroke-width: 1; }
+.balance-chart-day { position: relative; display: grid; grid-template-rows: var(--plot-height) 30px; min-width: 0; padding: 0; border: 0; border-radius: var(--radius-small); background: transparent; color: var(--ink); font: inherit; }
+.balance-chart-day:hover, .balance-chart-day[aria-pressed="true"] { background: color-mix(in srgb, var(--brand) 12%, transparent); }
+.balance-chart-day:focus-visible { outline-offset: -2px; }
+.balance-chart-slot { position: relative; margin-block: 8px; }
+.balance-chart-value { position: absolute; top: calc(var(--point-y) * 100%); left: 50%; transform: translate(-50%, -50%); display: flex; }
+.balance-chart-tick { display: grid; grid-template-rows: 11px 1fr; justify-items: center; align-items: center; color: var(--muted); font-size: 0.75rem; }
+.balance-chart-tick > :last-child { grid-row: 2; }
+.balance-chart-help { margin-top: 8px; font-size: 0.8125rem; }
+.balance-chart-swipe { display: none; }
+.balance-chart-detail { display: grid; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.balance-chart-detail p { margin: 0; }
+.balance-chart-detail .amount { margin-inline-start: 8px; }
+.balance-source-list { margin: 0; padding-inline-start: 1.25em; color: var(--muted); font-size: 0.875rem; }
 .expense-breakdown { display: grid; gap: 4px; }
 .expense-breakdown-bar { display: grid; justify-items: stretch; gap: 6px; min-height: 44px; width: 100%; min-width: 0; padding: 6px; text-align: start; }
 .expense-breakdown-bar strong { overflow-wrap: anywhere; }
@@ -584,7 +614,8 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .button.icon { width: 44px; min-width: 44px; }
   .toolbar { align-items: stretch; gap: 14px; }
   .workspace-filter-form > .field { flex-basis: 100%; max-width: none; }
-  .expense-chart-bars { --chart-step: 44px; }
+  .expense-chart-bars, .balance-chart-track { --chart-step: 44px; }
+  .balance-chart-swipe { display: inline; }
   .filter-row { width: 100%; }
   .filter-row .control { max-width: none; }
   .filter-row input[type="search"] { flex-basis: 100%; }

@@ -62,6 +62,165 @@ function config(document = example) {
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
+function dailyBalanceStatement(id, postings, { start = "2026-10-01", end = "2026-10-31", profile = "icici-savings-mode-columns-v1" } = {}) {
+  const input = clone(example);
+  Object.assign(input.source, { documentId: id, profile, pageCount: 2 });
+  const section = input.statements[0];
+  Object.assign(section.period, { start, end });
+  section.balances = null;
+  section.transactions = postings.map(({ date, postingDate, balance, page = 1, row }, index) => ({
+    ...clone(example.statements[0].transactions[0]),
+    observationId: `${id}-${index}`, transactionDate: date, postingDate: postingDate ?? null,
+    description: `Synthetic ${id} movement ${index}`, sourceLocation: { page, row: row ?? index + 1 },
+    runningBalanceMinor: balance
+  }));
+  const dates = postings.map(posting => posting.date).sort();
+  section.observedTransactionRange = { start: dates[0], end: dates.at(-1) };
+  section.extraction.transactionRowCount = postings.length;
+  return input;
+}
+
+function importDailyBalanceStatement(app, input, ledger = state(), confirmed = {}) {
+  const options = config(input);
+  options.options.createCheckpoint = false;
+  Object.assign(options.sections[0], confirmed);
+  const result = app.call("buildStatementImportPlan", input, ledger, options);
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  return result;
+}
+
+function dailyBalances(app, ledger, month = "2026-10", accountIndex = 0) {
+  return Object.fromEntries(app.call("buildDailyBalanceHistory", ledger, ledger.accounts[accountIndex], month)
+    .map(day => [day.date, day]));
+}
+
+test("daily balances use the posting day and last PDF position, including signed and zero balances", () => {
+  const app = harness();
+  const input = dailyBalanceStatement("posting-order", [
+    { date: "2026-10-01", postingDate: "2026-10-05", balance: 0, page: 2, row: 1 },
+    { date: "2026-10-02", postingDate: "2026-10-05", balance: 80000, page: 1, row: 8 },
+    { date: "2026-10-08", balance: -80000, page: 2, row: 2 }
+  ]);
+  const { nextState } = importDailyBalanceStatement(app, input);
+  const days = dailyBalances(app, nextState);
+  assert.equal(days["2026-10-01"].status, "unknown");
+  assert.equal(days["2026-10-05"].status, "observed");
+  assert.equal(days["2026-10-05"].amountMinor, 0);
+  assert.deepEqual(days["2026-10-05"].evidence[0].location, { page: 2, row: 1 });
+  assert.equal(days["2026-10-06"].status, "carried");
+  assert.equal(days["2026-10-06"].evidence[0].date, "2026-10-05");
+  assert.equal(days["2026-10-08"].amountMinor, -80000);
+  assert.equal(dailyBalances(app, nextState, "2026-10", 1)["2026-10-08"].status, "unknown");
+});
+
+test("a carried balance crosses the month boundary only within verified statement coverage", () => {
+  const app = harness();
+  const input = dailyBalanceStatement("month-boundary", [
+    { date: "2028-02-28", balance: 500000 }
+  ], { start: "2028-02-27", end: "2028-03-02", profile: "hdfc-bank-columns-v1" });
+  input.statements[0].account.kind = "unknown";
+  const { nextState } = importDailyBalanceStatement(app, input, state(), { periodEnd: "2028-03-04" });
+  assert.equal(dailyBalances(app, nextState, "2028-02")["2028-02-29"].status, "carried");
+  const march = dailyBalances(app, nextState, "2028-03");
+  assert.equal(march["2028-03-01"].amountMinor, 500000);
+  assert.equal(march["2028-03-02"].status, "carried");
+  assert.equal(march["2028-03-03"].status, "unknown");
+  assert.equal(march["2028-03-03"].amountMinor, null);
+
+  const clipped = importDailyBalanceStatement(app, input, state(), { periodStart: "2028-03-01" }).nextState;
+  assert.equal(dailyBalances(app, clipped, "2028-02")["2028-02-28"].status, "observed");
+  assert.equal(dailyBalances(app, clipped, "2028-03")["2028-03-01"].status, "unknown");
+  input.statements[0].period.evidence = null;
+  const unverified = importDailyBalanceStatement(app, input).nextState;
+  assert.equal(dailyBalances(app, unverified, "2028-03")["2028-03-01"].status, "unknown");
+  nextState.importBatches[0].statements[0].period.status = "extracted";
+  assert.equal(dailyBalances(app, nextState, "2028-03")["2028-03-01"].status, "unknown");
+});
+
+test("a movement with a missing last balance creates a gap until a new observed close", () => {
+  const app = harness();
+  const input = dailyBalanceStatement("missing-close", [
+    { date: "2026-10-04", balance: 400000 },
+    { date: "2026-10-06", balance: 320000 },
+    { date: "2026-10-06", balance: null },
+    { date: "2026-10-08", balance: 160000 }
+  ]);
+  const { nextState } = importDailyBalanceStatement(app, input);
+  const days = dailyBalances(app, nextState);
+  assert.equal(days["2026-10-05"].status, "carried");
+  assert.equal(days["2026-10-06"].hasMovement, true);
+  assert.equal(days["2026-10-06"].status, "unknown");
+  assert.equal(days["2026-10-07"].status, "unknown");
+  assert.equal(days["2026-10-09"].amountMinor, 160000);
+
+  for (const variant of ["duplicate location", "backward dates", "missing observation"]) {
+    const ledger = clone(nextState);
+    const [first, second] = ledger.statementObservations;
+    if (variant === "duplicate location") second.data.sourceLocation = first.data.sourceLocation;
+    if (variant === "backward dates") second.data.postingDate = "2026-10-03";
+    if (variant === "missing observation") ledger.statementObservations.pop();
+    assert.equal(dailyBalances(app, ledger)["2026-10-04"].status, "unknown", variant);
+  }
+});
+
+test("agreeing overlap retains both sources and conflicting closes stop carry until a new observed balance", () => {
+  const app = harness();
+  const first = dailyBalanceStatement("overlap-a", [
+    { date: "2026-10-03", balance: 400000 }, { date: "2026-10-06", balance: 320000 },
+    { date: "2026-10-09", balance: 240000 }
+  ]);
+  const second = dailyBalanceStatement("overlap-b", [
+    { date: "2026-10-03", balance: 400000 }, { date: "2026-10-06", balance: 280000 }
+  ]);
+  const a = importDailyBalanceStatement(app, first);
+  const b = importDailyBalanceStatement(app, second, a.nextState);
+  const days = dailyBalances(app, b.nextState);
+  assert.equal(days["2026-10-03"].evidence.length, 2);
+  assert.equal(days["2026-10-04"].status, "carried");
+  assert.equal(days["2026-10-06"].status, "conflict");
+  assert.equal(days["2026-10-06"].amountMinor, null);
+  assert.deepEqual(days["2026-10-06"].evidence.map(item => item.amountMinor), [320000, 280000]);
+  assert.equal(days["2026-10-07"].status, "unknown");
+  assert.equal(days["2026-10-09"].amountMinor, 240000);
+  const undone = app.call("undoStatementImportBatch", b.nextState, b.batch.id);
+  assert.equal(dailyBalances(app, undone)["2026-10-06"].amountMinor, 320000);
+  assert.equal(dailyBalances(app, undone)["2026-10-07"].status, "carried");
+});
+
+test("known movements in other statements interrupt carry and direct disagreements remain visible", () => {
+  const app = harness();
+  const first = dailyBalanceStatement("first-in-overlap", [{ date: "2026-10-04", balance: 400000 }]);
+  const { nextState } = importDailyBalanceStatement(app, first);
+  const second = dailyBalanceStatement("different-close", [{ date: "2026-10-06", balance: 320000 }]);
+  const overlap = importDailyBalanceStatement(app, second, nextState).nextState;
+  const conflict = dailyBalances(app, overlap)["2026-10-06"];
+  assert.equal(conflict.status, "conflict");
+  assert.deepEqual(conflict.evidence.map(item => item.status), ["observed", "carried"]);
+  second.source.profile = "generic-example";
+  const unsupported = importDailyBalanceStatement(app, second, nextState).nextState;
+  const days = dailyBalances(app, unsupported);
+  assert.equal(days["2026-10-06"].status, "unknown");
+  assert.equal(days["2026-10-07"].status, "unknown");
+});
+
+test("daily balance history survives ledger edits and reimport, and undo leaves the current checkpoint intact", () => {
+  const app = harness();
+  const input = dailyBalanceStatement("independent-checkpoint", [{ date: "2026-10-05", balance: 400000 }]);
+  const ledger = state();
+  ledger.accounts[0].balanceCheckpoints = [{ id: "manual-balance", date: "2026-11-01", position: "end", balance: 18000 }];
+  const imported = importDailyBalanceStatement(app, input, ledger);
+  const replay = importDailyBalanceStatement(app, input, imported.nextState);
+  assert.equal(replay.noChanges, true);
+  assert.deepEqual(dailyBalances(app, replay.nextState), dailyBalances(app, imported.nextState));
+  imported.nextState.transactions[0].description = "Edited ledger description";
+  assert.equal(dailyBalances(app, imported.nextState)["2026-10-05"].amountMinor, 400000);
+  assert.equal(app.call("accountBalance", "icici", imported.nextState), 18000);
+  const undone = app.call("undoStatementImportBatch", imported.nextState, imported.batch.id);
+  assert.equal(undone.transactions.length, 1);
+  assert.equal(dailyBalances(app, undone)["2026-10-05"].status, "unknown");
+  assert.equal(app.call("accountBalance", "icici", undone), 18000);
+});
+
 test("statement import preserves source evidence, coverage and exact minor units without mutating input", () => {
   const app = harness();
   const before = state();
