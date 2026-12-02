@@ -214,8 +214,9 @@ test("spending by tag shows amounts, counts and untagged expenses for the select
     transaction("earlier", { date: "2026-09-30", tags: ["food"] })
   ];
   app.setState(value);
-  const groups = JSON.parse(JSON.stringify(app.call("tagTotals", "2026-10")));
-  assert.deepEqual(groups.map(({ tag, amount, count }) => [tag, amount, count]), [
+  const report = app.call("buildExpenseReport", value.transactions, "2026-10", { mode: "month" });
+  const groups = report.sections.find(section => section.kind === "tag").groups;
+  assert.deepEqual(JSON.parse(JSON.stringify(groups.map(({ id, amount, rows }) => [JSON.parse(id)[1], amount, rows.length]))), [
     [null, 200, 1], ["food", 100, 2], ["travel", 60, 1], ["none", 25, 1]
   ]);
   const stats = app.call("renderStats");
@@ -289,4 +290,54 @@ test("statement balance review is opt-in and previews the selected import with c
   assert.match(protectedView, /current checkpoint takes precedence/);
   assert.doesNotMatch(protectedView, /data-statement-checkpoint="0"/);
   assert.match(protectedView, /Projected balances after import[\s\S]*Main account.*321/);
+});
+
+test("expense reporting uses inclusive calendar ranges and reconciles every drill-down group", () => {
+  const app = harness();
+  const txs = [
+    transaction("before", { date: "2024-02-27", amount: 900, tags: ["food"] }),
+    transaction("start", { date: "2024-02-28", amount: 80, category: "Food" }),
+    transaction("leap", { date: "2024-02-29", amount: 40, tags: ["food", "travel", "food"], category: "Food" }),
+    transaction("end", { date: "2024-03-01", amount: 60, tags: ["travel"], category: "Transport" }),
+    transaction("after", { date: "2024-03-02", amount: 900 }),
+    transaction("income", { date: "2024-02-29", type: "income" }),
+    transaction("transfer", { date: "2024-02-29", type: "transfer", toAccountId: "other" })
+  ];
+  const range = { mode: "custom", start: "2024-02-28", end: "2024-03-01" };
+  const report = app.call("buildExpenseReport", txs, "2024-02", range);
+  assert.equal(report.headline.amount, 180);
+  assert.equal(report.headline.rows.length, 3);
+  const ids = rows => Array.from(rows, row => row.id);
+  const group = key => report.items.get(JSON.stringify(key));
+  assert.deepEqual(ids(group(["date", "2024-02-29"]).rows), ["leap"]);
+  assert.deepEqual(ids(group(["category", "Food"]).rows), ["start", "leap"]);
+  assert.deepEqual(ids(group(["tag", "travel"]).rows), ["leap", "end"]);
+  assert.deepEqual(ids(group(["tag", null]).rows), ["start"]);
+  for (const item of report.items.values()) assert.equal(item.amount, item.rows.reduce((sum, tx) => sum + tx.amount, 0));
+  const invalid = bounds => app.call("buildExpenseReport", txs, "2024-02", { mode: "custom", ...bounds });
+  assert.match(invalid({ start: "", end: range.end }).error, /valid/);
+  assert.match(invalid({ start: "2025-02-29", end: "2025-03-01" }).error, /valid/);
+  assert.match(invalid({ start: range.end, end: range.start }).error, /before/);
+  assert.equal(app.call("buildExpenseReport", txs, "2024-02", { mode: "month" }).end, "2024-02-29");
+  const long = app.call("buildExpenseReport", txs, "2024-02", { mode: "custom", start: "2024-01-30", end: "2024-03-01" });
+  assert.equal(long.sections[0].title, "Monthly timeline");
+  assert.deepEqual(ids(long.items.get(JSON.stringify(["date", "2024-03"])).rows), ["end"]);
+  const history = app.call("buildExpenseReport", txs, "2024-02", { mode: "history" });
+  assert.equal(history.headline.rows.length, 5);
+  assert.equal(app.call("buildExpenseReport", [], "2024-02", { mode: "history" }).headline.rows.length, 0);
+
+  const value = JSON.parse(JSON.stringify(app.getState()));
+  value.transactions = txs;
+  app.setState(value);
+  app.evaluate('expenseRange = { mode: "custom", start: "2024-02-28", end: "2024-03-01" }; expenseDetail = { id: JSON.stringify(["tag", "travel"]), start: expenseRange.start, end: expenseRange.end };');
+  const html = app.call("renderStats");
+  assert.match(html, /travel transactions/);
+  assert.match(html, /data-edit-transaction="leap"/);
+  assert.match(html, /data-edit-transaction="end"/);
+  assert.doesNotMatch(html, /data-edit-transaction="start"/);
+  assert.equal(app.getState().settings.selectedMonth, "2026-10");
+  app.evaluate('state.transactions.push({ id: "late", date: "2024-02-29", amount: 50, type: "expense", tags: ["travel"], accountId: "main", description: "Late transaction" });');
+  assert.match(app.call("renderStats"), /data-edit-transaction="late"/);
+  app.evaluate('expenseRange.start = "2024-03-01";');
+  assert.doesNotMatch(app.call("renderStats"), /travel transactions/);
 });
