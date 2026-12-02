@@ -226,7 +226,10 @@ test("ledger search, type, account and tag filters compose and keep transfer dir
   const value = JSON.parse(JSON.stringify(app.getState()));
   value.transactions = [transaction("food"), transaction("transfer", { type: "transfer", description: "Internal movement", toAccountId: "other", tags: ["banking"] }), transaction("salary", { type: "income", description: "Salary", note: "PAYROLL", amount: 5000 })];
   app.setState(value);
-  for (const selector of ["#transactionForm", "#txType", "#txCategory", "#txSearch", "#txFilterType", "#txFilterAccount", "#txFilterTag", "#transactionList"]) app.element(selector);
+  for (const selector of ["#transactionForm", "#txType", "#txCategory", "#txSearch", "#txFilterType", "#txFilterAccount", "#txFilterTag",
+    "#txLedgerPeriod", "#txLedgerSort", "#transactionList", "#ledgerResultCount"]) app.element(selector);
+  app.nodes.get("#transactionForm").elements = { txType: app.nodes.get("#txType"), txCategory: app.nodes.get("#txCategory") };
+  app.nodes.get("#txLedgerPeriod").value = "month";
   app.nodes.get("#txFilterType").value = "all";
   app.nodes.get("#txFilterAccount").value = "other";
   app.nodes.get("#txSearch").value = "BANKING";
@@ -249,6 +252,68 @@ test("ledger search, type, account and tag filters compose and keep transfer dir
   tagFilter.handlers.change();
   assert.match(list.innerHTML, /Salary/);
   assert.doesNotMatch(list.innerHTML, /Internal movement/);
+});
+
+test("a 10,000-entry ledger filters old periods before sorting and paginating", () => {
+  const app = harness();
+  const rows = Array.from({ length: 10000 }, (_, index) => transaction(`tx-${String(index).padStart(5, "0")}`, {
+    date: index < 6000 ? "2026-10-05" : "2024-02-29", amount: 99,
+    ...(index % 2 ? { type: "transfer", toAccountId: "other", description: "Reserve movement", tags: ["banking"] } :
+      { type: "income", accountId: "other", description: "Other movement" })
+  }));
+  const normal = { scope: "month", query: "", type: "all", account: "all", tag: "all", sort: "date", direction: "desc", page: 0 };
+  const February = app.call("buildLedgerResult", rows, "2024-02", { ...normal, page: 79 });
+  assert.equal(February.count, 4000);
+  assert.equal(February.start, 3950);
+  assert.equal(February.rows.length, 50);
+  assert.ok(February.rows.every(tx => tx.date === "2024-02-29"));
+  assert.equal(February.rows.at(-1).id, "tx-06000");
+  const October = app.call("buildLedgerResult", rows, "2026-10", normal);
+  assert.equal(October.count, 6000);
+  assert.equal(October.rows[0].id, "tx-05999");
+  const all = app.call("buildLedgerResult", rows, "2026-10", { ...normal, scope: "all", sort: "date", direction: "asc" });
+  assert.equal(all.count, 10000);
+  assert.equal(all.rows[0].date, "2024-02-29");
+  const matching = app.call("buildLedgerResult", rows, "2024-02", { ...normal, query: "reserve", account: "other",
+    type: "transfer", tag: "tag:banking", sort: "amount", direction: "asc", page: 100 });
+  assert.equal(matching.count, 2000);
+  assert.equal(matching.page, 39);
+  assert.ok(matching.rows.every(tx => tx.toAccountId === "other"));
+  assert.equal(rows[0].id, "tx-00000");
+});
+
+test("ledger amount sort follows signs in the selected account and has stable ties", () => {
+  const app = harness();
+  const view = { scope: "all", query: "", type: "all", account: "other", tag: "all", sort: "amount", direction: "asc", page: 0 };
+  const rows = [
+    transaction("expense", { amount: 15, accountId: "other" }),
+    transaction("outgoing", { type: "transfer", amount: 20, accountId: "other", toAccountId: "main" }),
+    transaction("incoming", { type: "transfer", amount: 20, toAccountId: "other" }),
+    transaction("payout", { type: "income", amount: 20, accountId: "other" })
+  ];
+  const result = app.call("buildLedgerResult", rows, "2026-10", view);
+  assert.deepEqual(Array.from(result.rows, tx => tx.id), ["outgoing", "expense", "payout", "incoming"]);
+  const global = app.call("buildLedgerResult", rows, "2026-10", { ...view, account: "all" });
+  assert.equal(global.rows[0].id, "expense");
+  const html = app.call("renderLedgerTable", result.rows, "other", view);
+  assert.match(html, /aria-sort="ascending">.*<button[^>]+data-ledger-sort="amount"/);
+  assert.match(html, /aria-label="Sort by amount descending"/);
+});
+
+test("Manage tags uses its disclosure choice and clearing search hides previous matches", () => {
+  const app = harness();
+  app.getState().tags = [{ id: "coffee", name: "coffee", keywords: [] }];
+  app.getState().transactions = [transaction("cafe", { description: "Cafe", tags: ["coffee"] })];
+  app.evaluate('labelReview = { labelId: "coffee", field: "description", phrase: "Cafe", page: 0, selected: new Set(["cafe"]) }');
+  const closed = app.call("renderLabelManager");
+  assert.doesNotMatch(closed, /id="manageTags"[^>]*\bopen\b/);
+  assert.match(closed, /1 matching transactions/);
+  app.evaluate('manageTagsOpen = true; labelReview = { ...labelReview, phrase: "", page: 0, previewed: false, selected: new Set() };');
+  const cleared = app.call("renderLabelManager");
+  assert.match(cleared, /id="manageTags"[^>]*\bopen\b/);
+  assert.match(cleared, /value="coffee" selected/);
+  assert.match(cleared, /id="clearLabelSearch"/);
+  assert.doesNotMatch(cleared, /matching transactions|data-label-transaction/);
 });
 
 test("spending by tag shows amounts, counts and untagged expenses for the selected month", () => {

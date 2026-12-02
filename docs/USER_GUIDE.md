@@ -81,15 +81,15 @@ Create the example accounts first or substitute your own names. Quick entry may 
 
 ## Find, edit and delete transactions
 
-Search all recorded dates and combine account/type filters.
+Find transactions by month, search terms and filters.
 
-1. Open Transactions. Search by description, category, note or tag.
-2. Combine the type, account and tag filters as needed. Choose No tags to find untagged transactions. Selecting an account includes both sides of its transfers.
-3. Select the pencil beside an entry. The editor opens with its current values; change the fields and select the disk to save, or the cross to cancel editing.
-4. Select trash only when you intend to remove an entry. The deletion is immediate, and there is no general undo bin.
-5. Check the balance and reports after changing a date, account, type or amount. Use the contextual action titles to distinguish repeated icons.
+1. Open Transactions and choose a month in Period, or choose All history in the ledger. Search by description, category, note or tag.
+2. Combine the type, account and tag filters. Choose No tags to find untagged transactions. Selecting an account includes both sides of its transfers.
+3. Sort using the Date or Amount header, or the sort menu on a phone. Use the page controls to see more matches.
+4. Select the pencil to open the editor directly above the entry. Select the disk to save or Cancel to close it. The same editor opens in Overview and Insights.
+5. Select the trash icon, read the warning and confirm to remove an individual entry.
 
-Use Manage tags in Transactions to create or rename a tag, preview description or counterparty matches, and add or remove the tag on selected rows. Save a match for future suggestions to review it on new statement rows. Undo last bulk tag edit reverses the most recent bulk tag change. Clearing Tags while editing an existing transaction removes all its tags. Deleting a transaction does not erase its original external PDF/JSON file. Statement batch undo has separate evidence-aware behavior. Removing the final entry from a legacy checkpoint-backed import can also remove that linked checkpoint.
+Open Manage tags to create or rename a tag, preview matching transactions, and add or remove the tag on selected rows. Clear search resets the preview and selection while keeping your chosen tag. Use Undo last bulk tag edit to reverse the most recent bulk tag change. Clearing Tags in the transaction editor removes all tags from that entry. Removing the final entry from a legacy checkpoint-backed import can also remove that linked checkpoint.
 
 ## Convert a PDF statement locally
 
@@ -337,7 +337,7 @@ These actions replace financial state; they are not a new independent vault or a
 
 Check coverage, classification, duplicates and checkpoints in order.
 
-1. Confirm Period and the active vault/account. Search Transactions across all dates; changing the month does not filter the entire ledger.
+1. Confirm Period and the active vault and account. Choose All history in Transactions if you need to search beyond the selected month.
 2. Look for missing statements and overlapping app/bank sources. Use reviewed linking when two sources describe the same payment; do not remove one merely because date and amount match.
 3. Check whether own-account movements were recorded as transfers, and whether credits such as refunds or split recoveries received the intended treatment.
 4. For an account balance, inspect its latest checkpoint and whether it applies before or after its date. Check credit-card signs and transaction direction.

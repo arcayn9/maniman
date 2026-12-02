@@ -308,6 +308,16 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .ledger-table .row-actions { flex-wrap: nowrap; }
 .ledger-table td { overflow-wrap: anywhere; }
 .ledger-table td:has(.transaction-title) { min-width: 180px; }
+.filter-row .ledger-mobile-sort, .ledger-sort-label { display: none; }
+.ledger-sort-button { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 4px; border: 0; border-radius: var(--radius-small); background: transparent; color: inherit; font: inherit; }
+.ledger-sort-button:hover { background: var(--surface-tint); color: var(--ink); }
+.ledger-sort-button .ui-icon { width: 14px; height: 14px; }
+.ledger-count { margin: 0; font-size: 0.875rem; }
+.ledger-pagination { margin-top: 12px; }
+.inline-transaction-editor { display: grid; gap: 14px; min-width: 0; padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface-strong); text-align: left; }
+.inline-transaction-editor [role="alert"] { margin: 0; }
+.inline-transaction-editor .transaction-note { min-height: 44px; resize: vertical; }
+.ledger-table [data-inline-transaction-editor] > td { padding: 10px 0; text-align: left; }
 .preview-list, .transaction-list, .bill-list, .wallet-list, .account-groups, .goal-list, .budget-list { display: grid; }
 .preview-list { gap: 8px; }
 .preview-item { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface-strong); }
@@ -634,6 +644,8 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .filter-row { width: 100%; }
   .filter-row .control { max-width: none; }
   .filter-row input[type="search"] { flex-basis: 100%; }
+  .filter-row .ledger-mobile-sort, .ledger-sort-label { display: block; }
+  .ledger-sort-button { display: none; }
   .row-actions { justify-content: flex-start; }
   .ledger-table { display: block; min-width: 0; }
   .ledger-table thead { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; }
