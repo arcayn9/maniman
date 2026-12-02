@@ -27,7 +27,7 @@ System sans-serif, tabular monetary amounts, 6–8px corners, restrained borders
 
 ## Reporting honesty
 
-The global Period filters monthly reports and the default ledger view. All history in Transactions shows every recorded date. Statement coverage displays only confirmed periods intersecting the selected month and never infers coverage from observed transaction dates. Income/spending exclude own-account transfers. No baseline, priority or card-influence figures appear until their underlying features exist.
+The global Period filters monthly reports and the default ledger view. All history in Transactions shows every recorded date. Statement coverage displays only confirmed periods intersecting the selected month. Insights → Transaction report has its own date, account and direction filters. All accounts excludes own-account transfers. An individual account shows the incoming or outgoing side of each transfer. Daily closing balance follows Period and uses its own account selector. No baseline, priority or card-influence figures appear until their underlying features exist.
 
 ## Checks
 

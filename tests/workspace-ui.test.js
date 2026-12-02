@@ -316,7 +316,7 @@ test("Manage tags uses its disclosure choice and clearing search hides previous 
   assert.doesNotMatch(cleared, /matching transactions|data-label-transaction/);
 });
 
-test("spending by tag shows amounts, counts and untagged expenses for the selected month", () => {
+test("outgoing report groups tagged and untagged expenses for the selected month", () => {
   const app = harness();
   const value = JSON.parse(JSON.stringify(app.getState()));
   value.transactions = [
@@ -329,15 +329,16 @@ test("spending by tag shows amounts, counts and untagged expenses for the select
     transaction("earlier", { date: "2026-09-30", tags: ["food"] })
   ];
   app.setState(value);
-  const report = app.call("buildExpenseReport", value.transactions, "2026-10", { mode: "month" });
+  app.evaluate("reportFilters.income = false");
+  const report = app.call("currentTransactionReport", "2026-10");
   const groups = report.sections.find(section => section.kind === "tag").groups;
   assert.deepEqual(JSON.parse(JSON.stringify(groups.map(({ id, amount, rows }) => [JSON.parse(id)[1], amount, rows.length]))), [
     [null, 200, 1], ["food", 100, 2], ["travel", 60, 1], ["none", 25, 1]
   ]);
   const stats = app.call("renderStats");
-  assert.match(stats, /Spending by tag/);
+  assert.match(stats, /By tag/);
   assert.match(stats, /Untagged/);
-  assert.match(stats, /100[^<]* · 2 expenses/);
+  assert.match(stats, /−₹100\.00<\/span>\s*<span class="muted">2 entries/);
   assert.match(stats, /appears in each matching group/);
   const ledger = app.call("renderTransactions");
   assert.match(ledger, /Manage tags/);
@@ -407,7 +408,7 @@ test("statement balance review is opt-in and previews the selected import with c
   assert.match(protectedView, /Projected balances after import[\s\S]*Main account.*321/);
 });
 
-test("expense reporting uses inclusive calendar ranges and reconciles every drill-down group", () => {
+test("transaction reporting uses inclusive calendar ranges and reconciles every drill-down group", () => {
   const app = harness();
   const txs = [
     transaction("before", { date: "2024-02-27", amount: 900, tags: ["food"] }),
@@ -419,32 +420,38 @@ test("expense reporting uses inclusive calendar ranges and reconciles every dril
     transaction("transfer", { date: "2024-02-29", type: "transfer", toAccountId: "other" })
   ];
   const range = { mode: "custom", start: "2024-02-28", end: "2024-03-01" };
-  const report = app.call("buildExpenseReport", txs, "2024-02", range);
-  assert.equal(report.headline.amount, 180);
-  assert.equal(report.headline.rows.length, 3);
+  const report = app.call("buildTransactionReport", txs, "2024-02", range);
+  assert.equal(report.items.get("expense").amount, 180);
+  assert.equal(report.items.get("expense").rows.length, 3);
+  assert.equal(report.items.get("income").amount, 800);
+  assert.equal(report.count, 4);
   const ids = rows => Array.from(rows, row => row.id);
   const group = key => report.items.get(JSON.stringify(key));
-  assert.deepEqual(ids(group(["date", "2024-02-29"]).rows), ["leap"]);
-  assert.deepEqual(ids(group(["category", "Food"]).rows), ["start", "leap"]);
+  assert.deepEqual(ids(group(["date", "2024-02-29"]).rows), ["leap", "income"]);
+  assert.deepEqual(ids(report.sections[1].groups.find(item => item.label === "Food").rows), ["start", "leap"]);
   assert.deepEqual(ids(group(["tag", "travel"]).rows), ["leap", "end"]);
-  assert.deepEqual(ids(group(["tag", null]).rows), ["start"]);
-  for (const item of report.items.values()) assert.equal(item.amount, item.rows.reduce((sum, tx) => sum + tx.amount, 0));
-  const invalid = bounds => app.call("buildExpenseReport", txs, "2024-02", { mode: "custom", ...bounds });
+  assert.deepEqual(ids(group(["tag", null]).rows), ["start", "income"]);
+  for (const item of report.items.values()) {
+    for (const direction of ["income", "expense"]) {
+      assert.equal(item.amounts[direction], item.rows.filter(tx => tx.type === direction).reduce((sum, tx) => sum + tx.amount, 0));
+    }
+  }
+  const invalid = bounds => app.call("buildTransactionReport", txs, "2024-02", { mode: "custom", ...bounds });
   assert.match(invalid({ start: "", end: range.end }).error, /valid/);
   assert.match(invalid({ start: "2025-02-29", end: "2025-03-01" }).error, /valid/);
   assert.match(invalid({ start: range.end, end: range.start }).error, /before/);
-  assert.equal(app.call("buildExpenseReport", txs, "2024-02", { mode: "month" }).end, "2024-02-29");
-  const long = app.call("buildExpenseReport", txs, "2024-02", { mode: "custom", start: "2024-01-30", end: "2024-03-01" });
+  assert.equal(app.call("buildTransactionReport", txs, "2024-02", { mode: "month" }).end, "2024-02-29");
+  const long = app.call("buildTransactionReport", txs, "2024-02", { mode: "custom", start: "2024-01-30", end: "2024-03-01" });
   assert.equal(long.sections[0].title, "Monthly timeline");
   assert.deepEqual(ids(long.items.get(JSON.stringify(["date", "2024-03"])).rows), ["end"]);
-  const history = app.call("buildExpenseReport", txs, "2024-02", { mode: "history" });
-  assert.equal(history.headline.rows.length, 5);
-  assert.equal(app.call("buildExpenseReport", [], "2024-02", { mode: "history" }).headline.rows.length, 0);
+  const history = app.call("buildTransactionReport", txs, "2024-02", { mode: "history" });
+  assert.equal(history.count, 6);
+  assert.equal(app.call("buildTransactionReport", [], "2024-02", { mode: "history" }).count, 0);
 
   const value = JSON.parse(JSON.stringify(app.getState()));
   value.transactions = txs;
   app.setState(value);
-  app.evaluate('expenseRange = { mode: "custom", start: "2024-02-28", end: "2024-03-01" }; expenseDetail = { id: JSON.stringify(["tag", "travel"]), start: expenseRange.start, end: expenseRange.end };');
+  app.evaluate('reportRange = { mode: "custom", start: "2024-02-28", end: "2024-03-01" }; reportDetail = { id: JSON.stringify(["tag", "travel"]), start: reportRange.start, end: reportRange.end, accountId: "" };');
   const html = app.call("renderStats");
   assert.match(html, /travel transactions/);
   assert.match(html, /data-edit-transaction="leap"/);
@@ -453,11 +460,11 @@ test("expense reporting uses inclusive calendar ranges and reconciles every dril
   assert.equal(app.getState().settings.selectedMonth, "2026-10");
   app.evaluate('state.transactions.push({ id: "late", date: "2024-02-29", amount: 50, type: "expense", tags: ["travel"], accountId: "main", description: "Late transaction" });');
   assert.match(app.call("renderStats"), /data-edit-transaction="late"/);
-  app.evaluate('expenseRange.start = "2024-03-01";');
+  app.evaluate('reportRange.start = "2024-03-01";');
   assert.doesNotMatch(app.call("renderStats"), /travel transactions/);
 });
 
-test("expense charts keep transactions behind a selection and paginate drill-down", () => {
+test("transaction charts keep transactions behind a selection and paginate drill-down", () => {
   const app = harness();
   const value = JSON.parse(JSON.stringify(app.getState()));
   value.transactions = Array.from({ length: 11 }, (_, index) => transaction(`chart-${index}`, {
@@ -466,19 +473,67 @@ test("expense charts keep transactions behind a selection and paginate drill-dow
   }));
   app.setState(value);
   const initial = app.call("renderStats");
-  assert.match(initial, /role="region" aria-label="Daily spending chart"/);
-  assert.match(initial, /aria-label="Oct 1, 2026 · [^"]+1 expense"/);
-  assert.equal((initial.match(/class="expense-chart-point"/g) || []).length, 31);
-  assert.doesNotMatch(initial, /id="expenseDetail"|data-edit-transaction=/);
+  assert.match(initial, /role="region" aria-label="Daily timeline chart"/);
+  assert.match(initial, /aria-label="Oct 1, 2026 · Incoming [^"]+1 entry"/);
+  assert.equal((initial.match(/class="report-chart-point"/g) || []).length, 31);
+  assert.doesNotMatch(initial, /id="reportDetail"|data-edit-transaction=/);
+  assert.match(initial, /Daily closing balance[\s\S]*id="balanceHistoryAccount"/);
+  assert.match(app.call("renderAccounts"), /Account activity[\s\S]*id="activityAccount"/);
+  assert.doesNotMatch(app.call("renderAccounts"), /id="dailyBalanceHistory"/);
 
-  app.evaluate('expenseDetail = { id: JSON.stringify(["tag", "travel"]), start: "2026-10-01", end: "2026-10-31", page: 0 };');
+  app.evaluate('reportDetail = { id: JSON.stringify(["tag", "travel"]), start: "2026-10-01", end: "2026-10-31", accountId: "", page: 0 };');
   const first = app.call("renderStats");
   assert.match(first, /travel transactions/);
   assert.match(first, /1–8 of 11/);
   assert.equal((first.match(/data-edit-transaction=/g) || []).length, 8);
-  app.evaluate("expenseDetail.page = 1;");
+  app.evaluate("reportDetail.page = 1;");
   const second = app.call("renderStats");
   assert.match(second, /9–11 of 11/);
   assert.equal((second.match(/data-edit-transaction=/g) || []).length, 3);
-  assert.match(second, /1,100[^<]* · 11 expenses/);
+  assert.match(second, /Outgoing ₹1,100[^<]* · 11 entries/);
+});
+
+test("transaction report applies the scoped transfer side and direction to every breakdown and ledger row", () => {
+  const app = harness();
+  const txs = [
+    transaction("salary", { amount: 1500, type: "income", category: "Salary", tags: ["monthly"] }),
+    transaction("buy", { amount: 250, tags: ["monthly", "food", "monthly"] }),
+    transaction("send", { amount: 500, type: "transfer", toAccountId: "other", tags: ["monthly"] }),
+    transaction("receive", { amount: 90, type: "transfer", accountId: "other", toAccountId: "main", tags: ["monthly"] }),
+    transaction("elsewhere", { amount: 20, accountId: "other" })
+  ];
+  const build = (accountId, income = true, expense = true) => app.call("buildTransactionReport", txs, "2026-10",
+    { mode: "month" }, { accountId, income, expense });
+  const all = build("");
+  assert.equal(all.items.get("income").amount, 1500);
+  assert.equal(all.items.get("expense").amount, 270);
+  assert.equal(all.count, 3);
+  const main = build("main");
+  assert.equal(main.items.get("income").amount, 1590);
+  assert.equal(main.items.get("expense").amount, 750);
+  assert.equal(main.count, 4);
+  assert.equal(build("other").items.get("income").amount, 500);
+  assert.equal(build("other").items.get("expense").amount, 110);
+  const monthly = main.items.get(JSON.stringify(["tag", "monthly"]));
+  assert.equal(monthly.rows.length, 4);
+  assert.deepEqual({ ...monthly.amounts }, { income: 1590, expense: 750 });
+  assert.deepEqual({ ...main.items.get(JSON.stringify(["date", "2026-10-05"])).amounts }, { income: 1590, expense: 750 });
+  assert.deepEqual(main.sections[1].groups.filter(group => group.label.startsWith("Transfer")).map(group => group.label).join(", "),
+    "Transfer Debit, Transfer Credit");
+  const incoming = build("main", true, false);
+  assert.equal(incoming.items.has("expense"), false);
+  assert.equal(incoming.count, 2);
+  assert.equal(incoming.items.get(JSON.stringify(["tag", "monthly"])).amount, 1590);
+  assert.equal(build("main", false, true).count, 2);
+  assert.equal(build("main", false, false).count, 0);
+
+  app.getState().transactions.push(...txs);
+  app.evaluate('reportFilters.accountId = "main"; reportDetail = { id: JSON.stringify(["tag", "monthly"]), start: "2026-10-01", end: "2026-10-31", accountId: "main" };');
+  const html = app.call("renderStats");
+  assert.match(html, /Transfer Debit<\/span>.*class="amount expense">-₹500\.00/);
+  assert.match(html, /Transfer Credit<\/span>.*class="amount income">\+₹90\.00/);
+  assert.doesNotMatch(html, /data-edit-transaction="elsewhere"/);
+  app.evaluate("reportFilters.income = false; reportFilters.expense = false;");
+  assert.match(app.call("renderStats"), /Turn on Incoming or Outgoing to show transactions/);
+  assert.doesNotMatch(app.call("renderStats"), /id="reportDetail"/);
 });

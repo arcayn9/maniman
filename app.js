@@ -67,9 +67,13 @@ let ledgerView = { ...defaultLedgerView };
 let manageTagsOpen = false;
 let ledgerBulk = null;
 let lastLedgerBulk = null;
-let expenseRange = { mode: "month" };
-let expenseDetail = null;
+const defaultReportFilters = Object.freeze({ accountId: "", income: true, expense: true });
+const reportDirections = Object.freeze({ income: "Incoming", expense: "Outgoing" });
+let reportRange = { mode: "month" };
+let reportFilters = { ...defaultReportFilters };
+let reportDetail = null;
 let selectedActivityAccountId = "";
+let selectedBalanceAccountId = "";
 let storageMode = "local";
 let syncStatus = "browser-only";
 let secureServerRevision = 0;
@@ -1781,16 +1785,6 @@ function renderAccounts() {
       </form>
     </article>
 
-    <article class="card section-gap" aria-labelledby="dailyBalanceTitle">
-      <div class="card-header">
-        <h2 class="card-title" id="dailyBalanceTitle">Daily closing balance</h2>
-        <select id="activityAccount" class="control compact" aria-label="Account for daily balance and activity">
-          ${accountOptions(selectedActivityAccountId)}
-        </select>
-      </div>
-      <div id="dailyBalanceHistory"></div>
-    </article>
-
     <div class="split section-gap">
       <article class="card">
         <div class="card-header">
@@ -1827,6 +1821,9 @@ function renderAccounts() {
       <article class="card">
         <div class="card-header">
           <h2 class="card-title">Account activity</h2>
+          <select id="activityAccount" class="control compact" aria-label="Account for activity" ${state.accounts.length ? "" : "disabled"}>
+            ${accountOptions(selectedActivityAccountId)}
+          </select>
         </div>
         <div id="accountActivityList" class="transaction-list">
           ${renderAccountActivity(selectedActivityAccountId)}
@@ -1860,22 +1857,35 @@ function isCalendarDate(value) {
   return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
 }
 
-function buildExpenseReport(transactions, month, range) {
-  const dated = transactions.filter(tx => isCalendarDate(tx.date));
+function buildTransactionReport(transactions, month, range, filters = defaultReportFilters) {
+  const { accountId } = filters;
+  const dated = transactions.filter(tx => isCalendarDate(tx.date)
+    && (!accountId || tx.accountId === accountId || (tx.type === "transfer" && tx.toAccountId === accountId)));
   let bounds = calendarMonthBounds(month);
   if (range.mode === "custom") {
     if (!isCalendarDate(range.start) || !isCalendarDate(range.end)) return { error: "Enter a valid start and end date." };
     if (range.start > range.end) return { error: "Start date must be on or before the end date." };
     bounds = { start: range.start, end: range.end };
   } else if (range.mode === "history") {
-    const dates = dated.map(tx => tx.date).sort();
-    bounds = { start: dates[0] || "", end: dates.at(-1) || "" };
+    bounds = { start: "", end: "" };
+    for (const { date } of dated) {
+      if (!bounds.start || date < bounds.start) bounds.start = date;
+      if (date > bounds.end) bounds.end = date;
+    }
   }
 
-  const expenses = dated.filter(tx => tx.type === "expense" && tx.date >= bounds.start && tx.date <= bounds.end);
+  const directions = Object.keys(reportDirections).filter(direction => filters[direction]);
+  const entries = [];
+  for (const tx of dated) {
+    if (tx.date < bounds.start || tx.date > bounds.end) continue;
+    const display = transactionAmountDisplay(tx, accountId);
+    if (directions.includes(display.amountClass)) {
+      entries.push({ tx, direction: display.amountClass, category: display.label || tx.category || unassignedCategory(tx.type) });
+    }
+  }
   const days = (Date.parse(bounds.end) - Date.parse(bounds.start)) / 86400000 + 1;
   const daily = days <= 31;
-  const timeline = groupReportExpenses(expenses, tx => [daily ? tx.date : tx.date.slice(0, 7)]);
+  const timeline = groupReportEntries(entries, ({ tx }) => [daily ? tx.date : tx.date.slice(0, 7)]);
   if (daily) {
     for (let offset = 0; offset < days; offset += 1) {
       const date = new Date(Date.parse(bounds.start) + offset * 86400000).toISOString().slice(0, 10);
@@ -1884,66 +1894,85 @@ function buildExpenseReport(transactions, month, range) {
   }
   const sections = [
     { kind: "date", daily, title: daily ? "Daily timeline" : "Monthly timeline",
-      groups: [...timeline].sort(([a], [b]) => a.localeCompare(b)), label: daily ? formatDate : monthLabel },
-    { kind: "category", title: "Spending by category", groups: [...groupReportExpenses(expenses, tx => [tx.category || unassignedCategory("expense")])],
-      label: key => key },
-    { kind: "tag", title: "Spending by tag", groups: [...groupReportExpenses(expenses, tx => {
+      buckets: [...timeline].sort(([a], [b]) => a.localeCompare(b)), label: daily ? formatDate : monthLabel },
+    { kind: "category", title: "By category", buckets: groupReportEntries(entries, ({ tx, category }) => [
+      JSON.stringify([tx.type === "transfer", category])
+    ]), label: key => JSON.parse(key)[1] },
+    { kind: "tag", title: "By tag", buckets: groupReportEntries(entries, ({ tx }) => {
       const tags = [...new Set((tx.tags || []).filter(Boolean))];
       return tags.length ? tags : [null];
-    })], label: key => key ?? "Untagged" }
+    }), label: key => key ?? "Untagged" }
   ];
-  const headline = { id: "total", label: "Total spending", rows: expenses, amount: total(expenses) };
-  const items = new Map([[headline.id, headline]]);
-  for (const section of sections) {
-    section.groups = section.groups.map(([key, rows]) => ({
-      id: JSON.stringify([section.kind, key]), key, label: section.label(key), rows, amount: total(rows)
+  const headlines = directions.map(direction => makeReportItem(direction, reportDirections[direction],
+    entries.filter(entry => entry.direction === direction)));
+  const groups = sections.map(({ buckets, label, ...section }) => {
+    const groups = Array.from(buckets, ([key, records]) => ({
+      ...makeReportItem(JSON.stringify([section.kind, key]), label(key), records), key
     }));
-    if (section.kind !== "date") section.groups.sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label));
-    for (const group of section.groups) items.set(group.id, group);
-  }
-  return { ...bounds, headline, sections, items };
+    if (section.kind !== "date") groups.sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label));
+    return { ...section, groups };
+  });
+  const items = new Map([...headlines, ...groups.flatMap(section => section.groups)]
+    .map(item => [item.id, item]));
+  return { ...bounds, accountId, directions, headlines, sections: groups, items, count: entries.length };
 }
 
-function groupReportExpenses(expenses, keysFor) {
+function makeReportItem(id, label, entries) {
+  const amounts = { income: 0, expense: 0 };
+  for (const { tx, direction } of entries) amounts[direction] += Number(tx.amount || 0);
+  return { id, label, rows: entries.map(({ tx }) => tx), amounts, amount: amounts.income + amounts.expense };
+}
+
+function groupReportEntries(entries, keysFor) {
   const groups = new Map();
-  for (const tx of expenses) {
-    for (const key of keysFor(tx)) {
+  for (const entry of entries) {
+    for (const key of keysFor(entry)) {
       if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(tx);
+      groups.get(key).push(entry);
     }
   }
   return groups;
 }
 
-function expenseReportSelection(report, selection) {
-  return selection?.start === report.start && selection?.end === report.end ? report.items.get(selection?.id) : null;
+function transactionReportSelection(report, selection) {
+  if (!selection || report.error || selection.accountId !== report.accountId
+    || selection.start !== report.start || selection.end !== report.end) return null;
+  const item = report.items.get(selection.id);
+  return item?.rows.length ? item : null;
 }
 
-function expenseGroupValue(group) {
+function reportEntryCount(group) {
   const count = group.rows.length;
-  return `${formatMoney(group.amount)} · ${count} ${count === 1 ? "expense" : "expenses"}`;
+  return `${count} ${count === 1 ? "entry" : "entries"}`;
 }
 
-function renderExpenseTimeline(section, selection) {
-  const max = section.groups.reduce((highest, group) => Math.max(highest, group.amount), 0);
+function reportGroupSummary(group, directions) {
+  return [...directions.map(direction => `${reportDirections[direction]} ${formatMoney(group.amounts[direction])}`),
+    reportEntryCount(group)].join(" · ");
+}
+
+function renderReportTimeline(section, directions, selection) {
+  const max = section.groups.reduce((highest, { amounts }) => Math.max(highest, amounts.income, amounts.expense), 0);
   const { daily } = section;
   const tickStep = daily && section.groups.length > 14 ? 5 : 1;
-  return `<section class="expense-chart-section">
-    <h3 class="card-title">${daily ? "Daily spending" : "Monthly spending"}</h3>
-    <div class="expense-chart">
-      <div class="expense-chart-axis" aria-hidden="true"><span>${formatMoney(max)}</span><span>${formatMoney(0)}</span></div>
-      <div class="expense-chart-scroll" role="region" aria-label="${daily ? "Daily" : "Monthly"} spending chart" tabindex="0">
-        <div class="expense-chart-bars" style="--chart-points:${section.groups.length}">
+  return `<section class="report-chart-section">
+    <div class="toolbar"><h3 class="card-title">${section.title}</h3>
+      <div class="report-chart-legend">${directions.map(direction => `<span><i class="report-series ${direction}" aria-hidden="true"></i>${reportDirections[direction]}</span>`).join("")}</div>
+    </div>
+    <div class="report-chart">
+      <div class="report-chart-axis" aria-hidden="true"><span>${formatMoney(max)}</span><span>${formatMoney(0)}</span></div>
+      <div class="report-chart-scroll" role="region" aria-label="${section.title} chart" tabindex="0">
+        <div class="report-chart-bars" style="--chart-points:${section.groups.length}">
           ${section.groups.map((group, index) => {
-            const label = `${group.label} · ${expenseGroupValue(group)}`;
+            const label = `${group.label} · ${reportGroupSummary(group, directions)}`;
             const showTick = index % tickStep === 0 || index === section.groups.length - 1;
             const tick = daily ? Number(group.key.slice(-2)) : `${shortMonthLabel(group.key)} ${group.key.slice(2, 4)}`;
-            const height = max ? group.amount / max * 100 : 0;
-            return `<button class="expense-chart-point" type="button" data-expense-group="${escapeHtml(group.id)}"
+            return `<button class="report-chart-point" type="button" data-report-group="${escapeHtml(group.id)}"
               aria-pressed="${selection?.id === group.id}" aria-label="${escapeHtml(label)}"
               title="${escapeHtml(label)}" ${group.rows.length ? "" : "disabled"}>
-              <span class="expense-chart-column" aria-hidden="true"><span class="expense-chart-fill" style="height:${height}%"></span></span>
-              <span class="expense-chart-tick" aria-hidden="true">${showTick ? escapeHtml(tick) : ""}</span>
+              <span class="report-chart-column" aria-hidden="true">${directions.map(direction =>
+                `<span class="report-series ${direction}" style="height:${max ? group.amounts[direction] / max * 100 : 0}%"></span>`).join("")}</span>
+              <span class="report-chart-tick" aria-hidden="true">${showTick ? escapeHtml(tick) : ""}</span>
             </button>`;
           }).join("")}
         </div>
@@ -1952,113 +1981,151 @@ function renderExpenseTimeline(section, selection) {
   </section>`;
 }
 
-function renderExpenseBreakdown(section, selection) {
+function renderReportBreakdown(section, directions, selection) {
   const max = section.groups[0]?.amount || 0;
-  const definitions = section.kind === "tag" ? state.tags : transactionCategories("expense");
-  const colors = new Map(definitions.map(item => [item.name, item.color]));
-  return `<section class="expense-chart-section">
+  return `<section class="report-chart-section">
     <h3 class="card-title">${section.title}</h3>
-    <div class="expense-breakdown">
-      ${section.groups.map(group => {
-        const candidate = colors.get(group.key);
-        const color = /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(candidate || "") ? candidate : "var(--brand)";
-        return `<button class="expense-breakdown-bar" type="button"
-        data-expense-group="${escapeHtml(group.id)}" aria-pressed="${selection?.id === group.id}">
-        <span class="bar-top"><strong>${escapeHtml(group.label)}</strong><span>${expenseGroupValue(group)}</span></span>
-        <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width:${max ? group.amount / max * 100 : 0}%; background:${color}"></span></span>
-      </button>`;
-      }).join("")}
+    <div class="report-breakdown">
+      ${section.groups.map(group => `<button class="report-breakdown-bar" type="button"
+        data-report-group="${escapeHtml(group.id)}" aria-pressed="${selection?.id === group.id}">
+        <span class="bar-top"><strong>${escapeHtml(group.label)}</strong><span class="report-breakdown-values">${directions.map(direction =>
+          group.amounts[direction] ? `<span class="amount ${direction}"><span class="sr-only">${reportDirections[direction]} </span>${direction === "income" ? "+" : "−"}${formatMoney(group.amounts[direction])}</span>` : "").join("")}
+          <span class="muted">${reportEntryCount(group)}</span></span></span>
+        <span class="bar-track" aria-hidden="true">${directions.map(direction =>
+          `<span class="report-series ${direction}" style="width:${max ? group.amounts[direction] / max * 100 : 0}%"></span>`).join("")}</span>
+      </button>`).join("")}
     </div>
-    ${section.kind === "tag" ? '<p class="muted">An expense with several tags appears in each matching group.</p>' : ""}
+    ${section.kind === "tag" ? '<p class="muted">An entry with several tags appears in each matching group.</p>' : ""}
   </section>`;
 }
 
-function renderExpenseDetails(selection, requestedPage = 0) {
+function renderReportDetails(selection, report, requestedPage = 0) {
   const pageSize = 8;
   const count = selection.rows.length;
   const page = Math.min(requestedPage, Math.max(0, Math.ceil(count / pageSize) - 1));
   const start = page * pageSize;
   const rows = sortedTransactions(selection.rows).slice(start, start + pageSize);
-  return `<section id="expenseDetail" class="expense-chart-section" data-transaction-context="insights">
-    <div class="toolbar"><h3 id="expenseDetailHeading" tabindex="-1" class="card-title">${escapeHtml(selection.label)} transactions</h3>
-    <button class="button ghost small" id="closeExpenseDetail" type="button">Close details</button></div>
-    <p class="muted">${expenseGroupValue(selection)}</p>
-    <div class="ledger-table-wrap">${renderLedgerTable(rows)}</div>
+  const directions = report.directions.includes(selection.id) ? [selection.id] : report.directions;
+  return `<section id="reportDetail" class="report-chart-section" data-transaction-context="insights">
+    <div class="toolbar"><h3 id="reportDetailHeading" tabindex="-1" class="card-title">${escapeHtml(selection.label)} transactions</h3>
+    <button class="button ghost small" id="closeReportDetail" type="button">Close details</button></div>
+    <p class="muted">${reportGroupSummary(selection, directions)}</p>
+    <div class="ledger-table-wrap">${renderLedgerTable(rows, report.accountId)}</div>
     ${count > pageSize ? `<div class="row-actions" aria-label="Transaction pages">
-      <button class="button ghost small" type="button" data-expense-page="${page - 1}" ${page === 0 ? "disabled" : ""}>Previous</button>
+      <button class="button ghost small" type="button" data-report-page="${page - 1}" ${page === 0 ? "disabled" : ""}>Previous</button>
       <span>${start + 1}–${start + rows.length} of ${count}</span>
-      <button class="button ghost small" type="button" data-expense-page="${page + 1}" ${start + rows.length >= count ? "disabled" : ""}>Next</button>
+      <button class="button ghost small" type="button" data-report-page="${page + 1}" ${start + rows.length >= count ? "disabled" : ""}>Next</button>
     </div>` : ""}
   </section>`;
 }
 
-function renderExpenseReport(month) {
-  const report = buildExpenseReport(state.transactions, month, expenseRange);
+function currentTransactionReport(month) {
+  return buildTransactionReport(state.transactions, month, reportRange, {
+    ...reportFilters, accountId: findAccount(reportFilters.accountId)?.id || ""
+  });
+}
+
+function renderTransactionReport(month) {
   const defaults = calendarMonthBounds(month);
-  const selection = report.error ? null : expenseReportSelection(report, expenseDetail);
-  return `<article class="card stack">
-    <h2 class="card-title">Expense report</h2>
-    <form id="expenseRangeForm" class="workspace-filter-form" novalidate>
+  const report = currentTransactionReport(month);
+  return `<article class="card stack" aria-labelledby="transactionReportTitle">
+    <h2 class="card-title" id="transactionReportTitle">Transaction report</h2>
+    <form id="reportRangeForm" class="workspace-filter-form" novalidate>
       <label class="field"><span class="field-label">Date range</span><select class="control" name="mode">
         <option value="month">Selected month</option>
-        <option value="custom" ${expenseRange.mode === "custom" ? "selected" : ""}>Custom dates</option>
-        <option value="history" ${expenseRange.mode === "history" ? "selected" : ""}>All recorded history</option>
+        <option value="custom" ${reportRange.mode === "custom" ? "selected" : ""}>Custom dates</option>
+        <option value="history" ${reportRange.mode === "history" ? "selected" : ""}>All recorded history</option>
       </select></label>
-      <label class="field" data-expense-date ${expenseRange.mode === "custom" ? "" : "hidden"}><span class="field-label">Start date</span>
-        <input class="control" type="date" name="start" value="${escapeHtml(expenseRange.start ?? defaults.start)}"></label>
-      <label class="field" data-expense-date ${expenseRange.mode === "custom" ? "" : "hidden"}><span class="field-label">End date</span>
-        <input class="control" type="date" name="end" value="${escapeHtml(expenseRange.end ?? defaults.end)}"></label>
+      <label class="field" data-report-date ${reportRange.mode === "custom" ? "" : "hidden"}><span class="field-label">Start date</span>
+        <input class="control" type="date" name="start" value="${escapeHtml(reportRange.start ?? defaults.start)}"></label>
+      <label class="field" data-report-date ${reportRange.mode === "custom" ? "" : "hidden"}><span class="field-label">End date</span>
+        <input class="control" type="date" name="end" value="${escapeHtml(reportRange.end ?? defaults.end)}"></label>
       <button class="button" type="submit">Apply range</button>
     </form>
-    ${report.error ? `<p class="statement-error" role="alert">${escapeHtml(report.error)}</p>` : `
-      ${report.start ? `<p class="muted">${formatDate(report.start)} – ${formatDate(report.end)}</p>` : ""}
-      <div class="expense-summary">
-        <div><h3 class="card-title">Total spending</h3><strong>${formatMoney(report.headline.amount)}</strong></div>
-        ${report.headline.rows.length ? `<button class="button ghost small" type="button" data-expense-group="total"
-          aria-pressed="${selection?.id === "total"}">View ${report.headline.rows.length} ${report.headline.rows.length === 1 ? "expense" : "expenses"}</button>` : ""}
-      </div>
-      ${report.headline.rows.length ? `${renderExpenseTimeline(report.sections[0], selection)}
-        <div class="split">${report.sections.slice(1).map(section => renderExpenseBreakdown(section, selection)).join("")}</div>` :
-        emptyState("No expenses recorded in this range.")}
-      ${selection ? renderExpenseDetails(selection, expenseDetail.page) : ""}
-    `}
+    <div class="workspace-filter-form">
+      <label class="field"><span class="field-label">Account</span><select class="control" id="reportAccount">
+        <option value="">All accounts</option>
+        ${accountOptions(reportFilters.accountId)}
+      </select></label>
+      <fieldset class="report-directions"><legend class="field-label">Direction</legend><div>
+        ${Object.entries(reportDirections).map(([direction, label]) => `<label>
+          <input type="checkbox" data-report-direction="${direction}" ${reportFilters[direction] ? "checked" : ""}> ${label}
+        </label>`).join("")}
+      </div></fieldset>
+    </div>
+    <div id="reportResults" class="stack">${renderReportResults(report)}</div>
   </article>`;
 }
 
-function bindExpenseReport() {
-  const form = document.querySelector("#expenseRangeForm");
-  if (!form) return;
+function renderReportResults(report) {
+  if (report.error) return `<p class="statement-error" role="alert">${escapeHtml(report.error)}</p>`;
+  if (!report.directions.length) return emptyState("Turn on Incoming or Outgoing to show transactions.");
+  const selection = transactionReportSelection(report, reportDetail);
+  return `
+    ${report.start ? `<p class="muted report-dates">${formatDate(report.start)} – ${formatDate(report.end)}</p>` : ""}
+    <div class="report-summary">${report.headlines.map(item => `<div>
+      <h3 class="card-title">${item.label}</h3>
+      <strong class="amount ${item.id}">${formatMoney(item.amount)}</strong>
+      ${item.rows.length ? `<button class="button ghost small" type="button" data-report-group="${item.id}"
+        aria-pressed="${selection?.id === item.id}" aria-label="View ${reportEntryCount(item)} · ${item.label}">View ${reportEntryCount(item)}</button>` : ""}
+    </div>`).join("")}</div>
+    ${report.count ? `${renderReportTimeline(report.sections[0], report.directions, selection)}
+      <div class="split">${report.sections.slice(1).map(section => renderReportBreakdown(section, report.directions, selection)).join("")}</div>` :
+      emptyState("No transactions match this range and these filters.")}
+    ${selection ? renderReportDetails(selection, report, reportDetail.page) : ""}
+  `;
+}
+
+function bindTransactionReport() {
+  const form = document.querySelector("#reportRangeForm");
+  const results = document.querySelector("#reportResults");
+  const refresh = (report = currentTransactionReport(state.settings.selectedMonth)) => {
+    results.innerHTML = renderReportResults(report);
+    bindResults();
+    bindTransactionRowActions(results);
+  };
+  const reset = () => {
+    reportDetail = null;
+    refresh();
+  };
+  const bindResults = () => {
+    results.querySelectorAll("[data-report-group]").forEach(button => button.addEventListener("click", () => {
+      const report = currentTransactionReport(state.settings.selectedMonth);
+      const id = button.dataset.reportGroup;
+      if (!report.items?.get(id)?.rows.length) return;
+      reportDetail = { id, start: report.start, end: report.end, accountId: report.accountId, page: 0 };
+      refresh(report);
+      results.querySelector("#reportDetailHeading")?.focus();
+    }));
+    results.querySelectorAll("[data-report-page]").forEach(button => button.addEventListener("click", () => {
+      reportDetail.page = Number(button.dataset.reportPage);
+      refresh();
+      results.querySelector("#reportDetailHeading")?.focus();
+    }));
+    results.querySelector("#closeReportDetail")?.addEventListener("click", () => {
+      const id = reportDetail.id;
+      reset();
+      [...results.querySelectorAll("[data-report-group]")].find(button => button.dataset.reportGroup === id)?.focus();
+    });
+  };
   form.elements.mode.addEventListener("change", () => {
-    form.querySelectorAll("[data-expense-date]").forEach(field => { field.hidden = form.elements.mode.value !== "custom"; });
+    form.querySelectorAll("[data-report-date]").forEach(field => { field.hidden = form.elements.mode.value !== "custom"; });
   });
   form.addEventListener("submit", event => {
     event.preventDefault();
     const mode = form.elements.mode.value;
-    expenseRange = mode === "custom" ? { mode, start: form.elements.start.value, end: form.elements.end.value } : { mode };
-    expenseDetail = null;
-    render();
-    document.querySelector("#expenseRangeForm")?.elements.mode.focus();
+    reportRange = mode === "custom" ? { mode, start: form.elements.start.value, end: form.elements.end.value } : { mode };
+    reset();
   });
-  document.querySelectorAll("[data-expense-group]").forEach(button => button.addEventListener("click", () => {
-    const month = state.settings.selectedMonth;
-    const report = buildExpenseReport(state.transactions, month, expenseRange);
-    const id = button.dataset.expenseGroup;
-    if (!report.items?.has(id)) return;
-    expenseDetail = { id, start: report.start, end: report.end, page: 0 };
-    render();
-    document.querySelector("#expenseDetailHeading")?.focus();
-  }));
-  document.querySelectorAll("[data-expense-page]").forEach(button => button.addEventListener("click", () => {
-    expenseDetail.page = Number(button.dataset.expensePage);
-    render();
-    document.querySelector("#expenseDetailHeading")?.focus();
-  }));
-  document.querySelector("#closeExpenseDetail")?.addEventListener("click", () => {
-    const id = expenseDetail.id;
-    expenseDetail = null;
-    render();
-    [...document.querySelectorAll("[data-expense-group]")].find(button => button.dataset.expenseGroup === id)?.focus();
+  document.querySelector("#reportAccount").addEventListener("change", event => {
+    reportFilters.accountId = event.target.value;
+    reset();
   });
+  document.querySelectorAll("[data-report-direction]").forEach(input => input.addEventListener("change", () => {
+    reportFilters[input.dataset.reportDirection] = input.checked;
+    reset();
+  }));
+  bindResults();
 }
 
 function renderStats() {
@@ -2068,7 +2135,16 @@ function renderStats() {
 
   return `
     ${pageHeader("Insights", monthLabel(month), "")}
-    ${renderExpenseReport(month)}
+    ${renderTransactionReport(month)}
+    <article class="card section-gap" aria-labelledby="dailyBalanceTitle">
+      <div class="card-header">
+        <h2 class="card-title" id="dailyBalanceTitle">Daily closing balance</h2>
+        <select id="balanceHistoryAccount" class="control compact" aria-label="Account for daily closing balance" ${state.accounts.length ? "" : "disabled"}>
+          ${accountOptions(selectedBalanceAccountId)}
+        </select>
+      </div>
+      <div id="dailyBalanceHistory"></div>
+    </article>
     <section class="metric-grid section-gap">
       ${metricCard("Avg Monthly Spend", formatMoney(averageTrendValue(trend, "expense")), "Last 6 months")}
       ${metricCard("Avg Monthly Income", formatMoney(averageTrendValue(trend, "income")), "Last 6 months")}
@@ -2368,7 +2444,10 @@ function bindViewEvents() {
 
   if (activeView === "dashboard") bindDashboardEvents();
   if (activeView === "transactions") bindTransactionEvents();
-  if (activeView === "stats") bindExpenseReport();
+  if (activeView === "stats") {
+    bindTransactionReport();
+    bindDailyBalanceHistory();
+  }
   if (activeView === "imports") bindImportEvents();
   if (activeView === "budgets") bindBudgetEvents();
   if (activeView === "accounts") bindAccountEvents();
@@ -2477,8 +2556,8 @@ function openInlineTransactionEditor(button) {
     const target = pencils.find(item => item.dataset.editTransaction === id) ||
       pencils.reduce((nearest, item) => !nearest ||
         Math.abs(item.getBoundingClientRect().top - previousTop) < Math.abs(nearest.getBoundingClientRect().top - previousTop) ? item : nearest, null) ||
-      document.querySelector("#ledgerHeading, #expenseDetailHeading") ||
-      document.querySelector("#expenseRangeForm select") || document.querySelector("#viewRoot h1");
+      document.querySelector("#ledgerHeading, #reportDetailHeading") ||
+      document.querySelector("#reportRangeForm select") || document.querySelector("#viewRoot h1");
     if (target?.matches("h1")) target.tabIndex = -1;
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "nearest" });
@@ -3445,9 +3524,7 @@ function bindAccountEvents() {
   document.querySelector("#activityAccount").addEventListener("change", (event) => {
     selectedActivityAccountId = event.target.value;
     document.querySelector("#accountActivityList").innerHTML = renderAccountActivity(selectedActivityAccountId);
-    renderDailyBalanceHistory(selectedActivityAccountId);
   });
-  renderDailyBalanceHistory(selectedActivityAccountId);
 
   document.querySelectorAll("[data-bank-account-number]").forEach((form) => {
     const input = form.querySelector("input");
@@ -4051,6 +4128,15 @@ const balanceDayLabels = {
   conflict: "Conflicting evidence"
 };
 
+function bindDailyBalanceHistory() {
+  const selector = document.querySelector("#balanceHistoryAccount");
+  selector.addEventListener("change", () => {
+    selectedBalanceAccountId = selector.value;
+    renderDailyBalanceHistory(selectedBalanceAccountId);
+  });
+  renderDailyBalanceHistory(selector.value);
+}
+
 function renderDailyBalanceHistory(accountId) {
   const panel = document.querySelector("#dailyBalanceHistory");
   const account = findAccount(accountId) || state.accounts[0];
@@ -4304,7 +4390,7 @@ function renderTagChip(tag) {
 function accountOptions(selectedId) {
   return state.accounts.map((account) => {
     const category = findAccountCategory(account.categoryId);
-    return `<option value="${account.id}" ${account.id === selectedId ? "selected" : ""}>${escapeHtml(account.name)} - ${escapeHtml(category?.name || "Account")}</option>`;
+    return `<option value="${escapeHtml(account.id)}" ${account.id === selectedId ? "selected" : ""}>${escapeHtml(account.name)} - ${escapeHtml(category?.name || "Account")}</option>`;
   }).join("");
 }
 
@@ -4456,8 +4542,10 @@ if (typeof window.addEventListener === "function") {
     ledgerView = { ...defaultLedgerView };
     ledgerBulk = null;
     lastLedgerBulk = null;
-    expenseRange = { mode: "month" };
-    expenseDetail = null;
+    reportRange = { mode: "month" };
+    reportFilters = { ...defaultReportFilters };
+    reportDetail = null;
+    selectedBalanceAccountId = "";
   });
   window.addEventListener("maniman-vault-locked", cancelPdfConversion);
 }

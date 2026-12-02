@@ -214,7 +214,7 @@ Anchor balances without letting older history change a newer known balance.
 
 A checkpoint sets a balance anchor; it does not create income or spending. Imported historical transactions still appear in reports. A start-of-day checkpoint includes movements on that date in the calculated balance. An end-of-day checkpoint only adds later movements. A statement cannot replace a newer or conflicting current checkpoint. Confirm credit-card sign conventions before using statement checkpoints.
 
-To see statement history, choose a month in Period and an account in Accounts → Daily closing balance. Select a day to see its status and source row. A carried-forward balance covers a date with no transactions inside a verified statement period. Gaps and conflicts have no plotted balance. The chart uses retained HDFC and ICICI savings statement rows independently of the current balance checkpoint.
+To see statement history, choose a month in Period and an account in Insights → Daily closing balance. Select a day to see its status and source row. A carried-forward balance covers a date with no transactions inside a verified statement period. Gaps and conflicts have no plotted balance. The chart uses retained HDFC and ICICI savings statement rows independently of the current balance checkpoint.
 
 ## Read Overview and Insights
 
@@ -223,10 +223,14 @@ Understand recorded activity and recognize incomplete coverage.
 1. Choose a reporting month in Period and open Overview. Read recorded spending, recorded income and their difference, Net cash flow; own-account transfers are excluded.
 2. Inspect Spending by category, Trend and Recent activity. The trend spans six months; recent activity can include dates outside the selected reporting month.
 3. Read Statement coverage for confirmed statement periods intersecting this month. No coverage entry is a prompt to check missing statements, not proof of zero spending.
-4. Open Insights and choose a date range in Expense report. Select a spending bar, a category or a tag to see the transactions behind it in a separate panel. Use its page controls to move through longer results. Untagged expenses appear together, and an expense with several tags appears in each matching group. The six-month comparison and current account mix are shown separately.
-5. Use Transactions and Accounts to inspect the underlying entries before drawing conclusions from a chart.
+4. Open Insights → Transaction report. Choose a date range and select Apply range. Choose All accounts or an individual account. Toggle Incoming and Outgoing to focus on either direction.
+5. Select a total, timeline period, category or tag to view its entries. Use the page controls to move through longer results. Check Daily closing balance separately using Period and its own account selector.
 
-A partial month or missing statement can change the interpretation of totals. The six-month averages include empty months in that window. Baseline, purpose-priority reports and subjective credit-card influence analysis remain future features; current charts do not estimate them.
+All accounts excludes own-account transfers from the Transaction report. When you select one account, a transfer counts as outgoing for the sender or incoming for the receiver.
+
+Untagged entries appear together. An entry with several tags appears in each matching group and counts once in its direction's headline total.
+
+A partial month or missing statement can change the interpretation of totals. The six-month comparison and current account mix have their own scope. The six-month averages include empty months in that window. Baseline, purpose-priority reports and subjective credit-card influence analysis remain future features.
 
 ## Set and update monthly budgets
 
