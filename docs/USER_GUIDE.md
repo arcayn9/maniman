@@ -217,7 +217,7 @@ Understand recorded activity and recognize incomplete coverage.
 1. Choose a reporting month in Period and open Overview. Read recorded spending, recorded income and their difference, Net cash flow; own-account transfers are excluded.
 2. Inspect Spending by category, Trend and Recent activity. The trend spans six months; recent activity can include dates outside the selected reporting month.
 3. Read Statement coverage for confirmed statement periods intersecting this month. No coverage entry is a prompt to check missing statements, not proof of zero spending.
-4. Open Insights and choose a date range in Expense report. Select the spending total, a timeline entry, a category or a tag to see the transactions behind it. Untagged expenses appear together, and an expense with several tags appears in each matching group. The six-month comparison and current account mix are shown separately.
+4. Open Insights and choose a date range in Expense report. Select a spending bar, a category or a tag to see the transactions behind it in a separate panel. Use its page controls to move through longer results. Untagged expenses appear together, and an expense with several tags appears in each matching group. The six-month comparison and current account mix are shown separately.
 5. Use Transactions and Accounts to inspect the underlying entries before drawing conclusions from a chart.
 
 A partial month or missing statement can change the interpretation of totals. The six-month averages include empty months in that window. Baseline, purpose-priority reports and subjective credit-card influence analysis remain future features; current charts do not estimate them.

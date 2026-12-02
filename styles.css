@@ -335,13 +335,33 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .donut { position: relative; width: 140px; aspect-ratio: 1; border-radius: 50%; background: var(--line); }
 .donut::after { position: absolute; inset: 24px; border-radius: 50%; background: var(--surface); content: ""; }
 .bar-list, .trend-list { display: grid; gap: 14px; }
-.expense-report-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 235px), 1fr)); gap: 20px; }
-.expense-report-group { display: grid; gap: 6px; text-align: left; width: 100%; }
-.expense-report-group .bar-top { flex-wrap: wrap; }
-.expense-report-group[aria-pressed="true"] { border-color: var(--brand); }
-.expense-report-group .bar-fill { display: block; background: var(--brand); }
-.expense-timeline { max-height: 27rem; overflow-y: auto; padding: 3px; }
-#expenseRangeForm [hidden] { display: none; }
+.workspace-filter-form { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 12px; }
+.workspace-filter-form > .field { flex: 1 1 9.5rem; min-width: 0; max-width: 18rem; }
+.workspace-filter-form > .field .control { width: 100%; min-width: 0; }
+.workspace-filter-form [hidden] { display: none; }
+.expense-summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-block: 14px; border-block: 1px solid var(--line); }
+.expense-summary strong { font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.expense-chart-section { display: grid; gap: 12px; min-width: 0; }
+.expense-chart-section > .muted { margin: 0; }
+.expense-chart { --plot-height: 10rem; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 12px; }
+.expense-chart-axis { display: flex; flex-direction: column; justify-content: space-between; height: calc(var(--plot-height) + 4px); padding-top: 4px; color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums; text-align: end; }
+.expense-chart-scroll { min-width: 0; overflow-x: auto; padding: 4px; }
+.expense-chart-bars { --chart-step: 2rem; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(var(--chart-step), 1fr); min-width: calc(var(--chart-points) * var(--chart-step)); position: relative; }
+.expense-chart-bars::before { content: ""; position: absolute; inset: 0 0 auto; height: var(--plot-height); border-block: 1px solid var(--line); pointer-events: none; }
+.expense-chart-point, .expense-breakdown-bar { font: inherit; color: var(--ink); background: transparent; border: 1px solid transparent; border-radius: var(--radius-small); }
+.expense-chart-point { display: grid; grid-template-rows: var(--plot-height) 1.65rem; min-width: 0; padding: 0; }
+.expense-chart-point:not(:disabled):hover, .expense-breakdown-bar:hover { background: var(--surface-tint); }
+.expense-chart-point[aria-pressed="true"], .expense-breakdown-bar[aria-pressed="true"] { border-color: var(--brand); background: var(--surface-tint); }
+.expense-chart-point:disabled { opacity: 1; }
+.expense-chart-column { display: flex; align-items: flex-end; justify-content: center; }
+.expense-chart-fill { width: min(62%, 26px); border-radius: 2px 2px 0 0; background: var(--brand); }
+.expense-chart-tick { padding-top: 4px; color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+.expense-breakdown { display: grid; gap: 4px; }
+.expense-breakdown-bar { display: grid; justify-items: stretch; gap: 6px; min-height: 44px; width: 100%; min-width: 0; padding: 6px; text-align: start; }
+.expense-breakdown-bar strong { overflow-wrap: anywhere; }
+.expense-breakdown-bar .bar-fill { display: block; }
+#expenseDetail { border-top: 1px solid var(--line); padding-top: 16px; }
+#expenseDetail .toolbar { margin-bottom: 0; }
 
 .bar-row { display: grid; gap: 6px; }
 .bar-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 0.8125rem; }
@@ -563,6 +583,8 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .button, .button.small { min-height: 44px; padding: 10px 12px; }
   .button.icon { width: 44px; min-width: 44px; }
   .toolbar { align-items: stretch; gap: 14px; }
+  .workspace-filter-form > .field { flex-basis: 100%; max-width: none; }
+  .expense-chart-bars { --chart-step: 44px; }
   .filter-row { width: 100%; }
   .filter-row .control { max-width: none; }
   .filter-row input[type="search"] { flex-basis: 100%; }

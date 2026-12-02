@@ -1674,7 +1674,7 @@ function buildExpenseReport(transactions, month, range) {
     }
   }
   const sections = [
-    { kind: "date", title: daily ? "Daily timeline" : "Monthly timeline",
+    { kind: "date", daily, title: daily ? "Daily timeline" : "Monthly timeline",
       groups: [...timeline].sort(([a], [b]) => a.localeCompare(b)), label: daily ? formatDate : monthLabel },
     { kind: "category", title: "Spending by category", groups: [...groupReportExpenses(expenses, tx => [tx.category || "Other"])],
       label: key => key },
@@ -1687,7 +1687,7 @@ function buildExpenseReport(transactions, month, range) {
   const items = new Map([[headline.id, headline]]);
   for (const section of sections) {
     section.groups = section.groups.map(([key, rows]) => ({
-      id: JSON.stringify([section.kind, key]), label: section.label(key), rows, amount: total(rows)
+      id: JSON.stringify([section.kind, key]), key, label: section.label(key), rows, amount: total(rows)
     }));
     if (section.kind !== "date") section.groups.sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label));
     for (const group of section.groups) items.set(group.id, group);
@@ -1710,14 +1710,77 @@ function expenseReportSelection(report, selection) {
   return selection?.start === report.start && selection?.end === report.end ? report.items.get(selection?.id) : null;
 }
 
-function renderExpenseGroup(group, selection, max) {
+function expenseGroupValue(group) {
   const count = group.rows.length;
-  const width = max ? Math.round(group.amount / max * 100) : 0;
-  return `<button class="button ghost expense-report-group" type="button" data-expense-group="${escapeHtml(group.id)}" aria-pressed="${selection?.id === group.id}">
-    <span class="bar-top"><strong>${escapeHtml(group.label)}</strong>
-      <span>${formatMoney(group.amount)} · ${count} ${count === 1 ? "expense" : "expenses"}</span></span>
-    <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width:${width}%"></span></span>
-  </button>`;
+  return `${formatMoney(group.amount)} · ${count} ${count === 1 ? "expense" : "expenses"}`;
+}
+
+function renderExpenseTimeline(section, selection) {
+  const max = section.groups.reduce((highest, group) => Math.max(highest, group.amount), 0);
+  const { daily } = section;
+  const tickStep = daily && section.groups.length > 14 ? 5 : 1;
+  return `<section class="expense-chart-section">
+    <h3 class="card-title">${daily ? "Daily spending" : "Monthly spending"}</h3>
+    <div class="expense-chart">
+      <div class="expense-chart-axis" aria-hidden="true"><span>${formatMoney(max)}</span><span>${formatMoney(0)}</span></div>
+      <div class="expense-chart-scroll" role="region" aria-label="${daily ? "Daily" : "Monthly"} spending chart" tabindex="0">
+        <div class="expense-chart-bars" style="--chart-points:${section.groups.length}">
+          ${section.groups.map((group, index) => {
+            const label = `${group.label} · ${expenseGroupValue(group)}`;
+            const showTick = index % tickStep === 0 || index === section.groups.length - 1;
+            const tick = daily ? Number(group.key.slice(-2)) : `${shortMonthLabel(group.key)} ${group.key.slice(2, 4)}`;
+            const height = max ? group.amount / max * 100 : 0;
+            return `<button class="expense-chart-point" type="button" data-expense-group="${escapeHtml(group.id)}"
+              aria-pressed="${selection?.id === group.id}" aria-label="${escapeHtml(label)}"
+              title="${escapeHtml(label)}" ${group.rows.length ? "" : "disabled"}>
+              <span class="expense-chart-column" aria-hidden="true"><span class="expense-chart-fill" style="height:${height}%"></span></span>
+              <span class="expense-chart-tick" aria-hidden="true">${showTick ? escapeHtml(tick) : ""}</span>
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+    </div>
+  </section>`;
+}
+
+function renderExpenseBreakdown(section, selection) {
+  const max = section.groups[0]?.amount || 0;
+  const definitions = section.kind === "tag" ? state.tags : transactionCategories("expense");
+  const colors = new Map(definitions.map(item => [item.name, item.color]));
+  return `<section class="expense-chart-section">
+    <h3 class="card-title">${section.title}</h3>
+    <div class="expense-breakdown">
+      ${section.groups.map(group => {
+        const candidate = colors.get(group.key);
+        const color = /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(candidate || "") ? candidate : "var(--brand)";
+        return `<button class="expense-breakdown-bar" type="button"
+        data-expense-group="${escapeHtml(group.id)}" aria-pressed="${selection?.id === group.id}">
+        <span class="bar-top"><strong>${escapeHtml(group.label)}</strong><span>${expenseGroupValue(group)}</span></span>
+        <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width:${max ? group.amount / max * 100 : 0}%; background:${color}"></span></span>
+      </button>`;
+      }).join("")}
+    </div>
+    ${section.kind === "tag" ? '<p class="muted">An expense with several tags appears in each matching group.</p>' : ""}
+  </section>`;
+}
+
+function renderExpenseDetails(selection, requestedPage = 0) {
+  const pageSize = 8;
+  const count = selection.rows.length;
+  const page = Math.min(requestedPage, Math.max(0, Math.ceil(count / pageSize) - 1));
+  const start = page * pageSize;
+  const rows = sortedTransactions(selection.rows).slice(start, start + pageSize);
+  return `<section id="expenseDetail" class="expense-chart-section">
+    <div class="toolbar"><h3 id="expenseDetailHeading" tabindex="-1" class="card-title">${escapeHtml(selection.label)} transactions</h3>
+    <button class="button ghost small" id="closeExpenseDetail" type="button">Close details</button></div>
+    <p class="muted">${expenseGroupValue(selection)}</p>
+    <div class="ledger-table-wrap">${renderLedgerTable(rows)}</div>
+    ${count > pageSize ? `<div class="row-actions" aria-label="Transaction pages">
+      <button class="button ghost small" type="button" data-expense-page="${page - 1}" ${page === 0 ? "disabled" : ""}>Previous</button>
+      <span>${start + 1}–${start + rows.length} of ${count}</span>
+      <button class="button ghost small" type="button" data-expense-page="${page + 1}" ${start + rows.length >= count ? "disabled" : ""}>Next</button>
+    </div>` : ""}
+  </section>`;
 }
 
 function renderExpenseReport(month) {
@@ -1726,7 +1789,7 @@ function renderExpenseReport(month) {
   const selection = report.error ? null : expenseReportSelection(report, expenseDetail);
   return `<article class="card stack">
     <h2 class="card-title">Expense report</h2>
-    <form id="expenseRangeForm" class="filter-row" novalidate>
+    <form id="expenseRangeForm" class="workspace-filter-form" novalidate>
       <label class="field"><span class="field-label">Date range</span><select class="control" name="mode">
         <option value="month">Selected month</option>
         <option value="custom" ${expenseRange.mode === "custom" ? "selected" : ""}>Custom dates</option>
@@ -1740,17 +1803,15 @@ function renderExpenseReport(month) {
     </form>
     ${report.error ? `<p class="statement-error" role="alert">${escapeHtml(report.error)}</p>` : `
       ${report.start ? `<p class="muted">${formatDate(report.start)} – ${formatDate(report.end)}</p>` : ""}
-      ${renderExpenseGroup(report.headline, selection, report.headline.amount)}
-      ${report.headline.rows.length ? `<div class="expense-report-grid">${report.sections.map(section => {
-        const max = section.groups.reduce((highest, group) => Math.max(highest, group.amount), 0);
-        return `<div class="stack"><h3 class="card-title">${section.title}</h3>
-          ${section.kind === "tag" ? '<p class="muted">An expense with several tags appears in each matching group.</p>' : ""}
-          <div class="bar-list ${section.kind === "date" ? "expense-timeline" : ""}">${section.groups.map(group => renderExpenseGroup(group, selection, max)).join("")}</div></div>`;
-      }).join("")}</div>` : emptyState("No expenses recorded in this range.")}
-      ${selection ? `<section id="expenseDetail" class="stack"><div class="row-actions">
-        <h3 id="expenseDetailHeading" tabindex="-1" class="card-title">${escapeHtml(selection.label)} transactions</h3>
-        <button class="button ghost small" id="closeExpenseDetail" type="button">Close details</button></div>
-        <div class="ledger-table-wrap">${renderLedgerTable(sortedTransactions(selection.rows))}</div></section>` : ""}
+      <div class="expense-summary">
+        <div><h3 class="card-title">Total spending</h3><strong>${formatMoney(report.headline.amount)}</strong></div>
+        ${report.headline.rows.length ? `<button class="button ghost small" type="button" data-expense-group="total"
+          aria-pressed="${selection?.id === "total"}">View ${report.headline.rows.length} ${report.headline.rows.length === 1 ? "expense" : "expenses"}</button>` : ""}
+      </div>
+      ${report.headline.rows.length ? `${renderExpenseTimeline(report.sections[0], selection)}
+        <div class="split">${report.sections.slice(1).map(section => renderExpenseBreakdown(section, selection)).join("")}</div>` :
+        emptyState("No expenses recorded in this range.")}
+      ${selection ? renderExpenseDetails(selection, expenseDetail.page) : ""}
     `}
   </article>`;
 }
@@ -1774,7 +1835,12 @@ function bindExpenseReport() {
     const report = buildExpenseReport(state.transactions, month, expenseRange);
     const id = button.dataset.expenseGroup;
     if (!report.items?.has(id)) return;
-    expenseDetail = { id, start: report.start, end: report.end };
+    expenseDetail = { id, start: report.start, end: report.end, page: 0 };
+    render();
+    document.querySelector("#expenseDetailHeading")?.focus();
+  }));
+  document.querySelectorAll("[data-expense-page]").forEach(button => button.addEventListener("click", () => {
+    expenseDetail.page = Number(button.dataset.expensePage);
     render();
     document.querySelector("#expenseDetailHeading")?.focus();
   }));
@@ -2228,12 +2294,12 @@ function renderLabelManager() {
   const displayed = matches.slice(start, start + 30);
   return `<details class="card transaction-compose" ${review || lastLabelEdit ? "open" : ""}>
     <summary>Manage tags</summary><div class="stack">
-    <form id="labelNameForm" class="filter-row">
+    <form id="labelNameForm" class="workspace-filter-form">
       <label class="field"><span class="field-label">Tag name</span><input class="control" name="name" maxlength="60" required></label>
       <button class="button ghost" type="submit" value="create">Create tag</button>
       ${label ? `<button class="button ghost" type="submit" value="rename">Rename ${escapeHtml(label.name)}</button>` : ""}
     </form>
-    <form id="labelPreviewForm" class="filter-row">
+    <form id="labelPreviewForm" class="workspace-filter-form">
       <label class="field"><span class="field-label">Tag</span><select name="label" class="control" required>
         <option value="">Choose tag</option>
         ${state.tags.map(item => `<option value="${escapeHtml(item.id)}" ${item.id === label?.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
@@ -2241,7 +2307,7 @@ function renderLabelManager() {
         <option value="description">Description phrase</option><option value="counterparty" ${review?.field === "counterparty" ? "selected" : ""}>Counterparty</option>
       </select></label>
       <label class="field"><span class="field-label">Find similar transactions</span>
-        <input name="phrase" class="control" maxlength="120" value="${escapeHtml(review?.phrase || "")}" placeholder="Leave blank to browse all"></label>
+        <input name="phrase" class="control" maxlength="120" value="${escapeHtml(review?.phrase || "")}" placeholder="All transactions if blank"></label>
       <button class="button ghost" type="submit">Preview matches</button>
     </form>
     ${review && label ? `<div>
