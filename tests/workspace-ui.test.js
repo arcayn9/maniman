@@ -3,6 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
+const { webcrypto } = require("node:crypto");
+const vault = require("../lib/secure-storage.js");
 
 const root = path.resolve(__dirname, "..");
 const statement = JSON.parse(fs.readFileSync(path.join(root, "docs/examples/statement-import.example.json"), "utf8"));
@@ -24,7 +26,8 @@ function harness() {
     return node;
   };
   const context = vm.createContext({
-    console, document: { addEventListener() {}, querySelector: (selector) => nodes.get(selector) || null, querySelectorAll: (selector) => groups.get(selector) || [] },
+    console, crypto: webcrypto, TextEncoder,
+    document: { addEventListener() {}, querySelector: (selector) => nodes.get(selector) || null, querySelectorAll: (selector) => groups.get(selector) || [] },
     setTimeout() {}, clearTimeout() {},
     FileReader: class FileReader { constructor() { readers.push(this); } readAsText(file) { this.result = file.contents; } }
   });
@@ -536,4 +539,88 @@ test("transaction report applies the scoped transfer side and direction to every
   app.evaluate("reportFilters.income = false; reportFilters.expense = false;");
   assert.match(app.call("renderStats"), /Turn on Incoming or Outgoing to show transactions/);
   assert.doesNotMatch(app.call("renderStats"), /id="reportDetail"/);
+});
+
+test("saved reports retain structured evidence and prior figures through encrypted reloads and late ledger changes", async () => {
+  const app = harness();
+  const draft = app.getState();
+  const { valid, nextState: ledger } = app.call("buildStatementImportPlan", statement, draft, {
+    institutionName: statement.institution.name, reviewed: true, options: { createCheckpoint: false },
+    sections: [{ accountId: "main", periodStart: "2026-10-01", periodEnd: "2026-10-31", rows: [{ type: "expense" }] }]
+  });
+  assert.equal(valid, true);
+  ledger.transactions.push(transaction("extra", { amount: 125, category: "Food", tags: ["repeat", "food", "food"] }));
+  const range = { mode: "month", month: "2026-10" };
+  const filters = { accountId: "main", income: false, expense: true };
+  const capture = () => app.call("captureReportVersion", ledger, range, filters);
+  const first = await capture();
+  assert.equal(first.headlines[0].amount, 925);
+  assert.equal(first.start, "2026-10-01");
+  assert.equal(first.end, "2026-10-31");
+  assert.equal(first.coverage[0].batchId, ledger.importBatches[0].id);
+  assert.equal(first.rows[0].sourceIds[0], ledger.statementObservations[0].id);
+  assert.doesNotMatch(JSON.stringify(first), /EXAMPLE GROCER/);
+  const report = { id: "october", name: "Synthetic October report", range, filters, versions: [first] };
+  assert.equal(app.call("savedReportVersionChanged", first, await capture()), false);
+  ledger.settings.selectedMonth = "2026-11";
+  ledger.transactions.reverse();
+  ledger.transactions.push(transaction("next-month", { date: "2026-11-01", amount: 100 }));
+  assert.equal(app.call("savedReportVersionChanged", first, await capture()), false);
+  ledger.transactions.push(transaction("late", { date: "2026-10-31", amount: 200, tags: ["repeat"] }));
+  const second = await capture();
+  assert.equal(app.call("savedReportVersionChanged", first, second), true);
+  assert.equal(second.headlines[0].amount, 1125);
+  ledger.labelRules.push({ labelId: "tag_food", field: "description", phrase: "Synthetic merchant" });
+  assert.equal(app.call("savedReportVersionChanged", second, await capture()), true);
+  ledger.labelRules.pop();
+  assert.equal(app.call("savedReportVersionChanged", second, { ...second, metricVersion: 2 }), true);
+  const removed = app.call("undoStatementImportBatch", ledger, ledger.importBatches[0].id);
+  const afterRemoval = await app.call("captureReportVersion", removed, range, filters);
+  assert.equal(app.call("savedReportVersionChanged", second, afterRemoval), true);
+  assert.equal(afterRemoval.coverage.length, 0);
+  assert.equal(first.headlines[0].amount, 925);
+  assert.equal(first.coverage.length, 1);
+  report.versions.push(second);
+  ledger.savedReports = [report];
+  const storage = new Map();
+  const manager = vault.createManager({ async get(key) { return storage.get(key); }, async set(key, value) { storage.set(key, structuredClone(value)); } });
+  await manager.begin();
+  await manager.create("synthetic report passphrase", ledger);
+  assert.doesNotMatch(JSON.stringify([...storage.values()]), /Synthetic October report|EXAMPLE GROCER/);
+  manager.lock();
+  const decrypted = await manager.unlock("synthetic report passphrase");
+  const restored = app.call("prepareBackupState", decrypted).savedReports[0];
+  assert.equal(restored.versions.length, 2);
+  const historical = app.call("restoreSavedReport", restored, restored.versions[0]);
+  assert.equal(historical.items.get("expense").amount, 925);
+  assert.equal(historical.items.get('["tag","food"]').rows[0].id, "extra");
+  assert.equal(historical.items.get('["tag","food"]').rows.length, 1);
+  app.setState(decrypted);
+  app.evaluate('savedReportView = { id: "october", version: 0, detail: { id: "expense", accountId: "main", start: "2026-10-01", end: "2026-10-31" } };');
+  const html = app.call("renderSavedReports");
+  assert.match(html, /Earlier version[\s\S]*₹925\.00[\s\S]*statement row/);
+  assert.doesNotMatch(html, /data-edit-transaction|EXAMPLE GROCER/);
+  decrypted.savedReports[0].versions[0].headlines[0].transactionIds.push("missing");
+  assert.equal(app.call("validateBackupState", decrypted).valid, false);
+});
+
+test("saved history derives new bounds while custom snapshots keep their inclusive dates", async () => {
+  const app = harness();
+  const ledger = app.getState();
+  const filters = { accountId: "", income: true, expense: true };
+  const capture = range => app.call("captureReportVersion", ledger, range, filters);
+  const empty = await capture({ mode: "history" });
+  assert.equal(empty.start, "");
+  assert.equal(empty.rows.length, 0);
+  ledger.transactions.push(transaction("old", { date: "2024-02-29", amount: 80 }));
+  ledger.transactions.push(transaction("new", { date: "2026-10-02", amount: 40 }));
+  const history = await capture({ mode: "history" });
+  assert.equal(history.start, "2024-02-29");
+  assert.equal(history.end, "2026-10-02");
+  assert.equal(history.headlines[1].amount, 120);
+  const custom = await capture({ mode: "custom", start: "2024-02-28", end: "2024-02-29" });
+  assert.equal(custom.end, "2024-02-29");
+  assert.equal(custom.headlines[1].amount, 80);
+  assert.equal(app.call("savedReportVersionChanged", empty, history), true);
+  assert.equal(app.call("prepareBackupState", ledger).savedReports.length, 0);
 });

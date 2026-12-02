@@ -72,6 +72,8 @@ const reportDirections = Object.freeze({ income: "Incoming", expense: "Outgoing"
 let reportRange = { mode: "month" };
 let reportFilters = { ...defaultReportFilters };
 let reportDetail = null;
+const savedReportMetricVersion = 1;
+let savedReportView = { id: "", version: null, detail: null };
 let selectedActivityAccountId = "";
 let selectedBalanceAccountId = "";
 let storageMode = "local";
@@ -206,7 +208,8 @@ function setDisplayCurrency(currency) {
   catch (_) { showToast("Choose a supported vault currency."); return false; }
   const previous = state.settings.currency;
   const hasMoney = state.transactions.length || state.accounts.some((account) => Number(account.openingBalance || 0) !== 0 || (account.balanceCheckpoints || []).length)
-    || state.budgets.length || state.goals.length || state.bills.length || (state.statementObservations || []).length || (state.importBatches || []).length;
+    || state.budgets.length || state.goals.length || state.bills.length || (state.statementObservations || []).length || (state.importBatches || []).length
+    || (state.savedReports || []).length;
   if (currency !== previous && hasMoney) {
     showToast("Vault currency is fixed once financial data exists. Currency conversion is not available; use a separate vault for another currency.");
     if (dom.currencySelect) dom.currencySelect.value = previous;
@@ -328,6 +331,70 @@ function validateBackupState(value) {
   list(value.labelRules, "labelRules", (rule, path) => {
     if (!record(rule) || !token(rule.labelId) || !["description", "counterparty"].includes(rule.field) ||
         typeof rule.phrase !== "string" || rule.phrase.length > 120 || !labelMatchPhrase(rule.phrase)) fail(path);
+  });
+  const reportIds = new Set();
+  list(value.savedReports, "savedReports", (report, path) => {
+    if (!record(report) || !token(report.id) || reportIds.has(report.id) || typeof report.name !== "string"
+      || !report.name.trim() || report.name.length > 120 || !record(report.range) || !record(report.filters)) return fail(path);
+    reportIds.add(report.id);
+    const { range, filters } = report;
+    if (!["month", "custom", "history"].includes(range.mode)
+      || (range.mode === "month" && !month(range.month))
+      || (range.mode === "custom" && (!date(range.start) || !date(range.end) || range.start > range.end))) fail(`${path}.range`);
+    if (!(filters.accountId === "" || token(filters.accountId)) || typeof filters.income !== "boolean"
+      || typeof filters.expense !== "boolean" || (!filters.income && !filters.expense)) fail(`${path}.filters`);
+    const directions = ["income", "expense"].filter(direction => filters[direction] === true);
+    if (!report.versions?.length) return fail(`${path}.versions`);
+    list(report.versions, `${path}.versions`, (version, at) => {
+      const revision = item => typeof item === "string" && /^[0-9a-f]{64}$/.test(item);
+      if (!record(version) || !string(version.createdAt) || !Number.isFinite(Date.parse(version.createdAt))
+        || !date(version.createdAt.slice(0, 10)) || !string(version.account) || !Number.isSafeInteger(version.metricVersion)
+        || version.metricVersion < 1 || !revision(version.ledgerRevision) || !revision(version.ruleRevision)) return fail(at);
+      if (version.currency !== (value.settings?.currency || "USD")) fail(`${at}.currency`);
+      if (!(version.start === "" && version.end === "" && range.mode === "history")) period(version, `${at}.range`);
+      list(version.coverage, `${at}.coverage`, (entry, entryPath) => {
+        if (!record(entry) || !token(entry.accountId) || !token(entry.batchId) || !id(entry.statementId)
+          || !string(entry.account)) return fail(entryPath);
+        period(entry, entryPath);
+      }, false);
+      const rows = new Map();
+      list(version.rows, `${at}.rows`, (row, rowPath) => {
+        if (!record(row) || !token(row.id) || rows.has(row.id) || !date(row.date)
+          || row.date < version.start || row.date > version.end || !directions.includes(row.direction)
+          || !Number.isFinite(row.amount) || row.amount <= 0 || !string(row.label) || !string(row.account)) return fail(rowPath);
+        rows.set(row.id, row);
+        list(row.tags, `${rowPath}.tags`, (tag, tagPath) => { if (!string(tag)) fail(tagPath); }, false);
+        ids(row.sourceIds, `${rowPath}.sourceIds`);
+      }, false);
+      const groupIds = new Set();
+      const validateGroup = (group, groupPath, direction) => {
+        if (!record(group) || !string(group.id) || groupIds.has(group.id) || !string(group.label)
+          || !record(group.amounts) || (direction && group.id !== direction)) return fail(groupPath);
+        groupIds.add(group.id);
+        const amounts = { income: 0, expense: 0 };
+        const seen = new Set();
+        list(group.transactionIds, `${groupPath}.transactionIds`, (txId, txPath) => {
+          const row = rows.get(txId);
+          if (!row || seen.has(txId) || (direction && row.direction !== direction)) return fail(txPath);
+          seen.add(txId);
+          amounts[row.direction] += row.amount;
+        }, false);
+        if (group.amounts.income !== amounts.income || group.amounts.expense !== amounts.expense
+          || group.amount !== amounts.income + amounts.expense) fail(groupPath);
+      };
+      if (!Array.isArray(version.headlines) || version.headlines.length !== directions.length
+        || !Array.isArray(version.sections) || version.sections.length !== 3) return fail(at);
+      version.headlines.forEach((group, i) => validateGroup(group, `${at}.headlines[${i}]`, directions[i]));
+      version.sections.forEach((section, i) => {
+        const sectionPath = `${at}.sections[${i}]`;
+        if (!record(section) || section.kind !== ["date", "category", "tag"][i] || !string(section.title)
+          || (i === 0 && typeof section.daily !== "boolean")) return fail(sectionPath);
+        list(section.groups, `${sectionPath}.groups`, (group, groupPath) => {
+          validateGroup(group, groupPath);
+          if (i === 0 && (section.daily ? !date(group?.key) : !month(group?.key))) fail(groupPath);
+        }, false);
+      });
+    }, false);
   });
   list(value.statementMappings, "statementMappings", (mapping, path) => {
     if (!record(mapping) || !id(mapping.key) || !token(mapping.accountId)) return fail(path);
@@ -749,6 +816,7 @@ function normalizeState(value = {}) {
     transactionCategories,
     tags: normalizeTags(value.tags || starter.tags),
     labelRules: Array.isArray(value.labelRules) ? value.labelRules : [],
+    savedReports: Array.isArray(value.savedReports) ? value.savedReports : [],
     budgets: Array.isArray(value.budgets) ? value.budgets : starter.budgets,
     goals: Array.isArray(value.goals) ? value.goals : starter.goals,
     bills: Array.isArray(value.bills) ? value.bills : starter.bills,
@@ -1525,16 +1593,23 @@ function renderPdfConversion() {
 }
 
 function renderStatementCoverage(month) {
-  const start = `${month}-01`;
-  const end = `${month}-${String(new Date(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0).getDate()).padStart(2, "0")}`;
-  const sections = (state.importBatches || []).filter((batch) => batch.kind === "statement").flatMap((batch) => batch.statements || []).filter((section) => section.period?.status === "user_confirmed" && section.period.start <= end && section.period.end >= start);
+  const sections = confirmedReportCoverage(state, calendarMonthBounds(month));
   const byAccount = new Map();
   sections.forEach((section) => {
     if (!byAccount.has(section.accountId)) byAccount.set(section.accountId, []);
-    byAccount.get(section.accountId).push(section.period);
+    byAccount.get(section.accountId).push(section);
   });
   const rows = [...byAccount].map(([id, periods]) => `<div class="statement-batch"><div><strong>${escapeHtml(findAccount(id)?.name || "Account")}</strong><p class="muted">${periods.map((period) => `${escapeHtml(period.start)} – ${escapeHtml(period.end)}`).join("<br>")}</p></div></div>`).join("");
   return `<article class="card workspace-coverage"><div class="card-header"><h2 class="card-title">Statement coverage</h2><button class="button ghost small" data-jump-view="imports" type="button">Manage</button></div>${rows || emptyState("No confirmed statement coverage for this month.")}<p class="muted">Confirmed statement periods only. Recorded activity alone does not prove complete coverage.</p></article>`;
+}
+
+function confirmedReportCoverage(ledger, { start, end, accountId }) {
+  if (!start || !end) return [];
+  return (ledger.importBatches || []).filter(batch => batch.kind === "statement").flatMap(batch =>
+    (batch.statements || []).filter(section => (!accountId || section.accountId === accountId)
+      && section.period?.status === "user_confirmed" && section.period.start <= end && section.period.end >= start)
+      .map(section => ({ accountId: section.accountId, batchId: batch.id, statementId: section.statementId,
+        start: section.period.start, end: section.period.end })));
 }
 
 function ledgerSortHeader(field, title, view) {
@@ -1956,12 +2031,12 @@ function renderReportTimeline(section, directions, selection) {
   const { daily } = section;
   const tickStep = daily && section.groups.length > 14 ? 5 : 1;
   return `<section class="report-chart-section">
-    <div class="toolbar"><h3 class="card-title">${section.title}</h3>
+    <div class="toolbar"><h3 class="card-title">${escapeHtml(section.title)}</h3>
       <div class="report-chart-legend">${directions.map(direction => `<span><i class="report-series ${direction}" aria-hidden="true"></i>${reportDirections[direction]}</span>`).join("")}</div>
     </div>
     <div class="report-chart">
       <div class="report-chart-axis" aria-hidden="true"><span>${formatMoney(max)}</span><span>${formatMoney(0)}</span></div>
-      <div class="report-chart-scroll" role="region" aria-label="${section.title} chart" tabindex="0">
+      <div class="report-chart-scroll" role="region" aria-label="${escapeHtml(section.title)} chart" tabindex="0">
         <div class="report-chart-bars" style="--chart-points:${section.groups.length}">
           ${section.groups.map((group, index) => {
             const label = `${group.label} · ${reportGroupSummary(group, directions)}`;
@@ -1984,7 +2059,7 @@ function renderReportTimeline(section, directions, selection) {
 function renderReportBreakdown(section, directions, selection) {
   const max = section.groups[0]?.amount || 0;
   return `<section class="report-chart-section">
-    <h3 class="card-title">${section.title}</h3>
+    <h3 class="card-title">${escapeHtml(section.title)}</h3>
     <div class="report-breakdown">
       ${section.groups.map(group => `<button class="report-breakdown-bar" type="button"
         data-report-group="${escapeHtml(group.id)}" aria-pressed="${selection?.id === group.id}">
@@ -2011,18 +2086,90 @@ function renderReportDetails(selection, report, requestedPage = 0) {
     <button class="button ghost small" id="closeReportDetail" type="button">Close details</button></div>
     <p class="muted">${reportGroupSummary(selection, directions)}</p>
     <div class="ledger-table-wrap">${renderLedgerTable(rows, report.accountId)}</div>
-    ${count > pageSize ? `<div class="row-actions" aria-label="Transaction pages">
-      <button class="button ghost small" type="button" data-report-page="${page - 1}" ${page === 0 ? "disabled" : ""}>Previous</button>
-      <span>${start + 1}–${start + rows.length} of ${count}</span>
-      <button class="button ghost small" type="button" data-report-page="${page + 1}" ${start + rows.length >= count ? "disabled" : ""}>Next</button>
-    </div>` : ""}
+    ${renderReportPages(page, pageSize, count)}
   </section>`;
+}
+
+function renderReportPages(page, pageSize, count) {
+  if (count <= pageSize) return "";
+  const start = page * pageSize;
+  const end = Math.min(start + pageSize, count);
+  return `<div class="row-actions" aria-label="Transaction pages">
+      <button class="button ghost small" type="button" data-report-page="${page - 1}" ${page === 0 ? "disabled" : ""}>Previous</button>
+      <span>${start + 1}–${end} of ${count}</span>
+      <button class="button ghost small" type="button" data-report-page="${page + 1}" ${end >= count ? "disabled" : ""}>Next</button>
+    </div>`;
 }
 
 function currentTransactionReport(month) {
   return buildTransactionReport(state.transactions, month, reportRange, {
     ...reportFilters, accountId: findAccount(reportFilters.accountId)?.id || ""
   });
+}
+
+async function savedReportRevision(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function captureReportVersion(ledger, range, filters) {
+  const accounts = new Map(ledger.accounts.map(account => [account.id, account.name]));
+  if (filters.accountId && !accounts.has(filters.accountId)) return { error: "The selected account was removed." };
+  const report = buildTransactionReport(ledger.transactions, range.month || ledger.settings.selectedMonth, range, filters);
+  if (report.error) return { error: report.error };
+  if (!report.directions.length) return { error: "Turn on Incoming or Outgoing before saving." };
+  const entries = new Map(report.headlines.flatMap(group => group.rows.map(tx => [tx.id, {
+    id: tx.id, date: tx.date, amount: tx.amount, direction: group.id,
+    label: transactionAmountDisplay(tx, filters.accountId).label || tx.category || unassignedCategory(tx.type, ledger.transactionCategories),
+    account: tx.type === "transfer" ? `${accounts.get(tx.accountId) || "Account"} → ${accounts.get(tx.toAccountId) || "Account"}`
+      : accounts.get(tx.accountId) || "Account",
+    tags: [...new Set((tx.tags || []).filter(Boolean))].sort(),
+    sourceIds: []
+  }])));
+  for (const { id, transactionId } of ledger.statementObservations || []) {
+    entries.get(transactionId)?.sourceIds.push(id);
+  }
+  const rows = [...entries.values()];
+  for (const row of rows) row.sourceIds = [...new Set(row.sourceIds)].sort();
+  const coverage = confirmedReportCoverage(ledger, report).map(period => ({
+    ...period, account: accounts.get(period.accountId) || "Account"
+  }));
+  const account = accounts.get(filters.accountId) || "All accounts";
+  const { start, end } = report;
+  const currency = ledger.settings.currency;
+  const [ledgerRevision, ruleRevision] = await Promise.all([
+    savedReportRevision([start, end, currency, account, rows.map(row => JSON.stringify(row)).sort(),
+      coverage.map(period => JSON.stringify(period)).sort()]),
+    savedReportRevision([
+      (ledger.labelRules || []).map(({ labelId, field, phrase }) => [labelId, field, phrase]),
+      (ledger.tags || []).map(({ id, name, keywords, manualOnly }) => JSON.stringify([id, name, keywords, manualOnly])).sort()
+    ])
+  ]);
+  const saveGroup = ({ rows, ...group }) => ({ ...group, transactionIds: rows.map(tx => tx.id) });
+  return {
+    createdAt: new Date().toISOString(), currency, start, end, account, coverage, rows,
+    metricVersion: savedReportMetricVersion, ledgerRevision, ruleRevision,
+    headlines: report.headlines.map(saveGroup),
+    sections: report.sections.map(({ groups, ...section }) => ({ ...section, groups: groups.map(saveGroup) }))
+  };
+}
+
+function savedReportVersionChanged(previous, current) {
+  return previous.metricVersion !== current.metricVersion || previous.ledgerRevision !== current.ledgerRevision
+    || previous.ruleRevision !== current.ruleRevision;
+}
+
+function restoreSavedReport(report, version) {
+  const rows = new Map(version.rows.map(row => [row.id, row]));
+  const restoreGroup = ({ transactionIds, ...group }) => ({ ...group, rows: transactionIds.map(id => rows.get(id)) });
+  const headlines = version.headlines.map(restoreGroup);
+  const sections = version.sections.map(({ groups, ...section }) => ({ ...section, groups: groups.map(restoreGroup) }));
+  return {
+    ...version, headlines, sections, count: rows.size, accountId: report.filters.accountId,
+    directions: headlines.map(group => group.id),
+    items: new Map([...headlines, ...sections.flatMap(section => section.groups)].map(item => [item.id, item]))
+  };
 }
 
 function renderTransactionReport(month) {
@@ -2053,26 +2200,35 @@ function renderTransactionReport(month) {
         </label>`).join("")}
       </div></fieldset>
     </div>
+    <details class="saved-report-create">
+      <summary>Save report</summary>
+      <form id="saveReportForm" class="workspace-filter-form">
+        <label class="field"><span class="field-label">Report name</span>
+          <input class="control" name="reportName" type="text" maxlength="120" required></label>
+        <button class="button" type="submit">Save version 1</button>
+      </form>
+      <p class="muted">Saves the applied date range, account and directions.</p>
+    </details>
     <div id="reportResults" class="stack">${renderReportResults(report)}</div>
   </article>`;
 }
 
-function renderReportResults(report) {
+function renderReportResults(report, detail = reportDetail, renderDetails = renderReportDetails) {
   if (report.error) return `<p class="statement-error" role="alert">${escapeHtml(report.error)}</p>`;
   if (!report.directions.length) return emptyState("Turn on Incoming or Outgoing to show transactions.");
-  const selection = transactionReportSelection(report, reportDetail);
+  const selection = transactionReportSelection(report, detail);
   return `
     ${report.start ? `<p class="muted report-dates">${formatDate(report.start)} – ${formatDate(report.end)}</p>` : ""}
     <div class="report-summary">${report.headlines.map(item => `<div>
-      <h3 class="card-title">${item.label}</h3>
+      <h3 class="card-title">${escapeHtml(item.label)}</h3>
       <strong class="amount ${item.id}">${formatMoney(item.amount)}</strong>
       ${item.rows.length ? `<button class="button ghost small" type="button" data-report-group="${item.id}"
-        aria-pressed="${selection?.id === item.id}" aria-label="View ${reportEntryCount(item)} · ${item.label}">View ${reportEntryCount(item)}</button>` : ""}
+        aria-pressed="${selection?.id === item.id}" aria-label="View ${reportEntryCount(item)} · ${escapeHtml(item.label)}">View ${reportEntryCount(item)}</button>` : ""}
     </div>`).join("")}</div>
     ${report.count ? `${renderReportTimeline(report.sections[0], report.directions, selection)}
       <div class="split">${report.sections.slice(1).map(section => renderReportBreakdown(section, report.directions, selection)).join("")}</div>` :
       emptyState("No transactions match this range and these filters.")}
-    ${selection ? renderReportDetails(selection, report, reportDetail.page) : ""}
+    ${selection ? renderDetails(selection, report, detail.page) : ""}
   `;
 }
 
@@ -2126,6 +2282,173 @@ function bindTransactionReport() {
     reset();
   }));
   bindResults();
+  const saveForm = document.querySelector("#saveReportForm");
+  saveForm.addEventListener("submit", event => {
+    event.preventDefault();
+    const name = saveForm.elements.reportName.value.trim();
+    if (!name) return showToast("Enter a name for the report.");
+    const range = reportRange.mode === "month" ? { mode: "month", month: state.settings.selectedMonth } : { ...reportRange };
+    const filters = { ...reportFilters, accountId: findAccount(reportFilters.accountId)?.id || "" };
+    void commitSavedReports(async ledger => {
+      const version = await captureReportVersion(ledger, range, filters);
+      if (version.error) return version;
+      const id = uid("report");
+      return { reports: [...(ledger.savedReports || []), { id, name, range, filters, versions: [version] }],
+        selectedId: id, message: "Report version 1 saved." };
+    });
+  });
+}
+
+function renderSavedReportDetails(selection, report, requestedPage = 0) {
+  const pageSize = 8;
+  const count = selection.rows.length;
+  const page = Math.min(requestedPage, Math.ceil(count / pageSize) - 1);
+  const start = page * pageSize;
+  const rows = sortedTransactions(selection.rows).slice(start, start + pageSize);
+  return `<section class="report-chart-section">
+    <div class="toolbar"><h3 id="savedReportDetailHeading" tabindex="-1" class="card-title">${escapeHtml(selection.label)} transactions</h3>
+      <button class="button ghost small" id="closeSavedReportDetail" type="button">Close details</button></div>
+    <div class="ledger-table-wrap"><table class="ledger-table" role="table">
+      <caption class="sr-only">Transactions captured in this report version</caption>
+      <thead role="rowgroup"><tr role="row">${["Date", "Category and tags", "Account", "Amount", "Sources"].map(title =>
+        `<th scope="col" role="columnheader">${title}</th>`).join("")}</tr></thead>
+      <tbody role="rowgroup">${rows.map(row => `<tr role="row"><td role="cell" data-label="Date">${formatDate(row.date)}</td>
+        <td role="cell" data-label="Category and tags">${escapeHtml(row.label)}
+          <div class="transaction-meta">${row.tags.map(tag => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}</div></td>
+        <td role="cell" data-label="Account">${escapeHtml(row.account)}</td>
+        <td role="cell" data-label="Amount"><span class="amount ${row.direction}">${row.direction === "income" ? "+" : "−"}${formatMoney(row.amount)}</span></td>
+        <td role="cell" data-label="Sources">${row.sourceIds.length ? `${row.sourceIds.length} statement ${row.sourceIds.length === 1 ? "row" : "rows"}` : "—"}</td></tr>`).join("")}</tbody>
+    </table></div>
+    ${renderReportPages(page, pageSize, count)}
+  </section>`;
+}
+
+function renderSavedReports() {
+  const reports = state.savedReports || [];
+  const selected = reports.find(report => report.id === savedReportView.id);
+  const index = savedReportView.version ?? (selected?.versions.length - 1);
+  const version = selected?.versions[index];
+  return `<article id="savedReports" class="card stack section-gap" aria-labelledby="savedReportsHeading">
+    <h2 class="card-title" id="savedReportsHeading" tabindex="-1">Saved reports</h2>
+    ${reports.length ? `<div class="workspace-filter-form">
+      <label class="field"><span class="field-label">Report</span><select class="control" id="savedReportSelect">
+        <option value="">Choose a saved report</option>
+        ${reports.map(report => `<option value="${escapeHtml(report.id)}" ${report === selected ? "selected" : ""}>${escapeHtml(report.name)}</option>`).join("")}
+      </select></label>
+      ${version ? `<label class="field"><span class="field-label">Version</span><select class="control" id="savedReportVersion">
+        ${selected.versions.map((item, i) => `<option value="${i}" ${i === index ? "selected" : ""}>Version ${i + 1} · ${formatDate(item.createdAt.slice(0, 10))}</option>`).reverse().join("")}
+      </select></label>
+      ${index === selected.versions.length - 1 ? '<button id="refreshSavedReport" class="button ghost" type="button" disabled>Save new version</button>' : ""}
+      <button id="deleteSavedReport" class="button ghost" type="button">Delete report</button>` : ""}
+    </div>` : emptyState("Use Save report in the Transaction report to keep a version.")}
+    ${version ? `
+      <p id="savedReportStatus" class="muted report-dates" role="status">${index === selected.versions.length - 1
+        ? "Checking for changes…" : "Earlier version. Figures reflect the ledger at the time of saving."}</p>
+      <p class="muted report-dates">${escapeHtml(version.account)}</p>
+      <details>
+        <summary>Statement coverage at time of save</summary>
+        ${version.coverage.length ? `<ul class="saved-report-coverage">${version.coverage.map(period =>
+          `<li>${escapeHtml(period.account)} · ${formatDate(period.start)} – ${formatDate(period.end)}</li>`).join("")}</ul>`
+          : '<p class="muted">No confirmed statement coverage in this version.</p>'}
+      </details>
+      <div id="savedReportResults" class="stack">${renderReportResults(restoreSavedReport(selected, version), savedReportView.detail, renderSavedReportDetails)}</div>` : ""}
+  </article>`;
+}
+
+async function commitSavedReports(change) {
+  if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+  const before = state;
+  const owner = captureVaultContext();
+  let update;
+  setVaultOperationBusy(true);
+  try {
+    update = await change(before);
+    if (!vaultContextMatches(owner) || state !== before) return;
+    if (update.error) return showToast(update.error);
+    const next = { ...before, savedReports: update.reports };
+    await window.ManimanSecureStorage.save(next);
+    if (!vaultContextMatches(owner) || state !== before) return;
+    state = next;
+  } catch (_) {
+    if (vaultContextMatches(owner)) showToast("Could not save the report change. Try again.");
+    return;
+  } finally {
+    setVaultOperationBusy(false);
+  }
+  savedReportView = { id: update.selectedId, version: null, detail: null };
+  render();
+  (document.querySelector("#savedReportVersion") || document.querySelector("#savedReportsHeading"))?.focus();
+  showToast(update.message);
+  void syncEncryptedState();
+}
+
+function bindSavedReports() {
+  const panel = document.querySelector("#savedReports");
+  const redraw = selector => {
+    panel.outerHTML = renderSavedReports();
+    bindSavedReports();
+    document.querySelector(selector)?.focus();
+  };
+  panel.querySelector("#savedReportSelect")?.addEventListener("change", event => {
+    savedReportView = { id: event.target.value, version: null, detail: null };
+    redraw("#savedReportSelect");
+  });
+  panel.querySelector("#savedReportVersion")?.addEventListener("change", event => {
+    savedReportView.version = Number(event.target.value);
+    savedReportView.detail = null;
+    redraw("#savedReportVersion");
+  });
+  const selected = (state.savedReports || []).find(report => report.id === savedReportView.id);
+  const version = selected?.versions[savedReportView.version ?? selected.versions.length - 1];
+  if (!version) return;
+  const results = panel.querySelector("#savedReportResults");
+  const report = restoreSavedReport(selected, version);
+  const drawDetails = focus => {
+    results.innerHTML = renderReportResults(report, savedReportView.detail, renderSavedReportDetails);
+    results.querySelector(focus)?.focus();
+  };
+  results.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (button?.dataset.reportGroup) {
+      const { start, end, accountId } = report;
+      savedReportView.detail = { id: button.dataset.reportGroup, start, end, accountId, page: 0 };
+      drawDetails("#savedReportDetailHeading");
+    } else if (button?.dataset.reportPage && savedReportView.detail) {
+      savedReportView.detail.page = Number(button.dataset.reportPage);
+      drawDetails("#savedReportDetailHeading");
+    } else if (button?.id === "closeSavedReportDetail") {
+      const id = savedReportView.detail.id;
+      savedReportView.detail = null;
+      drawDetails("[data-report-group=" + CSS.escape(id) + "]");
+    }
+  });
+  panel.querySelector("#deleteSavedReport").addEventListener("click", () => {
+    if (!confirmDestructiveAction("Delete saved report?", "This removes every saved version of this report from the vault.")) return;
+    void commitSavedReports(ledger => ({
+      reports: ledger.savedReports.filter(report => report.id !== selected.id), selectedId: "", message: "Saved report deleted."
+    }));
+  });
+  const refresh = panel.querySelector("#refreshSavedReport");
+  if (!refresh) return;
+  const status = panel.querySelector("#savedReportStatus");
+  const check = captureReportVersion(state, selected.range, selected.filters);
+  void check.then(current => {
+    if (!panel.isConnected) return;
+    if (current.error) { status.textContent = current.error; return; }
+    const changed = savedReportVersionChanged(version, current);
+    refresh.disabled = !changed;
+    status.textContent = changed ? "Out of date. Save a new version to include changes." : "Up to date with the ledger.";
+  }).catch(() => { if (panel.isConnected) status.textContent = "Could not check for changes."; });
+  refresh.addEventListener("click", () => {
+    void commitSavedReports(async ledger => {
+      const current = await captureReportVersion(ledger, selected.range, selected.filters);
+      if (current.error) return current;
+      if (!savedReportVersionChanged(version, current)) return { error: "The saved report is already up to date." };
+      const versions = [...selected.versions, current];
+      return { reports: ledger.savedReports.map(report => report.id === selected.id ? { ...report, versions } : report),
+        selectedId: selected.id, message: `Report version ${versions.length} saved.` };
+    });
+  });
 }
 
 function renderStats() {
@@ -2145,6 +2468,7 @@ function renderStats() {
       </div>
       <div id="dailyBalanceHistory"></div>
     </article>
+    ${renderSavedReports()}
     <section class="metric-grid section-gap">
       ${metricCard("Avg Monthly Spend", formatMoney(averageTrendValue(trend, "expense")), "Last 6 months")}
       ${metricCard("Avg Monthly Income", formatMoney(averageTrendValue(trend, "income")), "Last 6 months")}
@@ -2447,6 +2771,7 @@ function bindViewEvents() {
   if (activeView === "stats") {
     bindTransactionReport();
     bindDailyBalanceHistory();
+    bindSavedReports();
   }
   if (activeView === "imports") bindImportEvents();
   if (activeView === "budgets") bindBudgetEvents();
@@ -4545,6 +4870,7 @@ if (typeof window.addEventListener === "function") {
     reportRange = { mode: "month" };
     reportFilters = { ...defaultReportFilters };
     reportDetail = null;
+    savedReportView = { id: "", version: null, detail: null };
     selectedBalanceAccountId = "";
   });
   window.addEventListener("maniman-vault-locked", cancelPdfConversion);
@@ -5895,6 +6221,7 @@ function openStatementRemoval(batchId) {
     <h2 class="card-title" id="statementRemovalTitle">Delete statement import</h2>
     <p class="statement-removal-warning"><strong>Warning.</strong> This removes ${escapeHtml(batch.institution)} statement evidence from your vault,
       including its coverage and daily balance history. Accounts and saved account numbers are retained.</p>
+    ${ledger.savedReports?.length ? '<p class="muted">Saved report versions retain their captured figures and coverage. Manage them in Insights → Saved reports.</p>' : ""}
     <fieldset>
       <legend>Transactions</legend>
       <label><input type="radio" name="${transactionName}" value="keep" required> Keep all transactions</label>
@@ -6413,7 +6740,11 @@ function confirmDestructiveAction(action, consequence) {
 
 function deleteTransaction(id) {
   const removed = state.transactions.find((tx) => tx.id === id);
-  if (!removed || !confirmDestructiveAction("Delete transaction?", "This entry will be removed from the ledger and its totals.")) return;
+  if (!removed) return;
+  const captured = state.savedReports?.some(report => report.versions.some(version => version.rows.some(row => row.id === id)));
+  const warning = captured ? "This entry will be removed from the live ledger and its totals. Saved report versions retain their captured figures." :
+    "This entry will be removed from the ledger and its totals.";
+  if (!confirmDestructiveAction("Delete transaction?", warning)) return;
   state.transactions = state.transactions.filter((tx) => tx.id !== id);
   const removedCheckpoints = cleanupImportCheckpointsAfterDelete(removed);
   saveState();

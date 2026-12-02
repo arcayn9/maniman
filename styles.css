@@ -368,6 +368,10 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .report-directions label { display: flex; align-items: center; gap: 6px; min-height: 42px; cursor: pointer; }
 .report-directions input { margin: 0; accent-color: var(--brand); }
 .report-dates { margin: 0; }
+.saved-report-create > summary, #savedReports details > summary { width: fit-content; padding-block: 8px; font-weight: 600; }
+.saved-report-create form { padding-top: 4px; }
+.saved-report-create p { margin-bottom: 0; }
+.saved-report-coverage { margin-block: 4px 0; padding-inline-start: 1.4rem; color: var(--muted); }
 .report-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 12px; padding-block: 14px; border-block: 1px solid var(--line); }
 .report-summary > div { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
 .report-summary h3 { flex-basis: 100%; }
@@ -678,6 +682,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .toolbar { align-items: stretch; gap: 14px; }
   .workspace-filter-form > .field { flex-basis: 100%; max-width: none; }
   .report-directions label { min-height: 44px; }
+  .saved-report-create > summary, #savedReports details > summary { min-height: 44px; align-content: center; }
   .report-chart-bars, .balance-chart-track { --chart-step: 44px; }
   .balance-chart-swipe { display: inline; }
   .filter-row { width: 100%; }
