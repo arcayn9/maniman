@@ -221,6 +221,41 @@ test("daily balance history survives ledger edits and reimport, and undo leaves 
   assert.equal(app.call("accountBalance", "icici", undone), 18000);
 });
 
+test("statement deletion retains accounts and confirmed mappings with either retention choice", () => {
+  const app = harness();
+  const imported = app.call("buildStatementImportPlan", example, state(), config());
+  assert.equal(imported.valid, true);
+  const { nextState, batch } = imported;
+  const account = nextState.accounts[0];
+  const checkpoint = account.balanceCheckpoints[0];
+  account.bankAccountNumber = "000123456";
+  account.balanceCheckpoints.push({ id: "manual", date: "2026-09-01", balance: 13000, position: "end", source: "manual" });
+
+  const retained = app.call("undoStatementImportBatch", nextState, batch.id, { keepTransactions: true, keepCheckpoints: [checkpoint.id] });
+  assert.equal(retained.transactions.length, 1);
+  assert.deepEqual(retained.transactions[0].statementEvidence, []);
+  assert.equal(retained.transactions[0].statementOrigin, null);
+  assert.equal(retained.transactions[0].importBatchId, "");
+  assert.equal(retained.importBatches.length, 0);
+  assert.equal(retained.statementObservations.length, 0);
+  assert.equal(retained.statementMappings[0].accountId, account.id);
+  assert.equal(retained.statementMappings[0].importBatchId, undefined);
+  assert.equal(retained.accounts[0].bankAccountNumber, "000123456");
+  assert.deepEqual(retained.accounts[0].balanceCheckpoints.map(item => item.id), [checkpoint.id, "manual"]);
+  assert.equal(retained.accounts[0].balanceCheckpoints[0].source, "manual");
+  assert.equal(retained.accounts[0].balanceCheckpoints[0].statementOwned, false);
+  assert.deepEqual(retained.accounts[0].balanceCheckpoints[0].statementBatchIds, []);
+
+  const removed = app.call("undoStatementImportBatch", nextState, batch.id);
+  assert.equal(removed.transactions.length, 0);
+  assert.deepEqual(removed.accounts[0].balanceCheckpoints.map(item => item.id), ["manual"]);
+  assert.equal(removed.accounts[0].bankAccountNumber, "000123456");
+  assert.equal(removed.statementMappings.length, 1);
+  assert.equal(app.call("accountBalance", account.id, retained), 9200);
+  assert.equal(app.call("accountBalance", account.id, removed), 13000);
+  assert.equal(nextState.importBatches.length, 1);
+});
+
 test("statement import preserves source evidence, coverage and exact minor units without mutating input", () => {
   const app = harness();
   const before = state();
@@ -666,7 +701,8 @@ test("one owned-account draft serves both directions and survives encrypted rest
   assert.equal(ledger.accounts.at(-1).bankAccountNumber, "00012345");
   assert.equal(ledger.accounts.at(-1).openingBalance, null);
   const undo = existing => app.call("undoStatementImportBatch", existing, plan.batch.id);
-  assert.equal(undo(ledger).accounts.length, 2);
+  assert.equal(undo(ledger).accounts.length, 3);
+  assert.equal(undo(ledger).accounts.at(-1).bankAccountNumber, "00012345");
   const edited = clone(ledger);
   edited.accounts.at(-1).name = "Edited";
   assert.equal(undo(edited).accounts.at(-1).name, "Edited");
@@ -675,7 +711,7 @@ test("one owned-account draft serves both directions and survives encrypted rest
   assert.equal(undo(reused).accounts.at(-1).id, "draft-other");
   assert.equal(undo(reused).transactions.length, 1);
   const supported = clone(ledger);
-  const surviving = { ...supported.statementObservations[0], id: "later-credit", accountId: "draft-other" };
+  const surviving = { ...supported.statementObservations[0], id: "later-credit", accountId: "draft-other", importBatchId: "later-import" };
   supported.statementObservations.push(surviving);
   supported.transactions[0].statementEvidence.push(surviving.id);
   assert.equal(undo(supported).accounts.at(-1).id, "draft-other");
