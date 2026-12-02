@@ -63,6 +63,8 @@ let state;
 let activeView = "dashboard";
 let editingTransactionId = null;
 let ledgerTagFilter = "all";
+let expenseRange = { mode: "month" };
+let expenseDetail = null;
 let selectedActivityAccountId = "";
 let storageMode = "local";
 let syncStatus = "browser-only";
@@ -1635,43 +1637,178 @@ function renderAccounts() {
   `;
 }
 
+function expenseMonthBounds(month) {
+  const start = `${month}-01`;
+  const [year, number] = month.split("-").map(Number);
+  const lastDay = new Date(0);
+  lastDay.setUTCFullYear(year, number, 0);
+  const end = `${month}-${lastDay.getUTCDate()}`;
+  return { start, end };
+}
+
+function buildExpenseReport(transactions, month, range) {
+  const validDate = value => {
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+    const date = new Date(`${value}T00:00:00Z`);
+    return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+  };
+  const dated = transactions.filter(tx => validDate(tx.date));
+  let bounds = expenseMonthBounds(month);
+  if (range.mode === "custom") {
+    if (!validDate(range.start) || !validDate(range.end)) return { error: "Enter a valid start and end date." };
+    if (range.start > range.end) return { error: "Start date must be on or before the end date." };
+    bounds = { start: range.start, end: range.end };
+  } else if (range.mode === "history") {
+    const dates = dated.map(tx => tx.date).sort();
+    bounds = { start: dates[0] || "", end: dates.at(-1) || "" };
+  }
+
+  const expenses = dated.filter(tx => tx.type === "expense" && tx.date >= bounds.start && tx.date <= bounds.end);
+  const days = (Date.parse(bounds.end) - Date.parse(bounds.start)) / 86400000 + 1;
+  const daily = days <= 31;
+  const timeline = groupReportExpenses(expenses, tx => [daily ? tx.date : tx.date.slice(0, 7)]);
+  if (daily) {
+    for (let offset = 0; offset < days; offset += 1) {
+      const date = new Date(Date.parse(bounds.start) + offset * 86400000).toISOString().slice(0, 10);
+      if (!timeline.has(date)) timeline.set(date, []);
+    }
+  }
+  const sections = [
+    { kind: "date", title: daily ? "Daily timeline" : "Monthly timeline",
+      groups: [...timeline].sort(([a], [b]) => a.localeCompare(b)), label: daily ? formatDate : monthLabel },
+    { kind: "category", title: "Spending by category", groups: [...groupReportExpenses(expenses, tx => [tx.category || "Other"])],
+      label: key => key },
+    { kind: "tag", title: "Spending by tag", groups: [...groupReportExpenses(expenses, tx => {
+      const tags = [...new Set((tx.tags || []).filter(Boolean))];
+      return tags.length ? tags : [null];
+    })], label: key => key ?? "Untagged" }
+  ];
+  const headline = { id: "total", label: "Total spending", rows: expenses, amount: total(expenses) };
+  const items = new Map([[headline.id, headline]]);
+  for (const section of sections) {
+    section.groups = section.groups.map(([key, rows]) => ({
+      id: JSON.stringify([section.kind, key]), label: section.label(key), rows, amount: total(rows)
+    }));
+    if (section.kind !== "date") section.groups.sort((a, b) => b.amount - a.amount || a.label.localeCompare(b.label));
+    for (const group of section.groups) items.set(group.id, group);
+  }
+  return { ...bounds, headline, sections, items };
+}
+
+function groupReportExpenses(expenses, keysFor) {
+  const groups = new Map();
+  for (const tx of expenses) {
+    for (const key of keysFor(tx)) {
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(tx);
+    }
+  }
+  return groups;
+}
+
+function expenseReportSelection(report, selection) {
+  return selection?.start === report.start && selection?.end === report.end ? report.items.get(selection?.id) : null;
+}
+
+function renderExpenseGroup(group, selection, max) {
+  const count = group.rows.length;
+  const width = max ? Math.round(group.amount / max * 100) : 0;
+  return `<button class="button ghost expense-report-group" type="button" data-expense-group="${escapeHtml(group.id)}" aria-pressed="${selection?.id === group.id}">
+    <span class="bar-top"><strong>${escapeHtml(group.label)}</strong>
+      <span>${formatMoney(group.amount)} · ${count} ${count === 1 ? "expense" : "expenses"}</span></span>
+    <span class="bar-track" aria-hidden="true"><span class="bar-fill" style="width:${width}%"></span></span>
+  </button>`;
+}
+
+function renderExpenseReport(month) {
+  const report = buildExpenseReport(state.transactions, month, expenseRange);
+  const defaults = expenseMonthBounds(month);
+  const selection = report.error ? null : expenseReportSelection(report, expenseDetail);
+  return `<article class="card stack">
+    <h2 class="card-title">Expense report</h2>
+    <form id="expenseRangeForm" class="filter-row" novalidate>
+      <label class="field"><span class="field-label">Date range</span><select class="control" name="mode">
+        <option value="month">Selected month</option>
+        <option value="custom" ${expenseRange.mode === "custom" ? "selected" : ""}>Custom dates</option>
+        <option value="history" ${expenseRange.mode === "history" ? "selected" : ""}>All recorded history</option>
+      </select></label>
+      <label class="field" data-expense-date ${expenseRange.mode === "custom" ? "" : "hidden"}><span class="field-label">Start date</span>
+        <input class="control" type="date" name="start" value="${escapeHtml(expenseRange.start ?? defaults.start)}"></label>
+      <label class="field" data-expense-date ${expenseRange.mode === "custom" ? "" : "hidden"}><span class="field-label">End date</span>
+        <input class="control" type="date" name="end" value="${escapeHtml(expenseRange.end ?? defaults.end)}"></label>
+      <button class="button" type="submit">Apply range</button>
+    </form>
+    ${report.error ? `<p class="statement-error" role="alert">${escapeHtml(report.error)}</p>` : `
+      ${report.start ? `<p class="muted">${formatDate(report.start)} – ${formatDate(report.end)}</p>` : ""}
+      ${renderExpenseGroup(report.headline, selection, report.headline.amount)}
+      ${report.headline.rows.length ? `<div class="expense-report-grid">${report.sections.map(section => {
+        const max = section.groups.reduce((highest, group) => Math.max(highest, group.amount), 0);
+        return `<div class="stack"><h3 class="card-title">${section.title}</h3>
+          ${section.kind === "tag" ? '<p class="muted">An expense with several tags appears in each matching group.</p>' : ""}
+          <div class="bar-list ${section.kind === "date" ? "expense-timeline" : ""}">${section.groups.map(group => renderExpenseGroup(group, selection, max)).join("")}</div></div>`;
+      }).join("")}</div>` : emptyState("No expenses recorded in this range.")}
+      ${selection ? `<section id="expenseDetail" class="stack"><div class="row-actions">
+        <h3 id="expenseDetailHeading" tabindex="-1" class="card-title">${escapeHtml(selection.label)} transactions</h3>
+        <button class="button ghost small" id="closeExpenseDetail" type="button">Close details</button></div>
+        <div class="ledger-table-wrap">${renderLedgerTable(sortedTransactions(selection.rows))}</div></section>` : ""}
+    `}
+  </article>`;
+}
+
+function bindExpenseReport() {
+  const form = document.querySelector("#expenseRangeForm");
+  if (!form) return;
+  form.elements.mode.addEventListener("change", () => {
+    form.querySelectorAll("[data-expense-date]").forEach(field => { field.hidden = form.elements.mode.value !== "custom"; });
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const mode = form.elements.mode.value;
+    expenseRange = mode === "custom" ? { mode, start: form.elements.start.value, end: form.elements.end.value } : { mode };
+    expenseDetail = null;
+    render();
+    document.querySelector("#expenseRangeForm")?.elements.mode.focus();
+  });
+  document.querySelectorAll("[data-expense-group]").forEach(button => button.addEventListener("click", () => {
+    const month = state.settings.selectedMonth;
+    const report = buildExpenseReport(state.transactions, month, expenseRange);
+    const id = button.dataset.expenseGroup;
+    if (!report.items?.has(id)) return;
+    expenseDetail = { id, start: report.start, end: report.end };
+    render();
+    document.querySelector("#expenseDetailHeading")?.focus();
+  }));
+  document.querySelector("#closeExpenseDetail")?.addEventListener("click", () => {
+    const id = expenseDetail.id;
+    expenseDetail = null;
+    render();
+    [...document.querySelectorAll("[data-expense-group]")].find(button => button.dataset.expenseGroup === id)?.focus();
+  });
+}
+
 function renderStats() {
   const month = state.settings.selectedMonth;
   const trend = monthlyTrend();
-  const groups = tagTotals(month);
-  const topTag = groups.find(row => row.tag !== null);
   const accountRows = accountCategoryTotals();
 
   return `
     ${pageHeader("Insights", monthLabel(month), "")}
-    <section class="metric-grid">
+    ${renderExpenseReport(month)}
+    <section class="metric-grid section-gap">
       ${metricCard("Avg Monthly Spend", formatMoney(averageTrendValue(trend, "expense")), "Last 6 months")}
       ${metricCard("Avg Monthly Income", formatMoney(averageTrendValue(trend, "income")), "Last 6 months")}
-      ${metricCard("Top Tag", topTag?.tag || "None", topTag ? formatMoney(topTag.amount) : "No tagged spend")}
-      ${metricCard("Transfer Volume", formatMoney(total(monthlyTransactions(month).filter((tx) => tx.type === "transfer"))), "Excluded from cashflow")}
+      ${metricCard("Transfer Volume", formatMoney(total(monthlyTransactions(month).filter((tx) => tx.type === "transfer"))), `${monthLabel(month)} · excluded from cashflow`)}
     </section>
 
-    <div class="split">
-      <article class="card">
-        <div class="card-header">
-          <h2 class="card-title">Income vs spending</h2>
-        </div>
-        ${renderTrendChart(trend)}
-      </article>
-
-      <article class="card">
-        <div class="card-header">
-          <h2 class="card-title">Spending by tag</h2>
-        </div>
-        ${groups.length ? `<div class="bar-list">${groups.map(renderTagTotalRow).join("")}</div>
-          <p class="muted">An expense with several tags appears in each matching group.</p>` : emptyState("No expenses this month.")}
-      </article>
-    </div>
+    <article class="card">
+      <div class="card-header"><h2 class="card-title">Income vs spending · last 6 months</h2></div>
+      ${renderTrendChart(trend)}
+    </article>
 
     <div class="split section-gap">
       <article class="card">
         <div class="card-header">
-          <h2 class="card-title">Account mix</h2>
+          <h2 class="card-title">Current account mix</h2>
         </div>
         <div class="bar-list">
           ${state.accounts.some(account => accountBalance(account.id) === null)
@@ -1682,7 +1819,7 @@ function renderStats() {
 
       <article class="card">
         <div class="card-header">
-          <h2 class="card-title">Trend notes</h2>
+          <h2 class="card-title">Trend notes · ${escapeHtml(monthLabel(month))}</h2>
         </div>
         <div class="stack compact-stack">
           ${getInsights(month).map((insight) => `<div class="insight"><strong>${escapeHtml(insight.title)}</strong><span>${escapeHtml(insight.body)}</span></div>`).join("")}
@@ -1953,6 +2090,7 @@ function bindViewEvents() {
 
   if (activeView === "dashboard") bindDashboardEvents();
   if (activeView === "transactions") bindTransactionEvents();
+  if (activeView === "stats") bindExpenseReport();
   if (activeView === "imports") bindImportEvents();
   if (activeView === "budgets") bindBudgetEvents();
   if (activeView === "accounts") bindAccountEvents();
@@ -3273,19 +3411,6 @@ function renderBillRow(bill) {
   `;
 }
 
-function renderTagTotalRow(row) {
-  const percent = Math.max(2, Math.round((row.amount / row.max) * 100));
-  return `
-    <div class="bar-row">
-      <div class="bar-top">
-        <strong>${escapeHtml(row.tag ?? "Untagged")}</strong>
-        <span>${formatMoney(row.amount)} · ${row.count} ${row.count === 1 ? "expense" : "expenses"}</span>
-      </div>
-      <div class="bar-track"><div class="bar-fill" style="width:${percent}%; background:${row.color}"></div></div>
-    </div>
-  `;
-}
-
 function renderAccountMixRow(row) {
   const percent = Math.max(2, Math.round(row.percent));
   return `
@@ -3451,7 +3576,7 @@ function confirmedStatementMappingAccount(currentState, key) {
 
 if (typeof window.addEventListener === "function") {
   window.addEventListener("maniman-vault-locked", clearStatementImport);
-  window.addEventListener("maniman-vault-locked", () => { labelReview = null; lastLabelEdit = null; ledgerTagFilter = "all"; });
+  window.addEventListener("maniman-vault-locked", () => { labelReview = null; lastLabelEdit = null; ledgerTagFilter = "all"; expenseRange = { mode: "month" }; expenseDetail = null; });
   window.addEventListener("maniman-vault-locked", cancelPdfConversion);
 }
 
@@ -4773,24 +4898,6 @@ function monthlyTrend() {
 function averageTrendValue(rows, key) {
   if (!rows.length) return 0;
   return rows.reduce((sum, row) => sum + row[key], 0) / rows.length;
-}
-
-function tagTotals(month) {
-  const map = new Map();
-  for (const tx of monthlyTransactions(month)) {
-    if (tx.type !== "expense") continue;
-    const tags = new Set((tx.tags || []).filter(Boolean));
-    if (!tags.size) tags.add(null);
-    for (const tag of tags) {
-      if (!map.has(tag)) map.set(tag, { tag, amount: 0, count: 0, color: state.tags.find(item => item.name === tag)?.color || "#6b7280" });
-      const group = map.get(tag);
-      group.amount += tx.amount;
-      group.count += 1;
-    }
-  }
-  const rows = [...map.values()].sort((a, b) => b.amount - a.amount);
-  const max = rows[0]?.amount || 1;
-  return rows.map((row) => ({ ...row, max }));
 }
 
 function accountCategoryTotals() {
