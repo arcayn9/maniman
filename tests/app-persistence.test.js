@@ -117,6 +117,25 @@ test("valid statement-backed vault still passes restore validation after normali
   assert.equal(app.call("validateBackupState", normalized).valid, true);
 });
 
+test("saved report writes are discarded after a vault switch and leave the ledger intact on save failure", async () => {
+  const app = harness();
+  const pending = deferred();
+  app.context.buildReports = async () => { await pending.promise; return { reports: [{ id: "local-only" }] }; };
+  const operation = app.evaluate("commitSavedReports(buildReports)");
+  app.owner("user:new-owner");
+  app.setState({ ...baseState(), savedReports: [] });
+  pending.resolve();
+  await operation;
+  assert.equal(app.saves, 0);
+  assert.equal(app.getState().savedReports.length, 0);
+  assert.equal(app.evaluate("vaultOperationDepth"), 0);
+  app.secure.save = async () => { throw Error("Synthetic write failed"); };
+  await app.evaluate("commitSavedReports(buildReports)");
+  assert.equal(app.getState().savedReports.length, 0);
+  assert.equal(app.evaluate("vaultOperationDepth"), 0);
+  assert.ok(app.messages.some(message => message.includes("Could not save the report change")));
+});
+
 test("unreadable server422 and unsupported non-null remote vault never offer empty-vault creation", async () => {
   const server = harness(); server.envelope(null);
   server.context.fetch = async () => ({ ok: false, status: 422 });

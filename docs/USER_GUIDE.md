@@ -232,6 +232,20 @@ Untagged entries appear together. An entry with several tags appears in each mat
 
 A partial month or missing statement can change the interpretation of totals. The six-month comparison and current account mix have their own scope. The six-month averages include empty months in that window. Baseline, purpose-priority reports and subjective credit-card influence analysis remain future features.
 
+## Save and compare report versions
+
+Keep the figures and confirmed coverage from a specific point in time.
+
+1. Open Insights → Transaction report, apply the date range, and select the account and directions you want to save.
+2. Open Save report, enter a name, and select Save version 1. The encrypted vault stores its totals, breakdowns, entry details and confirmed statement coverage.
+3. Open Saved reports and choose a report and version. Select a chart entry or total to see the captured rows. Expand Statement coverage at time of save to see the confirmed periods.
+4. If the latest version is out of date, select Save new version to include ledger, rule or calculation changes. Earlier versions stay available in the Version menu.
+5. Select Delete report and confirm when you want to remove all versions of the selected report.
+
+A saved month's dates stay fixed. Refreshing an All recorded history report can extend its dates as recorded history grows.
+
+Saved reports retain captured figures after a live transaction or statement is edited or deleted. Delete the saved report to remove its captured versions. Raw statements and narration are excluded from the captured report.
+
 ## Set and update monthly budgets
 
 Compare category spending with limits you choose.
