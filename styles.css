@@ -489,6 +489,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .statement-batch { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--line); }
 .statement-batch:last-child { border-bottom: 0; }
 .statement-batch > div { min-width: 0; overflow-wrap: anywhere; }
+.statement-edit-description { width: 100%; min-width: min(12rem, 100%); resize: vertical; }
 .statement-preview .muted, .statement-batch .muted { font-size: 0.75rem; }
 
 /* Vault enrollment and session access. */
