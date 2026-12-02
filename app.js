@@ -1580,6 +1580,16 @@ function renderAccounts() {
       </form>
     </article>
 
+    <article class="card section-gap" aria-labelledby="dailyBalanceTitle">
+      <div class="card-header">
+        <h2 class="card-title" id="dailyBalanceTitle">Daily closing balance</h2>
+        <select id="activityAccount" class="control compact" aria-label="Account for daily balance and activity">
+          ${accountOptions(selectedActivityAccountId)}
+        </select>
+      </div>
+      <div id="dailyBalanceHistory"></div>
+    </article>
+
     <div class="split section-gap">
       <article class="card">
         <div class="card-header">
@@ -1616,9 +1626,6 @@ function renderAccounts() {
       <article class="card">
         <div class="card-header">
           <h2 class="card-title">Account activity</h2>
-          <select id="activityAccount" class="control compact" aria-label="Activity account">
-            ${accountOptions(selectedActivityAccountId)}
-          </select>
         </div>
         <div id="accountActivityList" class="transaction-list">
           ${renderAccountActivity(selectedActivityAccountId)}
@@ -1637,7 +1644,7 @@ function renderAccounts() {
   `;
 }
 
-function expenseMonthBounds(month) {
+function calendarMonthBounds(month) {
   const start = `${month}-01`;
   const [year, number] = month.split("-").map(Number);
   const lastDay = new Date(0);
@@ -1646,16 +1653,17 @@ function expenseMonthBounds(month) {
   return { start, end };
 }
 
+function isCalendarDate(value) {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
+}
+
 function buildExpenseReport(transactions, month, range) {
-  const validDate = value => {
-    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith("0000")) return false;
-    const date = new Date(`${value}T00:00:00Z`);
-    return Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === value;
-  };
-  const dated = transactions.filter(tx => validDate(tx.date));
-  let bounds = expenseMonthBounds(month);
+  const dated = transactions.filter(tx => isCalendarDate(tx.date));
+  let bounds = calendarMonthBounds(month);
   if (range.mode === "custom") {
-    if (!validDate(range.start) || !validDate(range.end)) return { error: "Enter a valid start and end date." };
+    if (!isCalendarDate(range.start) || !isCalendarDate(range.end)) return { error: "Enter a valid start and end date." };
     if (range.start > range.end) return { error: "Start date must be on or before the end date." };
     bounds = { start: range.start, end: range.end };
   } else if (range.mode === "history") {
@@ -1785,7 +1793,7 @@ function renderExpenseDetails(selection, requestedPage = 0) {
 
 function renderExpenseReport(month) {
   const report = buildExpenseReport(state.transactions, month, expenseRange);
-  const defaults = expenseMonthBounds(month);
+  const defaults = calendarMonthBounds(month);
   const selection = report.error ? null : expenseReportSelection(report, expenseDetail);
   return `<article class="card stack">
     <h2 class="card-title">Expense report</h2>
@@ -2865,7 +2873,9 @@ function bindAccountEvents() {
   document.querySelector("#activityAccount").addEventListener("change", (event) => {
     selectedActivityAccountId = event.target.value;
     document.querySelector("#accountActivityList").innerHTML = renderAccountActivity(selectedActivityAccountId);
+    renderDailyBalanceHistory(selectedActivityAccountId);
   });
+  renderDailyBalanceHistory(selectedActivityAccountId);
 
   document.querySelectorAll("[data-bank-account-number]").forEach((form) => {
     const input = form.querySelector("input");
@@ -3370,6 +3380,225 @@ function renderAccountRow(account) {
       </div>
     </div>
   `;
+}
+
+function buildDailyBalanceHistory(ledger, account, month) {
+  const { start, end } = calendarMonthBounds(month);
+  const currency = account.currency || ledger.settings.currency;
+  const groups = new Map();
+  const groupKey = (documentId, statementId) => JSON.stringify([documentId, statementId]);
+  for (const batch of ledger.importBatches || []) {
+    const profile = batch.source?.profile;
+    if (batch.kind !== "statement" || batch.source?.extractionMethod !== "pdf_text" ||
+        !["hdfc-bank-columns-v1", "icici-savings-columns-v1", "icici-savings-mode-columns-v1"].includes(profile)) continue;
+    for (const section of batch.statements) {
+      if (section.accountId !== account.id || section.account.currency !== currency) continue;
+      // Older HDFC statements can omit an explicit account type.
+      if (section.account.kind !== "savings" &&
+          !(profile === "hdfc-bank-columns-v1" && section.account.kind === "unknown" && account.categoryId === "acctcat_savings")) continue;
+      const key = groupKey(batch.documentId, section.statementId);
+      if (!groups.has(key)) groups.set(key, { sections: [], rows: new Map() });
+      groups.get(key).sections.push({ batch, section });
+    }
+  }
+
+  // Any retained bank movement can interrupt a carry, even if its profile cannot establish a closing balance.
+  const movements = new Map();
+  for (const observation of ledger.statementObservations || []) {
+    const row = observation.data;
+    if (observation.accountId !== account.id || row.currency !== currency) continue;
+    const date = row.postingDate || row.transactionDate;
+    if (!isCalendarDate(date)) continue;
+    if (date <= end && !movements.has(date)) movements.set(date, []);
+    groups.get(groupKey(observation.documentId, observation.statementId))?.rows.set(observation.id, { row, date });
+  }
+
+  const compareLocation = (a, b) => a.row.sourceLocation.page - b.row.sourceLocation.page ||
+    a.row.sourceLocation.row - b.row.sourceLocation.row;
+  for (const [key, group] of groups) {
+    const rows = [...group.rows.values()];
+    const complete = group.sections.filter(({ section }) => section.extraction.status === "complete" &&
+      section.extraction.excludedRows?.length === 0 && section.extraction.transactionRowCount === rows.length);
+    if (!complete.length || !rows.every(({ row }) => Number.isSafeInteger(row.sourceLocation?.page) &&
+        row.sourceLocation.page > 0 && Number.isSafeInteger(row.sourceLocation.row) && row.sourceLocation.row > 0)) continue;
+    rows.sort(compareLocation);
+    if (rows.some((item, index) => index && (rows[index - 1].date > item.date || compareLocation(rows[index - 1], item) === 0))) continue;
+
+    const windows = complete.filter(({ section }) => {
+      const { period, originalPeriod: original } = section;
+      return period.status === "user_confirmed" && original?.status === "extracted" &&
+        Number.isSafeInteger(original.evidence?.page) && original.evidence.page > 0 &&
+        [period.start, period.end, original.start, original.end].every(isCalendarDate) &&
+        rows.every(({ date }) => date >= original.start && date <= original.end);
+    }).map(entry => {
+      const { period, originalPeriod } = entry.section;
+      return { ...entry, start: period.start > originalPeriod.start ? period.start : originalPeriod.start,
+        end: period.end < originalPeriod.end ? period.end : originalPeriod.end };
+    });
+    for (const [index, { row, date }] of rows.entries()) {
+      if (date > end || rows[index + 1]?.date === date || !Number.isSafeInteger(row.runningBalanceMinor)) continue;
+      const window = windows.reduce((best, entry) => entry.start <= date && date <= entry.end &&
+        (!best || entry.end > best.end) ? entry : best, null);
+      const { batch, section } = window || complete[0];
+      movements.get(date).push({ key, date, amountMinor: row.runningBalanceMinor, status: "observed",
+        coverageEnd: window?.end, batchId: batch.id, institution: batch.institution, period: section.originalPeriod,
+        location: row.sourceLocation });
+    }
+  }
+
+  const monthDays = Array.from({ length: Number(end.slice(-2)) }, (_, index) => `${month}-${pad(index + 1)}`);
+  const daily = [];
+  let anchors = [];
+  for (const date of [...new Set([...movements.keys(), ...monthDays])].sort()) {
+    const observed = movements.get(date);
+    const observedKeys = new Set(observed?.map(item => item.key));
+    anchors = anchors.filter(item => item.coverageEnd >= date && !observedKeys.has(item.key));
+    const carried = anchors.map(item => ({ ...item, status: "carried" }));
+    // An overlapping statement's implied close can disagree with a direct reading.
+    // A known movement always ends the previous carry, including an unresolvable movement.
+    const candidates = observed ? (observed.length ? [...observed, ...carried] : []) : carried;
+    const conflict = new Set(candidates.map(item => item.amountMinor)).size > 1;
+    const evidence = conflict || !observed ? candidates : observed;
+    if (conflict || observed) anchors = conflict ? [] : observed.filter(item => item.coverageEnd);
+    if (date >= start) daily.push({ date, evidence, hasMovement: !!observed,
+      status: conflict ? "conflict" : (evidence[0]?.status || "unknown"),
+      amountMinor: conflict ? null : (evidence[0]?.amountMinor ?? null) });
+  }
+  return daily;
+}
+
+const balanceDayLabels = {
+  observed: "Observed",
+  carried: "Carried forward",
+  unknown: "Unknown",
+  conflict: "Conflicting evidence"
+};
+
+function renderDailyBalanceHistory(accountId) {
+  const panel = document.querySelector("#dailyBalanceHistory");
+  const account = findAccount(accountId) || state.accounts[0];
+  if (!account) {
+    panel.innerHTML = emptyState("Add an account to see its daily closing balances.");
+    return;
+  }
+  const month = state.settings.selectedMonth;
+  const days = buildDailyBalanceHistory(state, account, month);
+  const firstEvidence = days.findIndex(day => day.status !== "unknown");
+  if (firstEvidence < 0) {
+    panel.innerHTML = emptyState(`No verified daily balances for ${monthLabel(month)}. Select another month or import a supported savings statement.`);
+    return;
+  }
+
+  const currency = account.currency || state.settings.currency;
+  const exponent = window.ManimanStatement.currencyExponent(currency);
+  const money = new Intl.NumberFormat(currency === "INR" ? "en-IN" : undefined, { style: "currency", currency,
+    minimumFractionDigits: exponent, maximumFractionDigits: exponent });
+  const formatBalance = amount => {
+    if (!exponent) return money.format(amount);
+    const digits = String(Math.abs(amount)).padStart(exponent + 1, "0");
+    return money.format(`${amount < 0 ? "-" : ""}${digits.slice(0, -exponent)}.${digits.slice(-exponent)}`);
+  };
+  const balances = days.filter(day => day.amountMinor !== null).map(day => day.amountMinor);
+  const min = Math.min(...balances);
+  const max = Math.max(...balances);
+  const height = amount => max === min ? 0.5 : (max - amount) / (max - min);
+  const hasValue = day => day?.amountMinor != null;
+  const marker = status => `<span class="balance-marker" data-status="${status}" aria-hidden="true"></span>`;
+  const lines = { observed: "", carried: "" };
+  days.forEach((day, index) => {
+    const previous = days[index - 1];
+    if (!hasValue(day) || !hasValue(previous)) return;
+    const status = day.status === "carried" ? "carried" : "observed";
+    lines[status] += `M${index - 0.5},${height(previous.amountMinor) * 100}H${index + 0.5}V${height(day.amountMinor) * 100} `;
+  });
+  panel.innerHTML = `
+    <div class="balance-chart-header">
+      <p class="muted" id="balanceChartMonth">${monthLabel(month)}</p>
+      <div class="balance-chart-legend">${Object.entries(balanceDayLabels).map(([status, label]) =>
+        `<span>${marker(status)}${label}</span>`).join("")}</div>
+    </div>
+    <div class="balance-chart">
+      <div class="balance-chart-axis" aria-hidden="true">
+        ${balances.length ? max === min ? `<span class="balance-axis-flat">${formatBalance(max)}</span>`
+          : `<span>${formatBalance(max)}</span><span>${formatBalance(min)}</span>` : ""}
+      </div>
+      <div class="balance-chart-scroll" role="group" aria-labelledby="dailyBalanceTitle balanceChartMonth" aria-describedby="balanceChartKeys">
+        <div class="balance-chart-track" style="--chart-points:${days.length}">
+          <svg class="balance-chart-line" viewBox="0 0 ${days.length} 100" preserveAspectRatio="none" aria-hidden="true">
+            ${balances.length ? `<path class="balance-chart-grid" vector-effect="non-scaling-stroke"
+              d="${(min === max ? [50] : min < 0 && max > 0 ? [0, height(0) * 100, 100] : [0, 100])
+                .map(y => `M0,${y}H${days.length}`).join(" ")}"></path>` : ""}
+            ${Object.entries(lines).map(([status, path]) => `<path data-status="${status}" vector-effect="non-scaling-stroke" d="${path}"></path>`).join("")}
+          </svg>
+          ${days.map((day, index) => {
+            const label = [formatDate(day.date), balanceDayLabels[day.status], hasValue(day) ? formatBalance(day.amountMinor) : ""].filter(Boolean).join(" · ");
+            return `<button class="balance-chart-day" type="button" aria-pressed="false" tabindex="-1"
+                aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">
+              <span class="balance-chart-slot" aria-hidden="true">
+                ${hasValue(day) ? `<span class="balance-chart-value" style="--point-y:${height(day.amountMinor)}">${marker(day.status)}</span>` : ""}
+              </span>
+              <span class="balance-chart-tick" aria-hidden="true">
+                ${!hasValue(day) ? marker(day.status) : ""}
+                <span>${index % 5 === 0 || index === days.length - 1 ? index + 1 : ""}</span>
+              </span>
+            </button>`;
+          }).join("")}
+        </div>
+      </div>
+    </div>
+    <p class="muted balance-chart-help" id="balanceChartKeys">Select a day for evidence. Use the arrow keys to move between days.<span class="balance-chart-swipe"> Swipe the chart for more dates.</span></p>
+    <div class="balance-chart-detail" aria-live="polite"></div>`;
+
+  const scroll = panel.querySelector(".balance-chart-scroll");
+  const buttons = [...panel.querySelectorAll(".balance-chart-day")];
+  const detail = panel.querySelector(".balance-chart-detail");
+  let selected = firstEvidence;
+  const selectDay = (index, focus = false) => {
+    const previous = buttons[selected];
+    previous.tabIndex = -1;
+    previous.setAttribute("aria-pressed", "false");
+    const button = buttons[index];
+    button.tabIndex = 0;
+    button.setAttribute("aria-pressed", "true");
+    selected = index;
+    detail.innerHTML = renderDailyBalanceEvidence(days[index], formatBalance);
+    if (focus) button.focus({ preventScroll: true });
+    if (button.offsetLeft < scroll.scrollLeft) scroll.scrollLeft = button.offsetLeft;
+    else if (button.offsetLeft + button.offsetWidth > scroll.scrollLeft + scroll.clientWidth) {
+      scroll.scrollLeft = button.offsetLeft + button.offsetWidth - scroll.clientWidth;
+    }
+  };
+  buttons.forEach((button, index) => {
+    button.addEventListener("click", () => selectDay(index, true));
+    button.addEventListener("keydown", event => {
+      const target = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: days.length - 1 }[event.key];
+      if (target === undefined) return;
+      event.preventDefault();
+      selectDay(Math.max(0, Math.min(days.length - 1, target)), true);
+    });
+  });
+  selectDay(selected);
+}
+
+function renderDailyBalanceEvidence(day, formatBalance) {
+  const note = {
+    observed: "",
+    carried: "No transactions on this date within the verified statement period.",
+    unknown: day.hasMovement ? "A posted movement has no reliable closing balance." : "No verified closing balance is available for this date.",
+    conflict: "The statements imply different closing balances for this date."
+  }[day.status];
+  return `<p class="row-title">${formatDate(day.date)} · ${balanceDayLabels[day.status]}
+    ${day.amountMinor === null ? "" : `<span class="amount">${formatBalance(day.amountMinor)}</span>`}</p>
+    ${note ? `<p class="muted">${note}</p>` : ""}
+    ${day.evidence.length ? `<ul class="balance-source-list">${day.evidence.map(item => {
+      const period = item.period;
+      const range = isCalendarDate(period?.start) && isCalendarDate(period?.end) ?
+        ` · ${formatDate(period.start)} – ${formatDate(period.end)}` : "";
+      const carried = item.status === "carried" ? ` · From ${formatDate(item.date)}` : "";
+      return `<li>${day.status === "conflict" ? `<strong>${formatBalance(item.amountMinor)}</strong> · ` : ""}
+        ${escapeHtml(item.institution || "Statement")}${range} · Ref ${escapeHtml(item.batchId.slice(-8))} · PDF page ${item.location.page},
+        extracted row ${item.location.row}${carried}</li>`;
+    }).join("")}</ul>` : ""}`;
 }
 
 function renderAccountActivity(accountId) {
