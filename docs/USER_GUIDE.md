@@ -128,15 +128,15 @@ Unknown account or period information can be confirmed by you. Failed or partial
 
 Count a financial event once while retaining its source evidence.
 
-1. For each preview row, choose its confirmed treatment: a new expense, new income, transfer to another owned account, or a link to an existing transaction.
+1. Choose a treatment for each preview row. Pick a category for a new Expense or Income, or use its default. Transfers and links keep their own treatment controls.
 2. Review suggested links between owned accounts. Supported narration IDs can match the opposite movement when the amount and currency agree and the bank dates are within three days. Confirm a link only when it is the same event. You can also choose an existing manual entry explicitly.
 3. For an owned-account transfer, select the receiver for a debit or the sender for a credit. If you own the missing account, choose Create owned account. Reuse its draft on other rows and save it with the reviewed transfers. Review credit-card repayments, refunds, lending and split recoveries individually rather than treating all credits as income.
-4. Use the debit/credit bulk actions only after checking exceptions. Move through every page with the arrow icons. Inspect warnings. Compare the current checkpoint, the statement closing balance and the projected balance. Select a closing balance to use it as a checkpoint.
-5. Edit the transaction description if needed, tick the completed-review checkbox, and select Save reviewed statement to encrypted vault. Check the saved, linked and skipped counts.
+4. Turn on Smart grouping to review rows with the same counterparty or similar wording. Check the suggested group, deselect any exceptions, then stage a treatment, category or tag for the selected rows. Use Undo last group change to reverse the most recent staged action.
+5. Review each page, the warnings and projected balances. Edit descriptions if needed, tick the completed-review checkbox, and save to the encrypted vault. Check the saved, linked and skipped counts.
 
 A new transaction starts with a masked copy of its statement narration as the editable description. The original narration remains inside the encrypted source evidence. Expand Narration details to inspect extracted fields. Linking preserves the existing transaction description.
 
-If both sides were saved as separate entries, open Transactions → Review duplicate transfers. Compare the two source dates and the proposed surviving transfer before choosing Merge pair. Reimporting the same evidence skips rows that are already present.
+Groups are review suggestions. Staged choices stay with their rows when you turn grouping off. Each source row is still imported individually. If both transfer sides were saved separately, open Transactions → Review duplicate transfers and compare the dates and proposed survivor before merging.
 
 ## Delete a statement import
 
