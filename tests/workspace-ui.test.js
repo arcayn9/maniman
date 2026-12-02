@@ -341,3 +341,29 @@ test("expense reporting uses inclusive calendar ranges and reconciles every dril
   app.evaluate('expenseRange.start = "2024-03-01";');
   assert.doesNotMatch(app.call("renderStats"), /travel transactions/);
 });
+
+test("expense charts keep transactions behind a selection and paginate drill-down", () => {
+  const app = harness();
+  const value = JSON.parse(JSON.stringify(app.getState()));
+  value.transactions = Array.from({ length: 11 }, (_, index) => transaction(`chart-${index}`, {
+    date: `2026-10-${String(index + 1).padStart(2, "0")}`,
+    description: `Synthetic ride ${index}`, category: "Transport", tags: ["travel"], amount: 100
+  }));
+  app.setState(value);
+  const initial = app.call("renderStats");
+  assert.match(initial, /role="region" aria-label="Daily spending chart"/);
+  assert.match(initial, /aria-label="Oct 1, 2026 · [^"]+1 expense"/);
+  assert.equal((initial.match(/class="expense-chart-point"/g) || []).length, 31);
+  assert.doesNotMatch(initial, /id="expenseDetail"|data-edit-transaction=/);
+
+  app.evaluate('expenseDetail = { id: JSON.stringify(["tag", "travel"]), start: "2026-10-01", end: "2026-10-31", page: 0 };');
+  const first = app.call("renderStats");
+  assert.match(first, /travel transactions/);
+  assert.match(first, /1–8 of 11/);
+  assert.equal((first.match(/data-edit-transaction=/g) || []).length, 8);
+  app.evaluate("expenseDetail.page = 1;");
+  const second = app.call("renderStats");
+  assert.match(second, /9–11 of 11/);
+  assert.equal((second.match(/data-edit-transaction=/g) || []).length, 3);
+  assert.match(second, /1,100[^<]* · 11 expenses/);
+});
