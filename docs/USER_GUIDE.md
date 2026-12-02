@@ -134,16 +134,16 @@ Count a financial event once while retaining its source evidence.
 
 For supported HDFC statements, expand Narration details to check and optionally confirm individual fields. To see saved narration details, open the transaction editor. Reimporting the same source observations does not create another copy of those rows. Cross-source matching remains user reviewed; automatic fuzzy reconciliation and richer refund/loan purposes are not yet implemented. New statement income is not assumed to be Salary.
 
-## Undo a statement import
+## Delete a statement import
 
-Remove one batch's evidence without discarding independently supported edits.
+Remove a statement's evidence and choose which ledger entries and checkpoints to retain.
 
 1. Export an encrypted backup if you may need this batch again.
-2. Open Imports & review and find the batch in Recent statement imports. The latest five batches are shown.
-3. Select the curved-arrow Undo statement import action only when you intend to remove that batch. It acts immediately.
-4. Review Transactions, Accounts and Statement coverage after the operation.
+2. Open Settings → Data → Imported statements. Find the import by account and statement period, then select Delete import.
+3. Choose whether to keep all transactions or remove untouched entries created solely by that statement. For each affected checkpoint, choose whether to remove it or keep it as manual.
+4. Review the warning, entries and projected balances, then select Delete import to confirm.
 
-Undo removes that batch's evidence and its exclusively supported untouched transactions/checkpoints. Manually edited transactions or transactions supported by other evidence are retained. The source file on your computer is unchanged; this is not a general transaction-deletion undo.
+Deleting a statement retains accounts, account numbers, confirmed mappings, manually edited entries and entries backed by another statement. The deleted import's coverage and daily balance evidence are removed from the vault. The original file stays on your computer.
 
 ## Import text, CSV or a transaction-list JSON file
 

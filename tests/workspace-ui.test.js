@@ -91,6 +91,36 @@ test("Imports is a valid persisted route and survives backup normalization", () 
   assert.equal(restored.settings.lastView, "imports");
 });
 
+test("statement deletion is available only in Settings and older batches are reachable", () => {
+  const app = harness();
+  const ledger = app.getState();
+  ledger.importBatches = Array.from({ length: 6 }, (_, i) => ({
+    id: `import-${i}`, kind: "statement", institution: "Sample <Bank>", createdAt: "2026-10-06T12:00:00Z",
+    observationIds: [], statements: [{ accountId: "main", period: { start: "2026-10-01", end: "2026-10-31" } }]
+  }));
+  const history = app.call("renderStatementImportHistory");
+  assert.doesNotMatch(history, /Delete import|data-delete-statement|data-undo-statement/);
+  const settings = app.call("renderSettings");
+  assert.match(settings, /id="manageImportedStatements"/);
+  assert.match(settings, /data-delete-statement="import-0"/);
+  assert.match(settings, /Sample &lt;Bank&gt;/);
+  assert.match(settings, /id="statementRemovalDialog"/);
+});
+
+test("deleting a ledger transaction requires warning confirmation before mutation", () => {
+  const app = harness();
+  app.getState().transactions = [transaction("example")];
+  app.evaluate("render = () => {}");
+  let warning;
+  app.context.confirm = text => { warning = text; return false; };
+  app.call("deleteTransaction", "example");
+  assert.match(warning, /Warning.*Delete transaction/);
+  assert.equal(app.getState().transactions.length, 1);
+  app.context.confirm = () => true;
+  app.call("deleteTransaction", "example");
+  assert.equal(app.getState().transactions.length, 0);
+});
+
 test("a pending upload keeps its selected account and checkpoint settings when the user navigates away", () => {
   const app = harness(); prepareImportsDOM(app);
   let uploaded;

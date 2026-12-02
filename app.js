@@ -2038,8 +2038,12 @@ function renderSettings() {
           <input id="settingsImportFile" class="sr-only" type="file" accept="application/json,.json">
           <button id="freshStartBtn" class="button ghost" type="button">Start fresh</button>
           <button id="demoResetBtn" class="button ghost" type="button">Restore starter data</button>
+          <details id="manageImportedStatements" class="format-help"><summary>Imported statements</summary>
+            ${renderStatementImportHistory({ manage: true })}
+          </details>
         </div>
       </article>
+      <dialog id="statementRemovalDialog" class="statement-removal-dialog" aria-labelledby="statementRemovalTitle"></dialog>
 
       <article class="card">
         <div class="card-header">
@@ -2393,13 +2397,15 @@ function bindLabelManager() {
     const add = button.dataset.changeLabel === "add";
     const changed = changeTransactionLabels(next, labelId, eligible, add);
     if (!changed.length) return showToast("No selected transactions need that tag change.");
+    if (!add && !confirmDestructiveAction("Remove tag from transactions?", `The tag will be removed from ${changed.length} selected entries.`)) return;
     saveLabelChange(next, () => { lastLabelEdit = { labelId, changed, add }; },
       `Updated tags on ${changed.length} transactions.`);
   }));
   document.querySelector("#undoLabelEdit")?.addEventListener("click", () => {
     const { labelId, changed, add } = lastLabelEdit;
     const next = JSON.parse(JSON.stringify(state));
-    changeTransactionLabels(next, labelId, new Set(changed), !add);
+    const affected = changeTransactionLabels(next, labelId, new Set(changed), !add);
+    if (add && affected.length && !confirmDestructiveAction("Undo tag changes?", `This removes the tag from ${affected.length} entries.`)) return;
     saveLabelChange(next, () => { lastLabelEdit = null; }, "Bulk tag change undone.");
   });
   document.querySelector("#saveLabelRule")?.addEventListener("click", () => {
@@ -2896,7 +2902,9 @@ function bindAccountEvents() {
       if (number) return saveNumber(number);
       showToast("Enter the new bank account number.");
     });
-    form.querySelector("[data-remove-bank-number]")?.addEventListener("click", () => saveNumber(""));
+    form.querySelector("[data-remove-bank-number]")?.addEventListener("click", () => {
+      if (confirmDestructiveAction("Remove bank account number?", "Transfer suggestions may no longer recognize this account.")) saveNumber("");
+    });
     form.closest("details").addEventListener("toggle", event => {
       if (!event.currentTarget.open) input.value = "";
     });
@@ -2905,15 +2913,20 @@ function bindAccountEvents() {
   document.querySelectorAll("[data-delete-account]").forEach((button) => {
     button.addEventListener("click", () => {
       const accountId = button.dataset.deleteAccount;
-      if (state.transactions.some((tx) => tx.accountId === accountId || tx.toAccountId === accountId) || state.bills.some((bill) => bill.accountId === accountId)) {
-        showToast("Move linked entries or bills before deleting this account.");
+      if (state.transactions.some((tx) => tx.accountId === accountId || tx.toAccountId === accountId) ||
+          state.bills.some((bill) => bill.accountId === accountId) ||
+          state.statementObservations.some(item => item.accountId === accountId) ||
+          state.importBatches.some(batch => batch.kind === "statement" && batch.statements.some(section => section.accountId === accountId))) {
+        showToast("Clear linked entries, bills or statement imports before deleting this account.");
         return;
       }
       if (state.accounts.length <= 1) {
         showToast("Keep at least one account.");
         return;
       }
+      if (!confirmDestructiveAction("Delete account?", "Its saved balances, account number and account mappings will also be removed.")) return;
       state.accounts = state.accounts.filter((account) => account.id !== accountId);
+      state.statementMappings = state.statementMappings.filter(item => item.accountId !== accountId);
       selectedActivityAccountId = state.accounts[0]?.id || "";
       saveState();
       render();
@@ -2922,6 +2935,7 @@ function bindAccountEvents() {
 
   document.querySelectorAll("[data-delete-checkpoint]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (!confirmDestructiveAction("Remove balance checkpoint?", "This can change the current balance for this account.")) return;
       const removed = removeBalanceCheckpoint(button.dataset.checkpointAccount, button.dataset.deleteCheckpoint);
       if (!removed) {
         showToast("Checkpoint was not found.");
@@ -2982,6 +2996,7 @@ function bindGoalEvents() {
 
   document.querySelectorAll("[data-delete-goal]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (!confirmDestructiveAction("Delete goal?", "The goal and its recorded progress will be removed.")) return;
       state.goals = state.goals.filter((goal) => goal.id !== button.dataset.deleteGoal);
       saveState();
       render();
@@ -3013,6 +3028,7 @@ function bindBillEvents() {
   document.querySelectorAll("[data-delete-bill]").forEach((button) => {
     button.addEventListener("click", () => {
       const billId = button.dataset.deleteBill;
+      if (!confirmDestructiveAction("Delete bill?", "The bill and all its linked payment entries will be removed.")) return;
       state.bills = state.bills.filter((bill) => bill.id !== billId);
       state.transactions = state.transactions.filter((tx) => tx.billId !== billId);
       saveState();
@@ -3040,9 +3056,12 @@ function bindSettingsEvents() {
   document.querySelector("#settingsExportBtn").addEventListener("click", exportData);
   document.querySelector("#settingsImportFile").addEventListener("change", importData);
   bindCloudSettingsEvents();
+  document.querySelectorAll("[data-delete-statement]").forEach(button => button.addEventListener("click", () => {
+    openStatementRemoval(button.dataset.deleteStatement);
+  }));
 
   document.querySelector("#freshStartBtn").addEventListener("click", () => {
-    if (!window.confirm("Start fresh and replace the current local data?")) return;
+    if (!confirmDestructiveAction("Start fresh?", "This replaces the current vault data with an empty ledger. Export an encrypted backup first if you want to keep it.")) return;
     state = createBlankState();
     activeView = "dashboard";
     selectedActivityAccountId = state.accounts[0]?.id || "";
@@ -3051,7 +3070,7 @@ function bindSettingsEvents() {
   });
 
   document.querySelector("#demoResetBtn").addEventListener("click", () => {
-    if (!window.confirm("Restore starter data and replace the current local data?")) return;
+    if (!confirmDestructiveAction("Restore starter data?", "This replaces the current vault data with sample entries. Export an encrypted backup first if you want to keep it.")) return;
     state = createStarterState();
     activeView = "dashboard";
     selectedActivityAccountId = state.accounts[0]?.id || "";
@@ -4245,10 +4264,18 @@ function renderStatementImportPreview() {
   </article>`;
 }
 
-function renderStatementImportHistory() {
-  const batches = (state.importBatches || []).filter((batch) => batch.kind === "statement").slice(-5).reverse();
-  if (!batches.length) return "";
-  return `<article class="card"><h2 class="card-title">Recent statement imports</h2><p class="muted">Undo removes this batch's evidence. Transactions with other evidence or later edits are retained.</p>${batches.map((batch) => `<div class="statement-batch"><div><strong>${escapeHtml(batch.institution)}</strong><br><span class="muted">${escapeHtml(batch.createdAt.slice(0, 10))} · ${batch.observationIds.length} source rows</span></div><button type="button" class="button ghost small icon" data-undo-statement="${escapeHtml(batch.id)}" aria-label="Undo statement import" title="Undo statement import">${actionIcon("rotate-ccw")}</button></div>`).join("")}</article>`;
+function renderStatementImportHistory({ manage = false } = {}) {
+  const batches = (state.importBatches || []).filter(batch => batch.kind === "statement").reverse();
+  if (!batches.length) return manage ? '<p class="muted">No statement imports yet.</p>' : "";
+  const rows = (manage ? batches : batches.slice(0, 5)).map(batch => `<div class="statement-batch">
+    <div><strong>${escapeHtml(batch.institution)}</strong><br>
+      ${batch.statements.map(section => `<span class="muted">${escapeHtml(findAccount(section.accountId)?.name || "Account")}
+        · ${escapeHtml(section.period.start)} – ${escapeHtml(section.period.end)}</span><br>`).join("")}
+      <span class="muted">${escapeHtml(batch.createdAt.slice(0, 10))} · ${batch.observationIds.length} source rows</span></div>
+    ${manage ? `<button type="button" class="button ghost small statement-delete-trigger" data-delete-statement="${escapeHtml(batch.id)}"
+      aria-label="Delete statement import from ${escapeHtml(batch.institution)} on ${escapeHtml(batch.createdAt.slice(0, 10))}">Delete import</button>` : ""}
+  </div>`).join("");
+  return manage ? rows : `<article class="card"><h2 class="card-title">Recent statement imports</h2>${rows}</article>`;
 }
 
 function invalidateStatementReview(pending) {
@@ -4408,22 +4435,6 @@ function bindStatementImportEvents() {
     invalidateStatementReview(pending);
   }));
   document.querySelector("#statementCommitBtn")?.addEventListener("click", commitPendingStatementImport);
-  document.querySelectorAll("[data-undo-statement]").forEach((button) => button.addEventListener("click", async () => {
-    if (!window.ManimanSecureStorage?.isUnlocked()) return showToast("Unlock the encrypted vault before undoing an import.");
-    const next = undoStatementImportBatch(state, button.dataset.undoStatement);
-    const owner = window.ManimanSecureStorage.namespace();
-    setVaultOperationBusy(true);
-    try {
-      await window.ManimanSecureStorage.save(next);
-      if (!window.ManimanSecureStorage.isUnlocked() || owner !== window.ManimanSecureStorage.namespace()) return;
-      state = next;
-      render();
-      syncEncryptedState();
-      showToast("Import evidence removed. Other evidence and edited transactions were retained.");
-    } catch (error) {
-      showToast("Could not save the undo. The current ledger is unchanged.");
-    } finally { setVaultOperationBusy(false); }
-  }));
 }
 
 function statementCategoryForKind(kind, categories) {
@@ -4529,7 +4540,6 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
             other = normalizeAccounts([candidate], next.accountCategories)[0];
             next.accounts.push(other);
             batch.createdAccountIds.push(other.id);
-            (batch.transferAccountSnapshots ||= {})[other.id] = stableStatementStringify(other);
           }
           if (!other || other.id === account.id || other.currency && other.currency !== row.currency) return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: choose a different owned account with the same currency for this transfer.`);
           const opposite = statementOppositeTransferMatches(row, account.id, currentState);
@@ -4595,45 +4605,186 @@ function stableStatementStringify(value) {
   return JSON.stringify(value);
 }
 
-function undoStatementImportBatch(currentState, batchId) {
+function hasOtherCheckpointSource(checkpoint, batchId, batches) {
+  return (checkpoint.statementBatchIds || []).some(id => id !== batchId && batches.has(id));
+}
+
+function undoStatementImportBatch(currentState, batchId, { keepTransactions = false, keepCheckpoints = [] } = {}) {
   const next = JSON.parse(JSON.stringify(currentState));
   const batch = (next.importBatches || []).find((item) => item.id === batchId && item.kind === "statement");
   if (!batch) return next;
+  next.importBatches = next.importBatches.filter(item => item.id !== batchId);
+  const remainingBatches = new Set(next.importBatches.filter(item => item.kind === "statement").map(item => item.id));
   const observationsToRemove = new Set(batch.observationIds);
-  next.statementObservations = (next.statementObservations || []).filter((item) => !observationsToRemove.has(item.id));
+  const affectedTransactions = new Set(batch.createdTransactionIds);
+  const stillSupported = new Set();
+  next.statementObservations = (next.statementObservations || []).filter(item => {
+    if (item.importBatchId === batchId || observationsToRemove.has(item.id)) {
+      observationsToRemove.add(item.id);
+      affectedTransactions.add(item.transactionId);
+      return false;
+    }
+    stillSupported.add(item.transactionId);
+    return true;
+  });
   next.transactions = next.transactions.filter((transaction) => {
-    transaction.statementEvidence = (transaction.statementEvidence || []).filter((id) => !observationsToRemove.has(id));
+    const evidence = transaction.statementEvidence || [];
+    if (!affectedTransactions.has(transaction.id) && !evidence.some(id => observationsToRemove.has(id))) return true;
+    transaction.statementEvidence = evidence.filter(id => !observationsToRemove.has(id));
     const createdByStatement = transaction.statementOrigin || batch.createdTransactionIds.includes(transaction.id);
-    if (!createdByStatement || transaction.statementEvidence.length) return true;
+    if (stillSupported.has(transaction.id)) return true;
     const snapshot = transaction.statementOrigin?.snapshot || batch.transactionSnapshots?.[transaction.id];
-    const unedited = snapshot === statementTransactionSnapshot(transaction);
-    if (!unedited) { transaction.importBatchId = ""; transaction.statementOrigin = null; }
-    return !unedited;
+    if (!keepTransactions && createdByStatement && snapshot === statementTransactionSnapshot(transaction)) return false;
+    if (createdByStatement || transaction.importBatchId === batchId) {
+      transaction.importBatchId = "";
+      transaction.statementOrigin = null;
+    }
+    return true;
   });
-  next.accounts.forEach((account) => {
-    account.balanceCheckpoints = (account.balanceCheckpoints || []).filter((item) => {
-      if (!batch.checkpointIds.includes(item.id)) return true;
-      item.statementBatchIds = (item.statementBatchIds || []).filter((id) => id !== batchId);
-      return !item.statementOwned || item.statementBatchIds.length > 0;
+  const batchCheckpoints = new Set(batch.checkpointIds);
+  const kept = new Set(keepCheckpoints);
+  next.accounts.forEach(account => {
+    account.balanceCheckpoints = (account.balanceCheckpoints || []).filter(checkpoint => {
+      if (!batchCheckpoints.has(checkpoint.id) && !checkpoint.statementBatchIds?.includes(batchId)) return true;
+      const shared = hasOtherCheckpointSource(checkpoint, batchId, remainingBatches);
+      checkpoint.statementBatchIds = (checkpoint.statementBatchIds || []).filter(id => remainingBatches.has(id));
+      if (checkpoint.importBatchId === batchId) checkpoint.importBatchId = checkpoint.statementBatchIds[0] || "";
+      if (!checkpoint.statementOwned || shared) return true;
+      if (!kept.has(checkpoint.id)) return false;
+      checkpoint.source = "manual";
+      checkpoint.importBatchId = "";
+      checkpoint.note = "Retained from a deleted statement import";
+      checkpoint.statementOwned = false;
+      return true;
     });
   });
-  next.statementMappings = (next.statementMappings || []).filter((item) => item.importBatchId !== batchId || next.statementObservations.some((observation) => observation.accountId === item.accountId));
-  next.importBatches = next.importBatches.filter((item) => item.id !== batchId);
-  if (batch.transferAccountSnapshots) {
-    const referenced = new Set([
-      ...next.transactions.flatMap(item => [item.accountId, item.toAccountId]),
-      ...(next.bills || []).map(item => item.accountId),
-      ...next.statementObservations.map(item => item.accountId),
-      ...next.statementMappings.map(item => item.accountId),
-      ...next.importBatches.flatMap(item => [...(item.createdAccountIds || []), ...(item.statements || []).map(section => section.accountId)])
-    ]);
-    next.accounts = next.accounts.filter(account => {
-      if (!Object.hasOwn(batch.transferAccountSnapshots, account.id) || referenced.has(account.id)) return true;
-      const normalized = normalizeAccounts([account], next.accountCategories)[0];
-      return stableStatementStringify(normalized) !== batch.transferAccountSnapshots[account.id];
-    });
-  }
+  next.statementMappings?.forEach(mapping => {
+    if (mapping.importBatchId === batchId) delete mapping.importBatchId;
+  });
   return next;
+}
+
+function openStatementRemoval(batchId) {
+  if (!window.ManimanSecureStorage?.isUnlocked() || vaultOperationDepth) return;
+  const dialog = document.querySelector("#statementRemovalDialog");
+  const ledger = state;
+  const owner = captureVaultContext();
+  const batch = ledger.importBatches.find(item => item.kind === "statement" && item.id === batchId);
+  if (!batch || dialog.open) return;
+  const batchIds = new Set(ledger.importBatches.filter(item => item.kind === "statement").map(item => item.id));
+  const checkpoints = ledger.accounts.flatMap(account => account.balanceCheckpoints.filter(checkpoint =>
+    checkpoint.statementOwned && (batch.checkpointIds.includes(checkpoint.id) || checkpoint.statementBatchIds?.includes(batchId)) &&
+    !hasOtherCheckpointSource(checkpoint, batchId, batchIds)
+  ).map(checkpoint => ({ account, checkpoint })));
+  const transactionName = "transactions";
+  const checkpointName = index => `checkpoint-${index}`;
+  dialog.innerHTML = `<form class="stack">
+    <h2 class="card-title" id="statementRemovalTitle">Delete statement import</h2>
+    <p class="statement-removal-warning"><strong>Warning.</strong> This removes ${escapeHtml(batch.institution)} statement evidence from your vault,
+      including its coverage and daily balance history. Accounts and saved account numbers are retained.</p>
+    <fieldset>
+      <legend>Transactions</legend>
+      <label><input type="radio" name="${transactionName}" value="keep" required> Keep all transactions</label>
+      <label><input type="radio" name="${transactionName}" value="remove"> Remove untouched transactions supported only by this statement</label>
+    </fieldset>
+    ${checkpoints.map(({ account, checkpoint }, index) => `<fieldset>
+      <legend>${escapeHtml(account.name)} · ${escapeHtml(checkpointLabel(checkpoint))}</legend>
+      <label><input type="radio" name="${checkpointName(index)}" value="keep" required> Keep as a manual checkpoint</label>
+      <label><input type="radio" name="${checkpointName(index)}" value="remove"> Remove checkpoint</label>
+    </fieldset>`).join("")}
+    <div data-removal-preview></div>
+    <p class="statement-error" role="alert" hidden></p>
+    <div class="row-actions">
+      <button class="button ghost" type="button" data-removal-cancel autofocus>Cancel</button>
+      <button class="button statement-delete-confirm" type="submit" disabled>Delete import</button>
+    </div>
+  </form>`;
+  const form = dialog.querySelector("form");
+  const preview = form.querySelector("[data-removal-preview]");
+  const feedback = form.querySelector("[role=alert]");
+  const submit = form.querySelector("[type=submit]");
+  const cancel = form.querySelector("[data-removal-cancel]");
+  let saving = false;
+  const project = () => {
+    const fields = new FormData(form);
+    const decided = name => ["keep", "remove"].includes(fields.get(name));
+    if (!decided(transactionName) || checkpoints.some((_, index) => !decided(checkpointName(index)))) return null;
+    return undoStatementImportBatch(ledger, batchId, {
+      keepTransactions: fields.get(transactionName) === "keep",
+      keepCheckpoints: checkpoints.filter((_, index) => fields.get(checkpointName(index)) === "keep").map(item => item.checkpoint.id)
+    });
+  };
+  const updatePreview = () => {
+    const next = project();
+    submit.disabled = !next;
+    preview.innerHTML = next ? renderStatementRemovalImpact(ledger, next, batch, checkpoints)
+      : '<p class="muted">Choose what to keep to see the projected balances.</p>';
+  };
+  updatePreview();
+  form.addEventListener("change", updatePreview);
+  cancel.addEventListener("click", () => dialog.close());
+  dialog.oncancel = event => { if (saving) event.preventDefault(); };
+  dialog.onclose = () => { if (!dialog.open) dialog.replaceChildren(); };
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (saving || vaultOperationDepth || !vaultContextMatches(owner)) return;
+    if (state !== ledger) {
+      feedback.hidden = false;
+      feedback.textContent = "Vault data changed. Close the confirmation and reopen it to review the new impact.";
+      return;
+    }
+    const next = project();
+    if (!next) return;
+    saving = true;
+    feedback.hidden = true;
+    for (const control of form.elements) control.disabled = true;
+    setVaultOperationBusy(true);
+    try {
+      await window.ManimanSecureStorage.save(next);
+    } catch (_) {
+      if (!vaultContextMatches(owner)) return;
+      feedback.hidden = false;
+      feedback.textContent = "The import could not be deleted. Your vault data is unchanged. Try again.";
+      return;
+    } finally {
+      saving = false;
+      for (const control of form.elements) control.disabled = false;
+      setVaultOperationBusy(false);
+    }
+    if (!vaultContextMatches(owner)) return;
+    state = next;
+    dialog.close();
+    render();
+    const controls = document.querySelector("#manageImportedStatements");
+    controls.open = true;
+    controls.querySelector("summary").focus();
+    void syncEncryptedState();
+    showToast("Statement import deleted. Accounts retained.");
+  });
+  dialog.showModal();
+}
+
+function renderStatementRemovalImpact(before, after, batch, checkpoints) {
+  const retained = new Set(after.transactions.map(tx => tx.id));
+  const removed = before.transactions.filter(tx => !retained.has(tx.id));
+  const accounts = new Set([
+    ...batch.statements.map(section => section.accountId),
+    ...checkpoints.map(item => item.account.id),
+    ...removed.flatMap(tx => [tx.accountId, tx.toAccountId])
+  ]);
+  const affected = before.accounts.filter(account => accounts.has(account.id));
+  const remainingCheckpoints = new Set(after.accounts.flatMap(account => account.balanceCheckpoints.map(checkpoint => checkpoint.id)));
+  const removedCheckpoints = checkpoints.filter(item => !remainingCheckpoints.has(item.checkpoint.id)).length;
+  return `<p><strong>${removed.length} ${removed.length === 1 ? "transaction" : "transactions"} to delete</strong> ·
+    ${removedCheckpoints} ${removedCheckpoints === 1 ? "checkpoint" : "checkpoints"} to remove ·
+    ${checkpoints.length - removedCheckpoints} to retain as manual</p>
+    ${removed.length ? `<details class="format-help"><summary>View transactions to delete</summary>
+      <ul class="statement-removal-entries">${removed.map(tx =>
+        `<li>${formatDate(tx.date)} · ${escapeHtml(maskNarratedAccountNumbers(tx.description))} · ${formatMoney(tx.amount)}</li>`).join("")}</ul>
+    </details>` : ""}
+    ${affected.length ? `<p><strong>Projected current balances</strong></p>
+      <ul>${affected.map(account => `<li>${escapeHtml(account.name)} ·
+        ${formatAccountBalance(accountBalance(account.id, before))} → ${formatAccountBalance(accountBalance(account.id, after))}</li>`).join("")}</ul>` : ""}`;
 }
 
 function setVaultOperationBusy(busy) {
@@ -5043,8 +5194,13 @@ function cleanDescription(text, amount, account, category) {
   return titleCase(output || category);
 }
 
+function confirmDestructiveAction(action, consequence) {
+  return window.confirm(`Warning · ${action}\n\n${consequence}`);
+}
+
 function deleteTransaction(id) {
   const removed = state.transactions.find((tx) => tx.id === id);
+  if (!removed || !confirmDestructiveAction("Delete transaction?", "This entry will be removed from the ledger and its totals.")) return;
   state.transactions = state.transactions.filter((tx) => tx.id !== id);
   const removedCheckpoints = cleanupImportCheckpointsAfterDelete(removed);
   saveState();
@@ -5064,6 +5220,8 @@ function toggleBillPaid(id) {
 
   const month = state.settings.selectedMonth;
   if (isBillPaid(bill, month)) {
+    if (state.transactions.some(tx => tx.billId === bill.id && tx.date.startsWith(month)) &&
+        !confirmDestructiveAction("Mark bill unpaid?", "The linked payment entries for this month will be removed.")) return;
     bill.paidMonths = bill.paidMonths.filter((paidMonth) => paidMonth !== month);
     state.transactions = state.transactions.filter((tx) => !(tx.billId === bill.id && tx.date.startsWith(month)));
     showToast("Bill marked unpaid.");
@@ -5364,7 +5522,7 @@ function importData(event) {
         return;
       }
       const next = prepareBackupState(parsed);
-      if (!window.confirm(`Replace this vault's ledger with ${parsed.transactions.length} transactions from the selected legacy backup? Export an encrypted backup first if you need to preserve current data.`)) return;
+      if (!confirmDestructiveAction("Replace vault data?", `The selected legacy backup contains ${parsed.transactions.length} transactions. Export the current vault first if you want to keep it.`)) return;
       setVaultOperationBusy(true);
       operationStarted = true;
       await window.ManimanSecureStorage.save(next);
