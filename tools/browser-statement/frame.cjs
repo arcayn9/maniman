@@ -2,39 +2,7 @@
 
 const { LayoutError, limits, profiles, readStatement } = require("./layouts.cjs");
 const { validateStatementDocument } = require("../../lib/statement-contract.js");
-
-const identity = [1, 0, 0, 1, 0, 0];
-function matrixProduct(a, b) {
-  return [
-    a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
-    a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
-    a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]
-  ];
-}
-
-function pagePaths(operators, ops, height) {
-  const paths = [], stack = [];
-  let matrix = identity;
-  for (const [index, op] of operators.fnArray.entries()) {
-    const args = operators.argsArray[index];
-    if (op === ops.save) stack.push(matrix);
-    else if (op === ops.restore) matrix = stack.pop() || identity;
-    else if (op === ops.transform) matrix = matrixProduct(matrix, args);
-    else if (op === ops.constructPath && args?.[2]) {
-      // A diagonal transform would turn a bounding box into apparent grid lines.
-      if (Math.abs(matrix[1]) > 0.00001 || Math.abs(matrix[2]) > 0.00001) continue;
-      const [x1, y1, x2, y2] = args[2];
-      const x = [x1 * matrix[0] + matrix[4], x2 * matrix[0] + matrix[4]];
-      const y = [height - (y1 * matrix[3] + matrix[5]), height - (y2 * matrix[3] + matrix[5])];
-      if ([...x, ...y].every(Number.isFinite)) paths.push({
-        left: Math.min(...x), right: Math.max(...x), top: Math.min(...y), bottom: Math.max(...y),
-        fill: [ops.fill, ops.eoFill, ops.fillStroke, ops.eoFillStroke].includes(args[0])
-      });
-      if (paths.length > limits.paths) throw new LayoutError("PDF drawing geometry exceeds the local limit.");
-    }
-  }
-  return paths;
-}
+const { pagePaths } = require("./geometry.cjs");
 
 async function readPage(pdf, ops, number) {
   const page = await pdf.getPage(number);
@@ -141,5 +109,5 @@ async function startFrame(librarySource, workerSource) {
   }
 }
 
-module.exports = { startFrame };
+module.exports = { startFrame, readPage };
 
