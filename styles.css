@@ -513,6 +513,16 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .statement-batch:last-child { border-bottom: 0; }
 .statement-batch > div { min-width: 0; overflow-wrap: anywhere; }
 .statement-edit-description { width: 100%; min-width: min(12rem, 100%); resize: vertical; }
+.statement-smart-review { margin-block: 16px; }
+.statement-smart-review p { margin: 0; }
+.statement-smart-review > .statement-section { margin: 0; }
+.statement-smart-review details > form { margin-top: 8px; }
+.statement-smart-toolbar { justify-content: flex-start; }
+.statement-smart-rows { display: grid; max-height: 18rem; overflow: auto; }
+.statement-smart-row { display: flex; gap: 10px; align-items: flex-start; min-height: 44px; padding: 8px 4px; border-bottom: 1px solid var(--line); }
+.statement-smart-row input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; }
+.statement-smart-row span { min-width: 0; overflow-wrap: anywhere; }
+.statement-smart-row small { display: block; }
 .statement-preview .muted, .statement-batch .muted { font-size: 0.75rem; }
 
 /* Vault enrollment and session access. */

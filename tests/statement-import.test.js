@@ -62,6 +62,147 @@ function config(document = example) {
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
+function statementGroupingReview() {
+  const input = clone(example);
+  const section = input.statements[0];
+  input.source.profile = "hdfc-bank-columns-v1";
+  input.source.pageCount = 2;
+  section.balances = null;
+  const base = section.transactions[0];
+  const descriptions = [
+    ["UPI-Sample Cafe-cafe@okbank-SYNT0000123-000123456781-coffee", "debit"],
+    ["UPI-Sample Cafe-cafe@okbank-SYNT0000123-000123456782-lunch", "debit"],
+    ["UPI-Sample Cafeteria-cafeteria@okbank-SYNT0000123-000123456783-drinks", "debit"],
+    ["UPI-Sample Cafe-cafe@okbank-SYNT0000123-000123456784-refund", "credit"],
+    ["UPI-Sample Cafe-cafe@okbank-SYNT0000123-000123456785-refund", "credit"],
+    ["Sample Corner | UTR: 000123456786 | 03/10/2026 | Account XXXX1111", "debit"],
+    ["Sample Corner | UTR: 000123456787 | 04/10/2026 | Account XXXX2222", "debit"],
+    ["Bank payment 000123456788", "debit"],
+    ["Bank payment 000123456789", "debit"]
+  ];
+  section.transactions = descriptions.map(([description, direction], index) => ({
+    ...base, description, direction, observationId: `smart-${index}`, runningBalanceMinor: null,
+    references: [], sourceLocation: { page: index === 1 ? 2 : 1, row: index + 1 }
+  }));
+  section.extraction.transactionRowCount = section.transactions.length;
+  return { document: input, ...config(input), smartGrouping: true };
+}
+
+test("smart grouping separates direction, account, and near-lookalike merchants", () => {
+  const app = harness();
+  const pending = statementGroupingReview();
+  const ledger = app.call("normalizeState", state());
+  pending.sections[0].rows.forEach(choice => { choice.description = "Same visible title"; });
+  const original = pending.document.statements[0];
+  const another = { ...clone(original), statementId: "another-section", transactions: clone(original.transactions.slice(0, 2)) };
+  another.extraction.transactionRowCount = 2;
+  pending.document.statements.push(another);
+  pending.sections.push({ ...clone(pending.sections[0]), accountId: "hdfc" });
+  const results = app.call("statementSmartGroups", pending, ledger);
+  assert.deepEqual(results.map(group => group.rows.map(item => item.key)), [
+    ["0:0", "0:1"], ["0:3", "0:4"], ["0:5", "0:6"], ["1:0", "1:1"]
+  ]);
+  assert.equal(results[0].signature.label, "Sample Cafe");
+  assert.equal(results[2].signature.kind, "wording");
+  assert.equal(results[0].rows[1].row.sourceLocation.page, 2);
+});
+
+test("smart grouping excludes transfers, owned-account matches, links, and already imported rows", () => {
+  const app = harness();
+  const pending = statementGroupingReview();
+  const ledger = app.call("normalizeState", state());
+  const section = pending.document.statements[0];
+  const extra = index => ({ ...section.transactions[0], observationId: `extra-${index}` });
+  for (let index = 0; index < 4; index += 1) {
+    section.transactions.push(extra(index));
+    pending.sections[0].rows.push({ type: "expense" });
+  }
+  pending.sections[0].rows[9].type = "transfer";
+  pending.sections[0].rows[10].linkTransactionId = "existing";
+  ledger.accounts[1].bankAccountNumber = "000001111";
+  section.transactions[11].description += " FROM A/C XXXX1111";
+  const identity = app.call("statementObservationIdentity", pending.document, section, section.transactions[12]);
+  ledger.statementObservations.push({ id: identity, transactionId: "existing", data: section.transactions[12] });
+  assert.deepEqual(app.call("statementSmartGroups", pending, ledger)[0].rows.map(item => item.key), ["0:0", "0:1"]);
+
+  const debit = narratedTransfer("debit");
+  const credit = narratedTransfer("credit");
+  const imported = app.call("buildStatementImportPlan", debit.input, ledger, debit.options);
+  const creditSection = credit.input.statements[0];
+  const first = creditSection.transactions[0];
+  first.description += " Merchant Branch";
+  creditSection.transactions.push({ ...first, observationId: "other-credit",
+    description: first.description.replace("000123456789", "000123456788") });
+  credit.options.sections[0].rows[0].type = "income";
+  credit.options.sections[0].rows.push({ type: "income" });
+  assert.equal(app.call("statementSmartGroups", { document: credit.input, ...credit.options }, ledger)[0].rows.length, 2);
+  assert.deepEqual(app.call("statementSmartGroups", { document: credit.input, ...credit.options }, imported.nextState), []);
+});
+
+test("staged grouping applies selected choices and undo leaves later individual choices intact", () => {
+  const app = harness();
+  const pending = statementGroupingReview();
+  const ledger = app.call("normalizeState", state());
+  const staged = (keys, category, tag) => {
+    app.context.groupData = JSON.stringify({ pending, ledger, keys, category, tag });
+    return JSON.parse(vm.runInContext(`(() => {
+      const {pending, ledger, keys, category, tag} = JSON.parse(groupData);
+      const error = stageStatementSmartGroup(pending, ledger, "0:0", new Set(keys), category, tag);
+      return JSON.stringify({ error, pending });
+    })()`, app.context));
+  };
+  assert.match(staged(["0:0", "0:2"], "cat_food", "tag_food").error, /selected rows changed/);
+  assert.match(staged(["0:0"], "cat_salary", "tag_food").error, /category changed/);
+  const applied = staged(["0:0"], "cat_food", "tag_food").pending;
+  assert.equal(applied.reviewed, false);
+  assert.equal(applied.sections[0].rows[0].categoryId, "cat_food");
+  assert.deepEqual(applied.sections[0].rows[0].explicitTagIds, ["tag_food"]);
+  assert.equal(applied.sections[0].rows[1].categoryId, undefined);
+  applied.smartGrouping = false;
+  Object.assign(applied.sections[0].rows[0], { categoryId: "cat_home", description: "Edited description", explicitTagIds: ["tag_food", "tag_travel"] });
+  app.context.undoGroupData = JSON.stringify(applied);
+  const undone = JSON.parse(vm.runInContext(`(() => {
+    const pending = JSON.parse(undoGroupData);
+    undoStatementSmartGroup(pending);
+    return JSON.stringify(pending.sections[0].rows[0]);
+  })()`, app.context));
+  assert.equal(undone.categoryId, "cat_home");
+  assert.equal(undone.description, "Edited description");
+  assert.deepEqual(undone.explicitTagIds, ["tag_travel"]);
+});
+
+test("statement commit resolves category and staged tags by current ID and protects existing links", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", state());
+  ledger.transactionCategories.find(item => item.id === "cat_food").name = "Meals";
+  ledger.tags.find(item => item.id === "tag_food").name = "meals";
+  ledger.labelRules = [{ labelId: "tag_food", field: "description", phrase: "example grocer" }];
+  const review = config();
+  review.sections[0].rows[0] = { type: "expense", categoryId: "cat_food", labelIds: ["tag_food"], explicitTagIds: ["tag_food"] };
+  const result = app.call("buildStatementImportPlan", example, ledger, review);
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  assert.equal(result.nextState.transactions[0].category, "Meals");
+  assert.deepEqual(result.nextState.transactions[0].tags, ["meals"]);
+  assert.deepEqual(result.nextState.statementObservations[0].data, example.statements[0].transactions[0]);
+  assert.equal(app.call("buildStatementImportPlan", example, result.nextState, review).noChanges, true);
+  ledger.transactionCategories.find(item => item.id === "cat_other_expense").name = "Unsorted";
+  assert.equal(app.call("buildStatementImportPlan", example, ledger, config()).nextState.transactions[0].category, "Unsorted");
+  review.sections[0].rows[0].categoryId = "cat_salary";
+  assert.match(app.call("buildStatementImportPlan", example, ledger, review).errors.join(" "), /available category/);
+  review.sections[0].rows[0].categoryId = "cat_deleted";
+  assert.match(app.call("buildStatementImportPlan", example, ledger, review).errors.join(" "), /available category/);
+  review.sections[0].rows[0].categoryId = "cat_food";
+  review.sections[0].rows[0].explicitTagIds = ["tag_deleted"];
+  assert.match(app.call("buildStatementImportPlan", example, ledger, review).errors.join(" "), /unavailable staged tag/);
+  ledger.transactions = [{ id: "manual", type: "expense", date: "2026-10-05", amount: 800, accountId: "icici",
+    category: "Home", description: "Manual expense", tags: ["travel"] }];
+  review.sections[0].rows[0].linkTransactionId = "manual";
+  const linked = app.call("buildStatementImportPlan", example, ledger, review);
+  assert.equal(linked.valid, true);
+  assert.equal(linked.nextState.transactions[0].category, "Home");
+  assert.deepEqual(linked.nextState.transactions[0].tags, ["travel"]);
+});
+
 test("metadata renames preserve seeded IDs, references, and unchanged import ownership after reload", () => {
   const app = harness();
   const ledger = app.call("normalizeState", {

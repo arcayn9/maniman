@@ -4428,6 +4428,7 @@ function stageStatementImport(value, options = {}) {
     page: 0,
     transferAccountDrafts: [],
     transferAccountEditor: null,
+    smartGrouping: false,
     reviewed: false,
     error: ""
   };
@@ -4788,10 +4789,10 @@ function statementBulkTransferGroups(input, sections, ledger, { includeStaged = 
 
 function applyStatementTransferGroup(group, selected, batchId = uid("transfer-review")) {
   for (const item of group) {
-    if (selected.has(item.key)) Object.assign(item.choice, {
-      type: "transfer", toAccountId: item.otherId, linkTransactionId: item.tx.id, keepSeparate: false,
-      bulkTransferLink: item.tx.id, bulkTransferBatch: batchId
-    });
+    if (!selected.has(item.key)) continue;
+    classifyStatementRow(item.choice, "transfer");
+    Object.assign(item.choice, { toAccountId: item.otherId, linkTransactionId: item.tx.id, keepSeparate: false,
+      bulkTransferLink: item.tx.id, bulkTransferBatch: batchId });
   }
   return batchId;
 }
@@ -4799,7 +4800,8 @@ function applyStatementTransferGroup(group, selected, batchId = uid("transfer-re
 function clearStatementTransferGroup(sections, batchId = "") {
   sections.forEach(section => section.rows.forEach(choice => {
     if (choice.bulkTransferLink && (!batchId || choice.bulkTransferBatch === batchId)) {
-      Object.assign(choice, { type: "", toAccountId: "", linkTransactionId: "", bankTransferLink: "", bulkTransferLink: "", bulkTransferBatch: "" });
+      classifyStatementRow(choice, "");
+      Object.assign(choice, { toAccountId: "", linkTransactionId: "", bankTransferLink: "", bulkTransferLink: "", bulkTransferBatch: "" });
     }
   }));
 }
@@ -4957,6 +4959,197 @@ function reviewedStatementDescription(row, choice) {
     choice.description.trim() : maskNarratedAccountNumbers(row.description);
 }
 
+function statementCategoryChoices(type, selectedId = "", { group = false } = {}) {
+  const categories = transactionCategories(type);
+  const defaultName = unassignedCategory(type);
+  const current = categories.find(category => category.id === selectedId);
+  const empty = group ? "Keep each row’s category" : `Default · ${defaultName}`;
+  return `<option value="">${escapeHtml(empty)}</option>
+    ${selectedId && !current ? `<option value="${escapeHtml(selectedId)}" selected>Choose another category</option>` : ""}
+    ${categories.map(category => `<option value="${escapeHtml(category.id)}" ${category.id === selectedId ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("")}`;
+}
+
+function classifyStatementRow(choice, type) {
+  if (choice.type !== type) {
+    choice.type = type;
+    delete choice.categoryId;
+  }
+}
+
+function statementGroupingSignature(profile, row) {
+  const details = window.ManimanStatement.extractNarrationDetails(profile, row.description);
+  const counterparty = details.find(detail => detail.field === "counterparty")?.value;
+  const name = labelMatchPhrase(counterparty);
+  if (name) return { kind: "counterparty", value: name, label: counterparty };
+
+  let text = maskNarratedAccountNumbers(row.description).normalize("NFKC")
+    .replace(/(?:[x*]{2,}(?:[ \t]+[x*]{2,})*[ \t]*|•{2,})\d{4}(?!\w)/gi, " ")
+    .replace(/\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{2,4})\b/g, match => {
+      if (/^\d{4}-/.test(match)) return isCalendarDate(match) ? " " : match;
+      const [day, month, year] = match.split(/[./-]/).map(Number);
+      return isValidDateParts(normalizeYear(year), month, day) ? " " : match;
+    });
+  const references = transferReferences(row);
+  details.filter(detail => detail.field === "reference").forEach(detail => references.add(detail.value));
+  const token = window.ManimanStatement.narrationTransferId(profile, row.description);
+  if (token) references.add(token.value);
+  for (const reference of references) {
+    text = text.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(reference)}(?![\\p{L}\\p{N}])`, "giu"), " ");
+  }
+  const words = labelMatchPhrase(text).split(" ");
+  const generic = /^(?:payment|transfer|upi|imps|neft|rtgs|ach|nach|debit|credit|purchase|transaction|online|bank|account|acct|from|to|a|c|for|via|with|ref|reference|utr|rrn|id|mmt|inft|bill|pos)$/;
+  const specific = words.filter(word => /^\p{L}{3,}$/u.test(word) && !generic.test(word));
+  return new Set(specific).size >= 2 ? { kind: "wording", value: words.join(" ") } : null;
+}
+
+function statementSmartGroups(pending, ledger) {
+  const { document: input, sections } = pending;
+  const profile = input.source.profile;
+  const observed = new Set((ledger.statementObservations || []).map(item => item.id));
+  const native = narrationTransferProfiles.has(profile);
+  const evidence = native ? statementTransferEvidence(ledger) : null;
+  const accounts = new Map(ledger.accounts.map(account => [account.id, account]));
+  const legacyTransfers = new Map();
+  if (!native) for (const tx of ledger.transactions) {
+    if (tx.type !== "transfer") continue;
+    if (!legacyTransfers.has(tx.date)) legacyTransfers.set(tx.date, []);
+    legacyTransfers.get(tx.date).push(tx);
+  }
+  const groups = new Map();
+  input.statements.forEach((section, sectionIndex) => {
+    const config = sections[sectionIndex];
+    const accountId = config?.accountId;
+    const account = accounts.get(accountId);
+    const draft = accountId === "__new__" && config.newAccountName?.trim();
+    if (!account && !draft || account?.currency && account.currency !== section.account.currency) return;
+    section.transactions.forEach((row, rowIndex) => {
+      const choice = config.rows[rowIndex];
+      if (!choice || choice.type === "transfer" || choice.linkTransactionId ||
+          observed.has(statementObservationIdentity(input, section, row)) ||
+          (account && statementOwnAccountHint(row, accountId, ledger))) return;
+      const token = native ? statementTransferToken(profile, row) : null;
+      const sameSource = item => item.accountId !== accountId && item.data.direction !== row.direction &&
+        item.data.amountMinor === row.amountMinor && item.data.currency === row.currency &&
+        nearbyTransferDates(statementTransferDate(item.data), statementTransferDate(row));
+      if (token && evidence.tokens.get(token)?.some(sameSource)) return;
+      const transfers = legacyTransfers.get(row.transactionDate);
+      if (account && transfers?.length && statementOppositeTransferMatches(row, accountId, { ...ledger, transactions: transfers }).length) return;
+      const signature = statementGroupingSignature(profile, row);
+      if (!signature) return;
+      const groupKey = JSON.stringify([sectionIndex, row.direction, signature.kind, signature.value]);
+      if (!groups.has(groupKey)) groups.set(groupKey, { id: `${sectionIndex}:${rowIndex}`, direction: row.direction,
+        accountName: account?.name || config.newAccountName, signature, rows: [] });
+      groups.get(groupKey).rows.push({ key: `${sectionIndex}:${rowIndex}`, row, choice });
+    });
+  });
+  return [...groups.values()].filter(group => group.rows.length > 1);
+}
+
+function stageStatementSmartGroup(pending, ledger, groupId, selectedKeys, categoryId, tagId) {
+  const group = statementSmartGroups(pending, ledger).find(item => item.id === groupId);
+  const selected = group?.rows.filter(item => selectedKeys.has(item.key));
+  if (!selected?.length || selected.length !== selectedKeys.size) return "The selected rows changed. Review the group again.";
+  const type = group.direction === "debit" ? "expense" : "income";
+  if (categoryId && !ledger.transactionCategories.some(item => item.id === categoryId && item.type === type)) {
+    return "The category changed. Choose it again.";
+  }
+  if (tagId && !ledger.tags.some(item => item.id === tagId)) return "The tag changed. Choose it again.";
+  const changes = [];
+  for (const { key, choice } of selected) {
+    const before = { type: choice.type, categoryId: choice.categoryId };
+    classifyStatementRow(choice, type);
+    if (categoryId) choice.categoryId = categoryId;
+    const tagAdded = tagId && !choice.explicitTagIds?.includes(tagId) ? tagId : "";
+    if (tagAdded) choice.explicitTagIds = [...(choice.explicitTagIds || []), tagAdded];
+    const after = { type: choice.type, categoryId: choice.categoryId };
+    if (tagAdded || before.type !== after.type || before.categoryId !== after.categoryId) changes.push({ key, before, after, tagAdded });
+  }
+  if (!changes.length) return "The selected rows already have those choices.";
+  pending.smartGroupUndo = changes;
+  pending.reviewed = false;
+  pending.error = "";
+  return "";
+}
+
+function undoStatementSmartGroup(pending) {
+  for (const { key, before, after, tagAdded, preserveClassification } of pending.smartGroupUndo || []) {
+    const [section, row] = key.split(":").map(Number);
+    const choice = pending.sections[section]?.rows[row];
+    if (!choice) continue;
+    if (!preserveClassification && !choice.linkTransactionId && choice.type === after.type && choice.categoryId === after.categoryId) {
+      choice.type = before.type;
+      if (before.categoryId) choice.categoryId = before.categoryId;
+      else delete choice.categoryId;
+    }
+    if (tagAdded) choice.explicitTagIds = (choice.explicitTagIds || []).filter(id => id !== tagAdded);
+  }
+  pending.smartGroupUndo = null;
+  pending.reviewed = false;
+  pending.error = "";
+}
+
+function formatStatementMovement(row) {
+  const exponent = window.ManimanStatement.currencyExponent(row.currency);
+  return `${row.currency} ${(row.amountMinor / (10 ** exponent)).toLocaleString(undefined, { minimumFractionDigits: exponent })}`;
+}
+
+function renderStatementSmartGroups(pending) {
+  const groups = pending.smartGrouping ? statementSmartGroups(pending, state) : [];
+  const groupPageSize = 8;
+  const rowPageSize = 30;
+  const groupPage = Math.min(pending.smartGroupPage || 0, Math.max(0, Math.ceil(groups.length / groupPageSize) - 1));
+  const groupStart = groupPage * groupPageSize;
+  const visible = groups.slice(groupStart, groupStart + groupPageSize);
+  pending.smartGroupPage = groupPage;
+  pending.smartRenderedGroups = new Map(visible.map(group => [group.id, group.rows.map(item => item.key)]));
+  return `<section class="statement-smart-review stack compact-stack" aria-label="Smart grouping">
+    <div class="row-actions statement-smart-toolbar">
+      <label class="statement-review-check"><input type="checkbox" id="statementSmartGrouping" ${pending.smartGrouping ? "checked" : ""}> Smart grouping</label>
+      ${pending.smartGroupUndo ? '<button class="button ghost small" type="button" id="undoStatementSmartGroup">Undo last group change</button>' : ""}
+    </div>
+    ${pending.smartGrouping ? `<p class="muted">Review suggested groups before staging changes. Each row stays in the statement and can be edited individually.</p>
+      ${visible.map(group => {
+        const type = group.direction === "debit" ? "expense" : "income";
+        const title = group.signature.kind === "counterparty" ? group.signature.label : "Similar wording";
+        const rowPage = Math.min(pending.smartRowPages?.get(group.id) || 0, Math.ceil(group.rows.length / rowPageSize) - 1);
+        const rowStart = rowPage * rowPageSize;
+        const rows = group.rows.slice(rowStart, rowStart + rowPageSize);
+        const options = pending.smartGroupOptions?.get(group.id) || {};
+        const selectedCount = group.rows.filter(item => !pending.smartExcluded?.has(item.key)).length;
+        return `<details class="statement-section" data-smart-group-id="${group.id}" ${pending.smartOpenGroup === group.id ? "open" : ""}>
+          <summary>${escapeHtml(title)} · ${escapeHtml(group.accountName)} · ${group.rows.length} ${group.direction} rows</summary>
+          <p class="muted">${group.signature.kind === "counterparty" ?
+            "Matched the same counterparty in the statement." : "Matched wording after removing recognized references, dates and masked account fragments."}</p>
+          <form class="stack compact-stack" data-smart-group-form="${group.id}">
+            <div class="statement-smart-rows">${rows.map(({ key, row, choice }) => `<label class="statement-smart-row">
+              <input type="checkbox" name="row" value="${key}" data-smart-selection ${pending.smartExcluded?.has(key) ? "" : "checked"}>
+              <span><strong>${escapeHtml(reviewedStatementDescription(row, choice))}</strong>
+                <small class="muted">${formatDate(row.transactionDate)} · ${escapeHtml(formatStatementMovement(row))}
+                  · Page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</small></span>
+            </label>`).join("")}</div>
+            ${group.rows.length > rowPageSize ? `<div class="row-actions" aria-label="Group row pages">
+              <button class="button ghost small" type="button" data-smart-row-page="${rowPage - 1}" ${rowPage === 0 ? "disabled" : ""}>Previous rows</button>
+              <span>${rowStart + 1}–${rowStart + rows.length} of ${group.rows.length}</span>
+              <button class="button ghost small" type="button" data-smart-row-page="${rowPage + 1}" ${rowStart + rows.length >= group.rows.length ? "disabled" : ""}>Next rows</button>
+            </div>` : ""}
+            <p class="muted" data-smart-selected-count role="status">${selectedCount} of ${group.rows.length} rows selected</p>
+            <div class="workspace-filter-form">
+              <label class="field"><span class="field-label">${titleCase(type)} category</span>
+                <select class="control" name="categoryId">${statementCategoryChoices(type, options.categoryId, { group: true })}</select></label>
+              <label class="field"><span class="field-label">Add tag</span><select class="control" name="tagId">
+                <option value="">No tag</option>${state.tags.map(tag => `<option value="${escapeHtml(tag.id)}" ${options.tagId === tag.id ? "selected" : ""}>${escapeHtml(tag.name)}</option>`).join("")}</select></label>
+              <button class="button ghost" type="submit">Stage selected as ${type === "expense" ? "expenses" : "income"}</button>
+            </div>
+          </form></details>`;
+      }).join("") || '<p class="muted">No similar rows are ready to group. Confirm the statement account to look for matches.</p>'}
+      ${groups.length > groupPageSize ? `<div class="row-actions" aria-label="Suggested group pages">
+        <button class="button ghost small" type="button" data-smart-group-page="${groupPage - 1}" ${groupPage === 0 ? "disabled" : ""}>Previous groups</button>
+        <span>${groupStart + 1}–${groupStart + visible.length} of ${groups.length}</span>
+        <button class="button ghost small" type="button" data-smart-group-page="${groupPage + 1}" ${groupStart + visible.length >= groups.length ? "disabled" : ""}>Next groups</button>
+      </div>` : ""}` : ""}
+  </section>`;
+}
+
 function renderStatementImportPreview() {
   const pending = pendingStatementImport;
   if (!pending) return "";
@@ -5025,6 +5218,14 @@ function renderStatementImportPreview() {
         `<label class="statement-review-check"><input type="checkbox" data-review-label="${escapeHtml(label.id)}"
           data-label-row="${rowKey}" ${choice.labelIds?.includes(label.id) ? "checked" : ""}>
           ${escapeHtml(label.name)} · ${field === "counterparty" ? "Counterparty" : "Description"} matches ${escapeHtml(maskNarratedAccountNumbers(phrase))}</label>`).join("");
+    const stagedTags = existingObservation || choice.linkTransactionId ? "" : (choice.explicitTagIds || []).map(id => {
+      const tag = state.tags.find(item => item.id === id);
+      return `<label class="statement-review-check"><input type="checkbox" checked data-explicit-statement-tag="${escapeHtml(id)}" data-label-row="${rowKey}">
+        ${escapeHtml(tag?.name || "Unavailable tag")} · Staged tag</label>`;
+    }).join("");
+    const category = !choice.linkTransactionId && ["expense", "income"].includes(choice.type) ?
+      `<select class="control" aria-label="Transaction category" data-statement-row="${rowKey}" data-statement-field="categoryId">
+        ${statementCategoryChoices(choice.type, choice.categoryId)}</select>` : "";
     const isTransfer = choice.type === "transfer" || verifiedMatch && choice.linkTransactionId === verifiedMatch.id ||
       candidates.some(tx => tx.id === choice.linkTransactionId && tx.type === "transfer") ||
       state.transactions.some(tx => existingObservation && tx.id === existingObservation.transactionId && tx.type === "transfer");
@@ -5036,10 +5237,10 @@ function renderStatementImportPreview() {
       `<textarea class="control statement-edit-description" rows="2" maxlength="16000" aria-label="Transaction description, statement row ${rowIndex + 1}"
         data-statement-description="${rowKey}">${escapeHtml(reviewedStatementDescription(row, choice))}</textarea>`;
     return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${description}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${narration}</td>
-      <td>${escapeHtml(row.currency)} ${(row.amountMinor / (10 ** window.ManimanStatement.currencyExponent(row.currency))).toLocaleString(undefined, { minimumFractionDigits: window.ManimanStatement.currencyExponent(row.currency) })}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
+      <td>${escapeHtml(formatStatementMovement(row))}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
       <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
-        ${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
-        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}`}</td></tr>`;
+        ${category}${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
+        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
     <div class="card-header"><h2 class="card-title">Review statement JSON</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="Discard statement preview" title="Discard statement preview">${actionIcon("x")}</button></div>
@@ -5055,10 +5256,11 @@ function renderStatementImportPreview() {
       ${renderStatementTransferAccountEditor(pending.transferAccountEditor, pending)}
       <div ${pending.transferAccountEditor ? "inert" : ""}>
       ${errors.length ? "" : renderStatementTransferGroups(pending)}
+      ${errors.length ? "" : renderStatementSmartGroups(pending)}
       <div class="statement-table-scroll"><table class="statement-table"><thead><tr><th>Date</th><th>Transaction description</th><th>Movement</th><th>Confirmed treatment</th></tr></thead><tbody>${rows || `<tr><td colspan="4">No transaction rows.</td></tr>`}</tbody></table></div>
       <div class="row-actions"><button id="statementPrevPage" class="button ghost small icon" aria-label="Previous page" title="Previous page" type="button" ${pending.page === 0 ? "disabled" : ""}>${actionIcon("chevron-left")}</button><span>Rows ${flattened.length ? pending.page * pageSize + 1 : 0}–${Math.min((pending.page + 1) * pageSize, flattened.length)} of ${flattened.length}</span><button id="statementNextPage" class="button ghost small icon" aria-label="Next page" title="Next page" type="button" ${(pending.page + 1) * pageSize >= flattened.length ? "disabled" : ""}>${actionIcon("chevron-right")}</button></div>
 <div><strong>Projected balances after import</strong><div id="statementBalanceProjection" aria-live="polite">${renderStatementBalanceProjection(pending)}</div></div>
-      <label class="statement-review-check"><input id="statementReviewed" type="checkbox" ${pending.reviewed ? "checked" : ""}> I reviewed all transaction treatments, account mappings, dates and extraction warnings.</label>
+      <label class="statement-review-check"><input id="statementReviewed" type="checkbox" ${pending.reviewed ? "checked" : ""}> I reviewed the transactions, categories, tags, account mappings, dates and extraction warnings.</label>
       <button id="statementCommitBtn" class="button" type="button" ${locked || errors.length ? "disabled" : ""}>Save reviewed statement to encrypted vault</button></div>` : ""}
   </article>`;
 }
@@ -5154,12 +5356,18 @@ function bindStatementImportEvents() {
     const [sectionIndex, rowIndex] = input.dataset.statementRow.split(":").map(Number);
     const row = pending.sections[sectionIndex].rows[rowIndex];
     const field = input.dataset.statementField;
+    const groupEdit = pending.smartGroupUndo?.find(change => change.key === input.dataset.statementRow);
+    if (groupEdit && ["type", "categoryId"].includes(field) && row[field] !== event.target.value) {
+      groupEdit.preserveClassification = true;
+    }
     row.bulkTransferLink = "";
     row.bulkTransferBatch = "";
-    row[field] = field === "keepSeparate" ? event.target.checked : event.target.value;
+    if (field === "type") classifyStatementRow(row, event.target.value);
+    else row[field] = field === "keepSeparate" ? event.target.checked : event.target.value;
     if (field === "linkTransactionId") row.bankTransferLink = row.linkTransactionId === input.dataset.verifiedMatch ? row.linkTransactionId : "";
     if (field !== "keepSeparate") row.keepSeparate = false;
     pending.reviewed = false;
+    pending.error = "";
     render();
   }));
   document.querySelectorAll("[data-statement-description]").forEach(input => input.addEventListener("input", () => {
@@ -5175,6 +5383,18 @@ function bindStatementImportEvents() {
     if (input.checked) checked.add(input.dataset.reviewLabel);
     else checked.delete(input.dataset.reviewLabel);
     choice.labelIds = [...checked];
+    invalidateStatementReview(pending);
+  }));
+  document.querySelectorAll("[data-explicit-statement-tag]").forEach(input => input.addEventListener("change", () => {
+    const [section, row] = input.dataset.labelRow.split(":").map(Number);
+    const choice = pending.sections[section].rows[row];
+    const checked = new Set(choice.explicitTagIds);
+    const tagId = input.dataset.explicitStatementTag;
+    const groupEdit = pending.smartGroupUndo?.find(change => change.key === input.dataset.labelRow);
+    if (groupEdit?.tagAdded === tagId) groupEdit.tagAdded = "";
+    if (input.checked) checked.add(tagId);
+    else checked.delete(tagId);
+    choice.explicitTagIds = [...checked];
     invalidateStatementReview(pending);
   }));
   document.querySelectorAll("[data-narration-field]").forEach(input => input.addEventListener("change", () => {
@@ -5197,6 +5417,7 @@ function bindStatementImportEvents() {
     const row = pending.document.statements[sectionIndex].transactions[rowIndex];
     const hint = statementOwnAccountHint(row, section.accountId, state);
     if (hint?.accountId !== button.dataset.suggestAccount) return;
+    classifyStatementRow(section.rows[rowIndex], "transfer");
     Object.assign(section.rows[rowIndex], { type: "transfer", toAccountId: hint.accountId, linkTransactionId: "", bankTransferLink: "", keepSeparate: false, bulkTransferLink: "" });
     pending.reviewed = false;
     render();
@@ -5241,6 +5462,69 @@ function bindStatementImportEvents() {
     invalidateStatementReview(pending);
   }));
   document.querySelector("#statementCommitBtn")?.addEventListener("click", commitPendingStatementImport);
+  if (pending) bindStatementSmartGroups(pending);
+}
+
+function bindStatementSmartGroups(pending) {
+  document.querySelector("#statementSmartGrouping")?.addEventListener("change", event => {
+    pending.smartGrouping = event.target.checked;
+    render();
+    document.querySelector("#statementSmartGrouping")?.focus({ preventScroll: true });
+  });
+  document.querySelectorAll("[data-smart-group-id]").forEach(panel => panel.addEventListener("toggle", () => {
+    if (!panel.isConnected) return;
+    if (panel.open) pending.smartOpenGroup = panel.dataset.smartGroupId;
+    else if (pending.smartOpenGroup === panel.dataset.smartGroupId) pending.smartOpenGroup = "";
+  }));
+  document.querySelectorAll("[data-smart-selection]").forEach(input => input.addEventListener("change", () => {
+    pending.smartExcluded ||= new Set();
+    if (input.checked) pending.smartExcluded.delete(input.value);
+    else pending.smartExcluded.add(input.value);
+    const form = input.closest("form");
+    const keys = pending.smartRenderedGroups.get(form.dataset.smartGroupForm);
+    const count = keys.filter(key => !pending.smartExcluded.has(key)).length;
+    form.querySelector("[data-smart-selected-count]").textContent = `${count} of ${keys.length} rows selected`;
+  }));
+  document.querySelectorAll("[data-smart-group-form] select").forEach(input => input.addEventListener("change", () => {
+    const id = input.closest("form").dataset.smartGroupForm;
+    pending.smartGroupOptions ||= new Map();
+    const options = pending.smartGroupOptions.get(id) || {};
+    pending.smartGroupOptions.set(id, { ...options, [input.name]: input.value });
+  }));
+  document.querySelectorAll("[data-smart-group-page]").forEach(button => button.addEventListener("click", () => {
+    pending.smartGroupPage = Number(button.dataset.smartGroupPage);
+    render();
+    document.querySelector("#statementSmartGrouping")?.focus({ preventScroll: true });
+  }));
+  document.querySelectorAll("[data-smart-row-page]").forEach(button => button.addEventListener("click", () => {
+    const id = button.closest("form").dataset.smartGroupForm;
+    pending.smartRowPages ||= new Map();
+    pending.smartRowPages.set(id, Number(button.dataset.smartRowPage));
+    pending.smartOpenGroup = id;
+    render();
+    document.querySelector(`[data-smart-group-id="${id}"] summary`)?.focus({ preventScroll: true });
+  }));
+  document.querySelectorAll("[data-smart-group-form]").forEach(form => form.addEventListener("submit", event => {
+    event.preventDefault();
+    if (vaultOperationDepth || pendingStatementImport !== pending || !pending.smartGrouping) return;
+    const values = new FormData(form);
+    const groupId = form.dataset.smartGroupForm;
+    const keys = pending.smartRenderedGroups.get(groupId) || [];
+    const selected = new Set(keys.filter(key => !pending.smartExcluded?.has(key)));
+    if (!selected.size) return showToast("Select at least one row in this group.");
+    const error = stageStatementSmartGroup(pending, state, groupId, selected, values.get("categoryId"), values.get("tagId"));
+    if (error) return showToast(error);
+    pending.smartOpenGroup = groupId;
+    render();
+    document.querySelector(`[data-smart-group-id="${groupId}"] summary`)?.focus();
+    showToast(`Staged changes on ${pending.smartGroupUndo.length} ${pending.smartGroupUndo.length === 1 ? "row" : "rows"}.`);
+  }));
+  document.querySelector("#undoStatementSmartGroup")?.addEventListener("click", () => {
+    undoStatementSmartGroup(pending);
+    render();
+    document.querySelector("#statementSmartGrouping")?.focus({ preventScroll: true });
+    showToast("Last group changes undone.");
+  });
 }
 
 function statementCategoryForKind(kind, categories) {
@@ -5265,6 +5549,8 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
   let addedCoverage = 0;
   let addedCheckpoint = false;
   const currentCurrency = currentState.settings.currency;
+  const categoriesById = new Map((currentState.transactionCategories || []).map(category => [category.id, category]));
+  const tagsById = new Map((currentState.tags || []).map(tag => [tag.id, tag]));
   const usesNarrationId = narrationTransferProfiles.has(input.source.profile);
   const stagedLinks = configuration.sections?.some(section => section.rows?.some(row => row.bulkTransferLink));
   const verifiedLinks = new Map(usesNarrationId || stagedLinks ? statementBulkTransferGroups(input, configuration.sections, currentState,
@@ -5348,6 +5634,14 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
           return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: enter a valid transaction description.`);
         }
         if (choice.type === "expense" && row.direction !== "debit" || choice.type === "income" && row.direction !== "credit") return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: treatment conflicts with the statement direction.`);
+        const category = categoriesById.get(choice.categoryId);
+        if (choice.type !== "transfer" && choice.categoryId && category?.type !== choice.type) {
+          return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: choose an available category for this treatment.`);
+        }
+        const explicitTags = choice.explicitTagIds || [];
+        if (!Array.isArray(explicitTags) || explicitTags.some(id => !tagsById.has(id))) {
+          return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: remove or replace the unavailable staged tag.`);
+        }
         let fromAccountId = account.id;
         let toAccountId = "";
         if (choice.type === "transfer") {
@@ -5376,7 +5670,11 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
           fromAccountId = row.direction === "debit" ? account.id : other.id;
           toAccountId = row.direction === "debit" ? other.id : account.id;
         }
-        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: reviewedStatementDescription(row, choice), category: choice.type === "transfer" ? "Transfer" : unassignedCategory(choice.type, next.transactionCategories), accountId: fromAccountId, toAccountId, note: "", tags: balancesOnly ? [] : statementLabelSuggestions(currentState, input.source.profile, row).filter(({ label }) => choice.labelIds?.includes(label.id)).map(({ label }) => label.name), billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
+        const tags = balancesOnly ? [] : [...new Set([
+          ...statementLabelSuggestions(currentState, input.source.profile, row).filter(({ label }) => choice.labelIds?.includes(label.id)).map(({ label }) => label.name),
+          ...explicitTags.map(id => tagsById.get(id).name)
+        ])];
+        transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: reviewedStatementDescription(row, choice), category: choice.type === "transfer" ? "Transfer" : category?.name || unassignedCategory(choice.type, next.transactionCategories), accountId: fromAccountId, toAccountId, note: "", tags, billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
         next.transactions.push(transaction);
         batch.createdTransactionIds.push(transaction.id);
       }
