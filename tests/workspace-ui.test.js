@@ -91,6 +91,26 @@ test("Imports is a valid persisted route and survives backup normalization", () 
   assert.equal(restored.settings.lastView, "imports");
 });
 
+test("statement review renders only the editable description and keeps original narration in evidence", () => {
+  const app = harness();
+  const input = JSON.parse(JSON.stringify(statement));
+  input.source.profile = "hdfc-bank-columns-v1";
+  input.statements[0].transactions[0].description = "IMPS-000123456789-PRIVATE SYNTHETIC ORIGINAL";
+  app.evaluate("render = () => {}");
+  app.call("stageStatementImport", input, {});
+  app.evaluate(`pendingStatementImport.sections[0].accountId = "main";
+    pendingStatementImport.sections[0].rows[0].description = "My transaction description";`);
+  const html = app.call("renderStatementImportPreview");
+  assert.match(html, /data-statement-description="0:0">My transaction description<\/textarea>/);
+  assert.doesNotMatch(html, /PRIVATE SYNTHETIC ORIGINAL/);
+  const ledger = app.getState();
+  const source = input.statements[0].transactions[0];
+  ledger.statementObservations = [{ transactionId: "tx", data: source,
+    narrationDetails: app.context.ManimanStatement.extractNarrationDetails(input.source.profile, source.description) }];
+  assert.doesNotMatch(app.call("renderSavedNarrationDetails", "tx"), /PRIVATE SYNTHETIC ORIGINAL/);
+  assert.equal(ledger.statementObservations[0].data.description, source.description);
+});
+
 test("statement deletion is available only in Settings and older batches are reachable", () => {
   const app = harness();
   const ledger = app.getState();

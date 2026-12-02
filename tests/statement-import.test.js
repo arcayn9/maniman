@@ -62,6 +62,147 @@ function config(document = example) {
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
+function narratedTransfer(direction, { date = direction === "debit" ? "2026-10-05" : "2026-10-08",
+  id = "000123456789", treatment = "transfer", description } = {}) {
+  const input = clone(example);
+  const debit = direction === "debit";
+  const section = input.statements[0];
+  Object.assign(input.source, { documentId: `narrated-${direction}`, profile: debit ? "hdfc-bank-columns-v1" : "icici-savings-mode-columns-v1" });
+  Object.assign(section, { balances: null, observedTransactionRange: { start: date, end: date } });
+  Object.assign(section.transactions[0], { transactionDate: date, postingDate: date, direction,
+    description: debit ? `IMPS-${id}-Synthetic debit` : `MMT/IMPS/${id}/Synthetic credit`,
+    runningBalanceMinor: null, references: [{ type: "bank_reference", value: debit ? "L1234567" : "R9876543" }] });
+  const options = config(input);
+  options.options.createCheckpoint = false;
+  options.sections[0].accountId = debit ? "hdfc" : "icici";
+  options.sections[0].rows[0] = { type: treatment, toAccountId: debit ? "icici" : "hdfc", description };
+  return { input, options };
+}
+
+test("narration IDs link both import orders across three days and preserve edited descriptions", () => {
+  const app = harness();
+  for (const direction of ["debit", "credit"]) {
+    const first = narratedTransfer(direction, { description: "My edited transfer" });
+    const other = narratedTransfer(direction === "debit" ? "credit" : "debit");
+    const initial = app.call("buildStatementImportPlan", first.input, state(), first.options);
+    assert.equal(initial.valid, true);
+    const groups = app.call("statementBulkTransferGroups", other.input, other.options.sections, initial.nextState, { includeReviewed: true });
+    assert.equal(groups[0][0].tx.id, initial.nextState.transactions[0].id);
+    const duplicate = app.call("buildStatementImportPlan", other.input, initial.nextState, other.options);
+    assert.equal(duplicate.valid, false);
+    assert.match(duplicate.errors.join(" "), /link the matching transfer/);
+    Object.assign(other.options.sections[0].rows[0], { linkTransactionId: groups[0][0].tx.id, bankTransferLink: groups[0][0].tx.id });
+    const linked = app.call("buildStatementImportPlan", other.input, initial.nextState, other.options);
+    assert.equal(linked.valid, true, JSON.stringify(linked.errors));
+    assert.equal(linked.nextState.transactions.length, 1);
+    assert.equal(linked.nextState.transactions[0].description, "My edited transfer");
+    const evidence = linked.nextState.statementObservations.map(item => item.data);
+    assert.deepEqual(evidence.map(item => item.description), [first, other].map(item => item.input.statements[0].transactions[0].description));
+    assert.equal(new Set(evidence.map(row => row.postingDate)).size, 2);
+    assert.equal(app.call("buildStatementImportPlan", other.input, linked.nextState, other.options).noChanges, true);
+  }
+});
+
+test("narration transfer suggestions reject wider dates, distinct IDs, repeated IDs and edited amounts", () => {
+  const app = harness();
+  const first = narratedTransfer("debit");
+  const initial = app.call("buildStatementImportPlan", first.input, state(), first.options);
+  const options = { includeReviewed: true };
+  for (const change of [{ date: "2026-10-09" }, { id: "000123456780" }, { id: "000000000000" }]) {
+    const other = narratedTransfer("credit", change);
+    assert.deepEqual(app.call("statementBulkTransferGroups", other.input, other.options.sections, initial.nextState, options), []);
+  }
+  const other = narratedTransfer("credit");
+  const oldAmount = clone(initial.nextState);
+  oldAmount.transactions[0].amount += 1;
+  assert.deepEqual(app.call("statementBulkTransferGroups", other.input, other.options.sections, oldAmount, options), []);
+
+  const section = other.input.statements[0];
+  const row = section.transactions[0];
+  section.transactions.push({ ...row, observationId: "repeat-id", amountMinor: row.amountMinor + 1 });
+  section.extraction.transactionRowCount = 2;
+  other.options.sections[0].rows.push({});
+  assert.deepEqual(app.call("statementBulkTransferGroups", other.input, other.options.sections, initial.nextState, options), []);
+  other.options.sections[0].rows[0].linkTransactionId = initial.nextState.transactions[0].id;
+  other.options.sections[0].rows[0].bankTransferLink = initial.nextState.transactions[0].id;
+  const stale = app.call("buildStatementImportPlan", other.input, initial.nextState, other.options);
+  assert.equal(stale.valid, false);
+  assert.match(stale.errors.join(" "), /transfer match changed/);
+});
+
+test("a confirmed narration match can convert one ordinary entry, while manual entries use explicit linking", () => {
+  const app = harness();
+  const first = narratedTransfer("debit", { treatment: "expense", description: "My outgoing transfer" });
+  const other = narratedTransfer("credit");
+  const initial = app.call("buildStatementImportPlan", first.input, state(), first.options);
+  const [entry] = initial.nextState.transactions;
+  assert.deepEqual(app.call("statementBulkTransferGroups", other.input, other.options.sections, initial.nextState), []);
+  assert.equal(app.call("statementBulkTransferGroups", other.input, other.options.sections, initial.nextState,
+    { includeReviewed: true })[0][0].tx.id, entry.id);
+  other.options.sections[0].rows[0].linkTransactionId = entry.id;
+  other.options.sections[0].rows[0].bankTransferLink = entry.id;
+  const linked = app.call("buildStatementImportPlan", other.input, initial.nextState, other.options);
+  assert.equal(linked.valid, true, JSON.stringify(linked.errors));
+  assert.equal(linked.nextState.transactions.length, 1);
+  const [transfer] = linked.nextState.transactions;
+  assert.equal(transfer.id, entry.id);
+  assert.equal(transfer.type, "transfer");
+  assert.equal(transfer.description, entry.description);
+  assert.equal(transfer.statementOrigin, null);
+
+  const manual = state();
+  manual.transactions.push({ id: "manual", type: "transfer", date: "2026-10-08", currency: "INR", amount: 800,
+    accountId: "hdfc", toAccountId: "icici", description: "Manual transfer" });
+  other.options.sections[0].rows[0] = { linkTransactionId: "manual" };
+  assert.deepEqual(app.call("statementBulkTransferGroups", other.input, other.options.sections, manual,
+    { includeReviewed: true }), []);
+  const attached = app.call("buildStatementImportPlan", other.input, manual, other.options);
+  assert.equal(attached.valid, true, JSON.stringify(attached.errors));
+  assert.equal(attached.nextState.transactions[0].description, "Manual transfer");
+});
+
+test("guided duplicate cleanup merges separate entries, retains source dates and survives either import deletion", () => {
+  for (const pair of [["expense", "income"], ["transfer", "transfer"]]) {
+    const app = harness();
+    const first = narratedTransfer("debit", { treatment: pair[0] });
+    const other = narratedTransfer("credit", { treatment: pair[1] });
+    other.options.sections[0].rows[0].keepSeparate = true;
+    const a = app.call("buildStatementImportPlan", first.input, state(), first.options);
+    const b = app.call("buildStatementImportPlan", other.input, a.nextState, other.options);
+    assert.equal(b.valid, true);
+    const [debit, credit] = b.nextState.transactions;
+    const after = app.call("buildTransferCleanupPlan", b.nextState, debit.id, credit.id);
+    assert.equal(after.transactions.length, 1);
+    assert.equal(after.transactions[0].type, "transfer");
+    assert.equal(after.transactions[0].accountId, "hdfc");
+    assert.equal(after.transactions[0].toAccountId, "icici");
+    assert.deepEqual(after.statementObservations.map(item => item.data), b.nextState.statementObservations.map(item => item.data));
+    assert.equal(after.statementObservations.every(item => item.transactionId === after.transactions[0].id), true);
+    assert.equal(app.call("buildStatementImportPlan", other.input, after, other.options).noChanges, true);
+    for (const [firstId, nextId] of [[a.batch.id, b.batch.id], [b.batch.id, a.batch.id]]) {
+      const partial = app.call("undoStatementImportBatch", after, firstId);
+      assert.equal(partial.transactions.length, 1);
+      assert.equal(partial.statementObservations.length, 1);
+      const removed = app.call("undoStatementImportBatch", partial, nextId);
+      assert.equal(removed.transactions.length, 0);
+    }
+    const edited = clone(b.nextState);
+    Object.assign(edited.transactions[0], { note: "Debit note", tags: ["transfer"] });
+    Object.assign(edited.transactions[1], { description: "My description", note: "Credit note", tags: ["rent-split"] });
+    const retained = app.call("buildTransferCleanupPlan", edited, debit.id, credit.id);
+    assert.equal(retained.transactions[0].description, "My description");
+    assert.equal(retained.transactions[0].note, "Debit note\nCredit note");
+    assert.deepEqual(retained.transactions[0].tags, ["transfer", "rent-split"]);
+    const partial = app.call("undoStatementImportBatch", retained, a.batch.id);
+    assert.equal(app.call("undoStatementImportBatch", partial, b.batch.id).transactions.length, 1);
+    edited.transactions[0].description = "Competing edited description";
+    assert.equal(app.call("buildTransferCleanupPlan", edited, debit.id, credit.id), null);
+    edited.transactions[0].description = debit.description;
+    edited.transactions[1].billId = "existing-bill";
+    assert.equal(app.call("buildTransferCleanupPlan", edited, debit.id, credit.id), null);
+  }
+});
+
 function dailyBalanceStatement(id, postings, { start = "2026-10-01", end = "2026-10-31", profile = "icici-savings-mode-columns-v1" } = {}) {
   const input = clone(example);
   Object.assign(input.source, { documentId: id, profile, pageCount: 2 });

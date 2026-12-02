@@ -9,6 +9,21 @@ const fixture = () => JSON.parse(fs.readFileSync(examplePath, "utf8"));
 const validate = (change) => { const doc = fixture(); change(doc, doc.statements[0], doc.statements[0].transactions[0]); return contract.validateStatementDocument(doc); };
 const codes = (result) => result.errors.map((issue) => issue.code);
 
+test("transfer IDs come from compatible narration slots and retain leading zeroes", () => {
+  for (const [profile, description, rail] of [
+    ["hdfc-bank-columns-v1", "IMPS-000123456789-Invented", "IMPS"],
+    ["icici-savings-columns-v1", "MMT/IMPS/000123456789/Invented", "IMPS"],
+    ["hdfc-bank-columns-v1", "UPI-Invented-store.example@okbank-SYNT0000123-000123456789-groceries", "UPI"],
+    ["icici-savings-mode-columns-v1", "UPI/Invented/store.example@okbank/Order 123/BankAccountXXXX5678/000123456789", "UPI"]
+  ]) assert.deepEqual(contract.narrationTransferId(profile, description), { rail, value: "000123456789" });
+  for (const description of ["IMPS transfer ACCOUNT 000123456789", "IMPS-000000000000-Invented",
+    "IMPS-000123456789-Invented | UTR: SYNT12345678"]) {
+    assert.equal(contract.narrationTransferId("hdfc-bank-columns-v1", description), null);
+  }
+  assert.equal(contract.narrationTransferId("icici-savings-mode-columns-v1",
+    "UPI/Invented/store.example@okbank/Order 000123456789/BankAccountXXXX5678"), null);
+});
+
 test("synthetic statement validates without changing the caller's document", () => {
   const doc = fixture();
   const before = JSON.stringify(doc);
