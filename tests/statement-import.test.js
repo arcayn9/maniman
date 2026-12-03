@@ -147,7 +147,7 @@ test("staged grouping applies selected choices and undo leaves later individual 
     app.context.groupData = JSON.stringify({ pending, ledger, keys, category, tag });
     return JSON.parse(vm.runInContext(`(() => {
       const {pending, ledger, keys, category, tag} = JSON.parse(groupData);
-      const error = stageStatementSmartGroup(pending, ledger, "0:0", new Set(keys), category, tag);
+      const error = stageStatementSmartGroup(pending, ledger, "0:0", new Set(keys), { categoryId: category, tagId: tag });
       return JSON.stringify({ error, pending });
     })()`, app.context));
   };
@@ -169,6 +169,52 @@ test("staged grouping applies selected choices and undo leaves later individual 
   assert.equal(undone.categoryId, "cat_home");
   assert.equal(undone.description, "Edited description");
   assert.deepEqual(undone.explicitTagIds, ["tag_travel"]);
+});
+
+test("smart groups stage both transfer directions with an owned account and preserve row edits on undo", () => {
+  const app = harness();
+  const pending = statementGroupingReview();
+  pending.sections[0].rows.forEach((choice, index) => {
+    choice.type = pending.document.statements[0].transactions[index].direction === "debit" ? "expense" : "income";
+  });
+  pending.sections[0].rows[0].categoryId = "cat_food";
+  const ledger = app.call("normalizeState", state());
+  ledger.accounts.push({ ...ledger.accounts[1], id: "other-inr" }, { ...ledger.accounts[1], id: "other-usd", currency: "USD" });
+  app.context.transferGroupData = JSON.stringify({ pending, ledger });
+  const result = JSON.parse(vm.runInContext(`(() => {
+    const { pending, ledger } = JSON.parse(transferGroupData);
+    const { rows } = pending.sections[0];
+    const stage = (id, keys, toAccountId) => stageStatementSmartGroup(pending, ledger, id, new Set(keys),
+      { treatment: "transfer", toAccountId });
+    const rejected = ["", "icici", "other-usd"].map(id => stage("0:0", ["0:0"], id));
+    const afterRejection = { ...rows[0] };
+    const debitError = stage("0:0", ["0:0"], "hdfc");
+    undoStatementSmartGroup(pending);
+    const afterUndo = { ...rows[0] };
+    const secondDebitError = stage("0:0", ["0:0"], "hdfc");
+    const creditError = stage("0:3", ["0:3", "0:4"], "hdfc");
+    const stagedRows = rows.slice(0, 5).map(choice => ({ ...choice }));
+    const reviewed = pending.reviewed;
+    const plan = buildStatementImportPlan(pending.document, ledger, { ...pending, reviewed: true });
+    rows[3].toAccountId = "other-inr";
+    undoStatementSmartGroup(pending);
+    return JSON.stringify({ rejected, afterRejection, debitError, afterUndo, secondDebitError, creditError,
+      stagedRows, reviewed, plan, editedCredit: rows[3], undoneCredit: rows[4] });
+  })()`, app.context));
+  assert.ok(result.rejected.every(error => /different owned sender or receiver account/.test(error)));
+  assert.deepEqual(result.afterRejection, pending.sections[0].rows[0]);
+  assert.deepEqual(result.afterUndo, pending.sections[0].rows[0]);
+  assert.deepEqual([result.debitError, result.secondDebitError, result.creditError], ["", "", ""]);
+  assert.equal(result.reviewed, false);
+  assert.equal(result.stagedRows[0].categoryId, undefined);
+  assert.equal(result.stagedRows[1].type, "expense");
+  assert.equal(result.plan.valid, true, JSON.stringify(result.plan.errors));
+  assert.deepEqual(result.plan.nextState.transactions.filter(tx => tx.type === "transfer").map(tx => [tx.accountId, tx.toAccountId]),
+    [["icici", "hdfc"], ["hdfc", "icici"], ["hdfc", "icici"]]);
+  assert.equal(result.editedCredit.type, "transfer");
+  assert.equal(result.editedCredit.toAccountId, "other-inr");
+  assert.equal(result.undoneCredit.type, "income");
+  assert.equal(result.undoneCredit.toAccountId, "");
 });
 
 test("statement commit resolves category and staged tags by current ID and protects existing links", () => {

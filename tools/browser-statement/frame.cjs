@@ -4,6 +4,17 @@ const { LayoutError, limits, profiles, readStatement } = require("./layouts.cjs"
 const { validateStatementDocument } = require("../../lib/statement-contract.js");
 const { pagePaths } = require("./geometry.cjs");
 
+function textBounds(x, y, a, b, c, d, width, pageHeight) {
+  const scale = Math.hypot(a, b);
+  if (!scale) throw new LayoutError("The PDF contains unsupported positioned text.");
+  const right = x + width * a / scale;
+  const end = y + width * b / scale;
+  const horizontal = [x, right].flatMap(value => [value - c / 4, value + c]);
+  const vertical = [y, end].flatMap(value => [value - d / 4, value + d]);
+  return { left: Math.min(...horizontal), right: Math.max(...horizontal),
+    top: pageHeight - Math.max(...vertical), bottom: pageHeight - Math.min(...vertical) };
+}
+
 async function readPage(pdf, ops, number) {
   const page = await pdf.getPage(number);
   try {
@@ -12,18 +23,26 @@ async function readPage(pdf, ops, number) {
       throw new LayoutError("The page orientation or dimensions do not match a supported statement layout.");
     }
     const [text, operators] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
-    const items = [];
+    const items = [], unplacedText = [];
+    let characters = 0;
     for (const item of text.items) {
       const value = item.str?.trim().replace(/\s+/g, " ");
       if (!value) continue;
+      characters += value.length;
       if (value.includes("\uFFFD")) throw new LayoutError("The PDF contains text that could not be decoded.");
       const [a, b, c, d, x, y] = item.transform;
-      if (![a, b, c, d, x, y, item.width].every(Number.isFinite) || Math.abs(b) > 0.001 || Math.abs(c) > 0.001 || a <= 0 || d <= 0) {
+      if (![a, b, c, d, x, y, item.width].every(Number.isFinite) || item.width < 0) {
         throw new LayoutError("The PDF contains unsupported positioned text.");
+      }
+      // The baseline determines the table row. Italic glyphs can have a
+      // sheared outline while their baseline stays horizontal.
+      if (a <= 0 || d <= 0 || a * d - b * c <= 0 || (Math.abs(b) > 0.001 && Math.abs(b / a) * item.width > 0.4)) {
+        unplacedText.push(textBounds(x, y, a, b, c, d, item.width, height));
+        continue;
       }
       items.push({ text: value, x, y: height - y, width: item.width });
     }
-    return { width, height, items, paths: pagePaths(operators, ops, height) };
+    return { width, height, items, unplacedText, characters, paths: pagePaths(operators, ops, height) };
   } finally {
     page.cleanup();
   }

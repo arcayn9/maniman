@@ -172,7 +172,11 @@ class IciciReader {
       rules = [...rules.filter(rule => rule < cutoff), cutoff];
     }
     requireLayout(rules.length >= (this.ended ? 1 : 2), "ICICI row separators could not be verified.");
-    const headerText = pageText(page.items.filter(item => item.y < (candidate?.top ?? rules[0])));
+    const tableTop = candidate?.top ?? rules[0];
+    const tableBottom = rules.at(-1);
+    requireLayout(!page.unplacedText?.some(box => box.right >= columns[0] && box.left <= columns.at(-1)
+      && box.bottom >= tableTop && box.top < tableBottom), "The ICICI table contains unsupported positioned text.");
+    const headerText = pageText(page.items.filter(item => item.y < tableTop));
     this.furniture(headerText, number);
     requireLayout(this.period, "The ICICI Savings statement heading and declared period are missing.");
     if (!this.ended) {

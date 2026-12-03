@@ -58,6 +58,7 @@ class HdfcReader {
 
   consume(page, number) {
     requireLayout(!this.summary, "The HDFC summary appeared before the final page.");
+    requireLayout(!page.unplacedText?.length, "The PDF contains unsupported positioned text.");
     const tables = ruledTables(page, 7);
     requireLayout(tables.length === 1, "The seven-column HDFC table is missing or ambiguous.");
     const { columns, top, bottom, rules } = tables[0];

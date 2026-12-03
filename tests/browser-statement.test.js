@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { profiles, minor, readStatement } = require("../tools/browser-statement/layouts.cjs");
 const { pagePaths } = require("../tools/browser-statement/geometry.cjs");
+const { readPage } = require("../tools/browser-statement/frame.cjs");
 const { validateStatementDocument } = require("../lib/statement-contract.js");
 
 const hdfc = require("./fixtures/converter/hdfc-savings/layout.json");
@@ -148,4 +149,31 @@ test("ICICI verifies a single painted header band against all five dividers and 
   const result = await convert(icici, profiles.icici, number => loadPage(number, true));
   assert.equal(result.statements[0].transactions.length, 4);
   await assert.rejects(convert(icici, profiles.icici, number => loadPage(number, false)), /ICICI Savings header is missing/);
+});
+
+test("ICICI reads italic lines and accepts rotated decoration only outside the transaction table", async () => {
+  function loadPage(number, overlapping = false) {
+    const layout = positioned(icici.pages[number - 1], icici, number);
+    const text = layout.items.map(({ text, x, y, width }) => ({
+      str: text, transform: [8, 0, 2, 8, x, layout.height - y], width
+    }));
+    if (number === 1) {
+      text.push({ str: "Brand", transform: [0, 8, -8, 0, 14, 750], width: 24 });
+      if (overlapping) {
+        text.push({ str: "Synthetic text", transform: [0, 8, -8, 0, 180, layout.height - 270], width: 20 });
+      }
+    }
+    return readPage({ getPage: async () => ({
+      view: [0, 0, layout.width, layout.height], rotate: 0, userUnit: 1,
+      getTextContent: async () => ({ items: text }),
+      getOperatorList: async () => ({ fnArray: [], argsArray: [] }), cleanup() {}
+    }) }, {}, number).then(page => ({ ...page, paths: layout.paths }));
+  }
+  const first = await loadPage(1);
+  assert.equal(first.characters, first.items.reduce((count, item) => count + item.text.length, 0) + "Brand".length);
+  assert.equal(first.unplacedText.length, 1);
+  const baseline = await convert(icici, profiles.icici);
+  assert.deepEqual(await convert(icici, profiles.icici, loadPage), baseline);
+  await assert.rejects(convert(icici, profiles.icici, number => loadPage(number, true)),
+    /Page 1 · The ICICI table contains unsupported positioned text/);
 });
