@@ -4806,6 +4806,60 @@ function statementObservationIdentity(documentValue, section, row) {
   return JSON.stringify([statementDocumentIdentity(documentValue), section.statementId, row.observationId]);
 }
 
+function matchingReimportRow(incoming, saved) {
+  const fields = ["transactionDate", "postingDate", "valueDate", "direction", "amountMinor", "currency",
+    "runningBalanceMinor", "sourceTransactionId"];
+  const text = value => value.normalize("NFKC").replace(/\s+/g, "");
+  return saved?.sourceLocation?.page === incoming.sourceLocation.page && typeof saved.description === "string" &&
+    fields.every(field => (incoming[field] ?? null) === (saved[field] ?? null)) &&
+    text(incoming.description) === text(saved.description) &&
+    stableStatementStringify(incoming.references) === stableStatementStringify(saved.references);
+}
+
+function crossConverterReimport(input, ledger) {
+  const { converter, documentFingerprint, extractionMethod } = input.source;
+  const python = "maniman-statement-converter";
+  const browser = "maniman-browser-pdf";
+  if (extractionMethod !== "pdf_text" || ![python, browser].includes(converter) ||
+      !/^sha256:[a-f0-9]{64}$/.test(documentFingerprint || "")) return null;
+  const other = converter === python ? browser : python;
+  const prior = (ledger.importBatches || []).some(batch => batch.kind === "statement" &&
+    batch.documentId === documentFingerprint && batch.source?.converter === other && batch.source.extractionMethod === "pdf_text");
+  if (!prior) return null;
+
+  const savedBySection = new Map();
+  const transactionIds = new Set(ledger.transactions.map(transaction => transaction.id));
+  const accountIds = new Set(ledger.accounts.map(account => account.id));
+  const incomingIds = new Set(input.statements.map(section => section.statementId));
+  for (const observation of ledger.statementObservations || []) {
+    if (observation.documentId !== documentFingerprint) continue;
+    if (!incomingIds.has(observation.statementId)) return { error: "This PDF was imported before, but the statement sections differ." };
+    if (!savedBySection.has(observation.statementId)) savedBySection.set(observation.statementId, []);
+    savedBySection.get(observation.statementId).push(observation);
+  }
+  let count = 0;
+  for (const section of input.statements) {
+    const saved = savedBySection.get(section.statementId) || [];
+    if (saved.length !== section.transactions.length) {
+      return { error: "This PDF was imported before, but the number of transactions differs." };
+    }
+    saved.sort((left, right) => (left.data?.sourceLocation?.page ?? 0) - (right.data?.sourceLocation?.page ?? 0) ||
+      (left.data?.sourceLocation?.row ?? 0) - (right.data?.sourceLocation?.row ?? 0));
+    // Row numbers can differ across converters. Compare the ordered evidence
+    // within the same PDF and section, independently of any ledger edits.
+    const accountId = saved[0]?.accountId;
+    for (const [index, row] of section.transactions.entries()) {
+      const original = saved[index];
+      if (original.accountId !== accountId || !accountIds.has(accountId) || !transactionIds.has(original.transactionId) ||
+          !matchingReimportRow(row, original.data)) {
+        return { error: `This PDF was imported before, but its saved source differs at page ${row.sourceLocation.page}, transaction ${index + 1}.` };
+      }
+    }
+    count += saved.length;
+  }
+  return { count };
+}
+
 function statementSourceMappingKey(institution, account) {
   if (!institution || !account.maskedIdentifier) return "";
   return JSON.stringify([institution.trim().toLowerCase(), account.kind || "unknown", account.maskedIdentifier.trim().toUpperCase(), account.currency || ""]);
@@ -5630,6 +5684,17 @@ function renderStatementImportPreview() {
   const { document: input, validation } = pending;
   const warnings = validation.warnings || [];
   const errors = [...(validation.errors || []).map((item) => `${item.path}: ${item.message}`), ...(validation.valid ? statementIssueErrors(input) : [])];
+  const title = pending.options?.fromPdf ? "Review statement PDF" : "Review statement JSON";
+  const reimport = validation.valid && crossConverterReimport(input, state);
+  const close = reimport ? "Close statement review" : "Discard statement preview";
+  const header = `<div class="card-header"><h2 class="card-title">${title}</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="${close}" title="${close}">${actionIcon("x")}</button></div>`;
+  if (reimport) {
+    const error = reimport.error || errors[0];
+    return `<article id="statementImportPreview" class="card statement-preview">${header}
+      ${error ? `<div class="statement-error" role="alert"><strong>Import blocked</strong><p>${escapeHtml(error)}</p></div>` :
+        `<p role="status"><strong>Already imported</strong> · ${reimport.count} ${reimport.count === 1 ? "transaction matches" : "transactions match"} the saved rows from this PDF.</p>`}
+    </article>`;
+  }
   const locked = !window.ManimanSecureStorage?.isUnlocked();
   const sections = validation.valid ? input.statements.map((section, sectionIndex) => {
     const config = pending.sections[sectionIndex];
@@ -5717,7 +5782,7 @@ function renderStatementImportPreview() {
         ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
-    <div class="card-header"><h2 class="card-title">${pending.options?.fromPdf ? "Review statement PDF" : "Review statement JSON"}</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="Discard statement preview" title="Discard statement preview">${actionIcon("x")}</button></div>
+    ${header}
     <p>Review account identity, coverage and transaction treatment before saving. Equal amounts and dates are suggestions for linking, not proof of a duplicate.</p>
     ${locked ? `<p class="statement-warning">Unlock the encrypted local vault before committing statement data. <button class="button ghost small" data-jump-view="settings" type="button">Open Settings</button></p>` : ""}
     ${errors.length ? `<div class="statement-error" role="alert"><strong>Import blocked</strong><ul>${errors.slice(0, 10).map((error) => `<li>${escapeHtml(error)}</li>`).join("")}</ul></div>` : ""}
@@ -6027,6 +6092,12 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
   const validation = window.ManimanStatement.validateStatementDocument(input);
   if (!validation.valid) return { valid: false, errors: validation.errors.map((item) => `${item.path}: ${item.message}`) };
   const errors = statementIssueErrors(input);
+  const reimport = crossConverterReimport(input, currentState);
+  if (reimport) {
+    if (reimport.error) errors.push(reimport.error);
+    if (errors.length) return { valid: false, errors };
+    return { valid: true, noChanges: true, nextState: currentState, batch: { skippedCount: reimport.count }, errors: [] };
+  }
   if (configuration.transferAccountEditor) errors.push("Finish or cancel the account draft before saving.");
   if (!configuration.reviewed) errors.push("Confirm that you reviewed every row, mapping and warning.");
   const institution = String(configuration.institutionName || "").trim();
