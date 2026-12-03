@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { profiles, minor, readStatement } = require("../tools/browser-statement/layouts.cjs");
+const { pagePaths } = require("../tools/browser-statement/geometry.cjs");
 const { validateStatementDocument } = require("../lib/statement-contract.js");
 
 const hdfc = require("./fixtures/converter/hdfc-savings/layout.json");
@@ -86,4 +87,65 @@ test("invalid money and mismatched statement balances fail without exposing cell
     if (number === 1) page.items.find(item => item.text === "159.75").text = "159.76";
     return page;
   }), /Page 1 · Row 2 · ICICI running balances do not reconcile/);
+});
+
+test("HDFC accepts joined thin filled rules and stops at the end of the complete seven-column grid", async () => {
+  const result = await convert(hdfc, profiles.hdfc, number => {
+    const page = positioned(hdfc.pages[number - 1], hdfc, number);
+    const columns = hdfc.boundaries;
+    page.paths = page.paths.flatMap(path => {
+      if (path.left === path.right) {
+        const parts = [];
+        const bottom = number === 3 && [columns[0], columns.at(-1)].includes(path.left) ? path.bottom + 110 : path.bottom;
+        for (let y = path.top; y < bottom; y += 13) {
+          parts.push({ left: path.left - 0.28, right: path.right + 0.28, top: y, bottom: Math.min(y + 13, bottom), fill: true });
+        }
+        return parts;
+      }
+      return columns.slice(0, -1).map((left, index) => ({
+        left, right: columns[index + 1] - 0.56, top: path.top - 0.28, bottom: path.bottom + 0.28, fill: true
+      }));
+    });
+    return page;
+  });
+  assert.equal(result.statements[0].transactions.length, 6);
+  assert.equal(result.statements[0].balances.closing.amountMinor, expectedHdfc.summary.closingMinor);
+});
+
+test("PDF.js compound fill paths preserve each ICICI header cell", async () => {
+  const ops = { constructPath: 91, fill: 22, paintFormXObjectBegin: 74, paintFormXObjectEnd: 75 };
+  const result = await convert(icici, profiles.icici, number => {
+    const page = positioned(icici.pages[number - 1], icici, number);
+    const headerBoxes = page.paths.filter(path => path.fill);
+    if (!headerBoxes.length) return page;
+    const coordinates = headerBoxes.flatMap(({ left, right, top, bottom }) => [
+      0, left - 10, page.height - top, 1, right - 10, page.height - top,
+      1, right - 10, page.height - bottom, 1, left - 10, page.height - bottom, 4
+    ]);
+    const reconstructed = pagePaths({
+      fnArray: [ops.paintFormXObjectBegin, ops.constructPath, ops.paintFormXObjectEnd],
+      argsArray: [[[1, 0, 0, 1, 10, 0], null], [ops.fill, [new Float32Array(coordinates)], [0, 0, 600, 800]], null]
+    }, ops, page.height);
+    assert.deepEqual(reconstructed, headerBoxes);
+    return { ...page, paths: [...page.paths.filter(path => !path.fill), ...reconstructed] };
+  });
+  assert.equal(result.statements[0].transactions.length, 4);
+  assert.equal(result.statements[0].balances.closing.amountMinor, 89225);
+});
+
+test("ICICI verifies a single painted header band against all five dividers and six labels", async () => {
+  function loadPage(number, withDividers) {
+    const page = positioned(icici.pages[number - 1], icici, number);
+    const header = page.paths.filter(path => path.fill);
+    if (!header.length) return page;
+    const { top, bottom } = header[0];
+    const strip = { left: header[0].left, right: header.at(-1).right, top, bottom, fill: true };
+    const dividers = icici.boundaries.slice(1, -1).map(x => ({ left: x - 1, right: x + 1, top, bottom, fill: true }));
+    const thinRules = page.paths.filter(path => !path.fill).map(path => path.left !== path.right
+      ? { ...path, top: path.top - 0.32, bottom: path.bottom + 0.32, fill: true } : path);
+    return { ...page, paths: [...thinRules, strip, ...(withDividers ? dividers : [])] };
+  }
+  const result = await convert(icici, profiles.icici, number => loadPage(number, true));
+  assert.equal(result.statements[0].transactions.length, 4);
+  await assert.rejects(convert(icici, profiles.icici, number => loadPage(number, false)), /ICICI Savings header is missing/);
 });

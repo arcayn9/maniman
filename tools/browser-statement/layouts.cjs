@@ -110,8 +110,8 @@ function cells(items, columns, tight = []) {
 function rowRules(paths, left, right, from = 0, to = Infinity) {
   const spans = new Map();
   for (const path of paths) {
-    const top = Math.round(path.top * 10) / 10;
-    if (path.bottom - path.top > 0.5 || top < from - 1.5 || top >= to) continue;
+    const top = Math.round((path.top + path.bottom) * 5) / 10;
+    if (path.bottom - path.top > 1.25 || path.right - path.left < 3 || top < from - 1.5 || top >= to) continue;
     if (!spans.has(top)) spans.set(top, []);
     spans.get(top).push([path.left, path.right]);
   }
@@ -131,22 +131,43 @@ function rowRules(paths, left, right, from = 0, to = Infinity) {
   return rules;
 }
 
+function verticalRules(paths, maxWidth = 1.25) {
+  const segments = paths.filter(path => path.right - path.left <= maxWidth && path.bottom - path.top >= 3)
+    .map(({ left, right, top, bottom }) => ({ x: (left + right) / 2, top, bottom }))
+    .sort((a, b) => a.x - b.x || a.top - b.top);
+  const columns = [];
+  for (const segment of segments) {
+    if (!columns.length || segment.x - columns.at(-1)[0].x > 1) columns.push([]);
+    columns.at(-1).push(segment);
+  }
+  return columns.flatMap(column => {
+    const merged = [];
+    const x = Math.round(column.reduce((sum, part) => sum + part.x, 0) / column.length * 10) / 10;
+    for (const { top, bottom } of column.sort((a, b) => a.top - b.top)) {
+      if (!merged.length || top - merged.at(-1).bottom > 2) merged.push({ x, top, bottom });
+      else merged.at(-1).bottom = Math.max(bottom, merged.at(-1).bottom);
+    }
+    return merged;
+  });
+}
+
 function ruledTables(page, columnCount) {
-  const bySpan = new Map();
-  for (const path of page.paths) {
-    if (path.right - path.left > 0.5 || path.bottom - path.top < 8) continue;
-    const key = [Math.round(path.top), Math.round(path.bottom)].join(":");
-    if (!bySpan.has(key)) bySpan.set(key, []);
-    bySpan.get(key).push(path);
+  const groups = [];
+  for (const rule of verticalRules(page.paths).sort((a, b) => a.top - b.top)) {
+    if (!groups.length || rule.top - groups.at(-1)[0].top > 2) groups.push([]);
+    groups.at(-1).push(rule);
   }
   const candidates = [];
-  for (const group of bySpan.values()) {
-    const columns = [...new Set(group.map(path => Math.round(path.left * 10) / 10))].sort((a, b) => a - b);
+  for (const group of groups) {
+    const columns = [...new Set(group.map(rule => rule.x))].sort((a, b) => a - b);
     if (columns.length !== columnCount + 1) continue;
-    const { top, bottom } = group[0];
+    const top = group[0].top;
+    // The outside border may continue into the footer; the inner dividers
+    // establish the end of the complete set of columns.
+    const bottom = Math.min(...group.map(rule => rule.bottom));
     const rules = rowRules(page.paths, columns[0], columns.at(-1), top, bottom + 2);
     if (rules.length >= 2 && Math.abs(rules[0] - top) <= 2 && Math.abs(rules.at(-1) - bottom) <= 2) {
-      candidates.push({ top, bottom, columns, rules });
+      candidates.push({ top: rules[0], bottom: rules.at(-1), columns, rules });
     }
   }
   return candidates;
@@ -231,5 +252,5 @@ function statementDocument(result, profile, fingerprint, pageCount) {
 }
 
 module.exports = { profiles, limits, LayoutError, requireLayout, numericDate, namedDate, minor, safeAmount,
-  lines, cellText, cells, normalized, sameNumbers, pageText, rowRules, ruledTables, movement, readStatement };
+  lines, cellText, cells, normalized, sameNumbers, pageText, rowRules, verticalRules, ruledTables, movement, readStatement };
 

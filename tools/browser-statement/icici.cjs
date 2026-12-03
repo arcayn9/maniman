@@ -1,7 +1,7 @@
 "use strict";
 
 const { LayoutError, requireLayout, namedDate, numericDate, minor, safeAmount, lines, cells, normalized,
-  pageText, rowRules, ruledTables, movement } = require("./layouts.cjs");
+  pageText, rowRules, verticalRules, ruledTables, sameNumbers, movement } = require("./layouts.cjs");
 
 const headings = { date: "date", mode: "mode", particulars: "description", deposits: "credit", withdrawals: "debit", balance: "balance" };
 const savedHeading = "\\bStatement\\s+of\\s+Transactions\\s+in\\s+Savings?\\s+Account\\s+(?:(?:no\\.?|number)\\s*[:.]?\\s*)?"
@@ -26,25 +26,42 @@ function findHeader(page) {
   });
   requireLayout(ruled.length <= 1, "Multiple ICICI transaction headers need review.");
   if (ruled.length) return ruled[0];
+  const painted = page.paths.filter(box => box.fill && box.right - box.left >= 18 &&
+    box.bottom - box.top >= 5 && box.bottom - box.top <= 36);
   const byHeight = new Map();
-  for (const box of page.paths) {
-    if (!box.fill || box.right - box.left < 18 || box.bottom - box.top < 5 || box.bottom - box.top > 36) continue;
+  for (const box of painted) {
     const key = [Math.round(box.top), Math.round(box.bottom)].join(":");
     if (!byHeight.has(key)) byHeight.set(key, []);
     byHeight.get(key).push(box);
   }
   const matches = [];
+  function add(top, bottom, columns) {
+    const inHeader = page.items.filter(item => item.y > top && item.y <= bottom + 1 && item.x >= columns[0] && item.x < columns.at(-1));
+    if (inHeader.some(item => {
+      const i = columns.findIndex((left, index) => left <= item.x && item.x < columns[index + 1]);
+      return item.x + item.width > columns[i + 1] + 2;
+    })) return;
+    const fields = fieldsFor(cells(inHeader, columns));
+    if (fields && !matches.some(match => Math.abs(match.top - top) <= 1 && sameNumbers(match.columns, columns))) {
+      matches.push({ top, bottom, columns, fields });
+    }
+  }
   for (const boxes of byHeight.values()) {
     if (boxes.length !== 6) continue;
     boxes.sort((a, b) => a.left - b.left);
     if (boxes.slice(1).some((box, i) => box.left - boxes[i].right < -0.5 || box.left - boxes[i].right > 6)) continue;
     const { top, bottom } = boxes[0];
-    const fields = fieldsFor(boxes.map(box =>
-      pageText(page.items.filter(item => item.x >= box.left && item.x + item.width <= box.right + 1
-        && item.y > top && item.y <= bottom + 1))));
-    if (!fields) continue;
     const columns = [boxes[0].left, ...boxes.slice(1).map((box, i) => (box.left + boxes[i].right) / 2), boxes.at(-1).right];
-    matches.push({ top, bottom, columns, fields });
+    add(top, bottom, columns);
+  }
+  // Some statements paint one header band and draw the narrow dividers over it.
+  // Accept that band only if the divider geometry and all six labels agree.
+  const dividers = verticalRules(page.paths, 3);
+  for (const { top, bottom, left, right } of painted) {
+    const separators = [...new Set(dividers.filter(rule => rule.top <= top + 2 && rule.bottom >= bottom - 2
+      && left + 3 < rule.x && rule.x < right - 3).map(rule => rule.x))].sort((a, b) => a - b);
+    const columns = [left, ...separators, right];
+    if (separators.length === 5 && columns.slice(1).every((edge, i) => edge - columns[i] >= 18)) add(top, bottom, columns);
   }
   requireLayout(matches.length <= 1, "Multiple ICICI transaction headers need review.");
   return matches[0];
