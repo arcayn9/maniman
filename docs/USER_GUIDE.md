@@ -134,6 +134,8 @@ Count a financial event once while retaining its source evidence.
 4. Turn on Smart grouping to review rows with the same counterparty or similar wording. Check the suggested group, deselect any exceptions, then stage a treatment, category or tag. For transfers between owned accounts, choose Transfer Debit and a receiver, or Transfer Credit and a sender. Use Undo last group change to reverse the most recent staged action.
 5. Review each page, the warnings and projected balances. Edit descriptions if needed, tick the completed-review checkbox, and save to the encrypted vault. Check the saved, linked and skipped counts.
 
+When you reopen the same PDF with a different Maniman converter, the review compares the extracted rows with the saved source. Matching rows show Already imported. A difference blocks the repeat import.
+
 A new transaction starts with a masked copy of its statement narration as the editable description. The original narration remains inside the encrypted source evidence. Expand Narration details to inspect extracted fields. Linking preserves the existing transaction description.
 
 Groups are review suggestions. Staged choices stay with their rows when you turn grouping off. Each source row is still imported individually. If both transfer sides were saved separately, open Transactions → Review duplicate transfers and compare the dates and proposed survivor before merging.

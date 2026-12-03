@@ -717,6 +717,51 @@ test("repeat import is idempotent even when source JSON object key order changes
   assert.equal(second.nextState.importBatches.length, 1);
 });
 
+test("reopening the same PDF in either converter skips all verified rows before transaction matching", () => {
+  const app = harness();
+  const python = clone(example);
+  const fingerprint = "sha256:" + "0123456789abcdef".repeat(4);
+  Object.assign(python.source, { documentId: fingerprint, documentFingerprint: fingerprint, profile: "icici-savings-mode-columns-v1" });
+  const section = python.statements[0];
+  section.statementId = `${fingerprint}:s1`;
+  const original = section.transactions[0];
+  Object.assign(original, { observationId: `${fingerprint}:p1:r8`, sourceLocation: { page: 1, row: 8 } });
+  section.transactions.push({ ...clone(original), description: "Second purchase", runningBalanceMinor: 840000,
+    observationId: `${fingerprint}:p1:r9`, sourceLocation: { page: 1, row: 9 } });
+  section.extraction.transactionRowCount = 2;
+  section.balances.closing.amountMinor = 840000;
+  const browser = clone(python);
+  browser.source.converter = "maniman-browser-pdf";
+  browser.statements[0].transactions.forEach((row, index) => {
+    row.observationId = `${fingerprint}:p1:r${index + 10}`;
+    row.sourceLocation.row = index + 10;
+    row.description = row.description.replaceAll(" ", "");
+    row.hints.paymentRail = "UPI";
+  });
+  for (const [first, second] of [[python, browser], [browser, python]]) {
+    const imported = app.call("buildStatementImportPlan", first, state(), config(first));
+    assert.equal(imported.valid, true, JSON.stringify(imported.errors));
+    imported.nextState.transactions[0].description = "Edited in the ledger";
+    const replay = app.call("buildStatementImportPlan", second, imported.nextState, config(second));
+    assert.equal(replay.valid, true, JSON.stringify(replay.errors));
+    assert.equal(replay.noChanges, true);
+    assert.equal(replay.batch.skippedCount, 2);
+    assert.deepEqual(replay.nextState, imported.nextState);
+
+    const changed = clone(second);
+    const rows = changed.statements[0].transactions;
+    [rows[0].description, rows[1].description] = [rows[1].description, rows[0].description];
+    const review = app.call("buildStatementImportPlan", changed, imported.nextState, config(changed));
+    assert.equal(review.valid, false);
+    assert.match(review.errors[0], /page 1, transaction 1/);
+
+    const different = clone(second);
+    different.source.documentFingerprint = "sha256:" + "1".repeat(64);
+    const separate = app.call("buildStatementImportPlan", different, imported.nextState, config(different));
+    assert.equal(separate.nextState.transactions.length, 4);
+  }
+});
+
 test("same-day equal-amount genuine purchases remain separate observations and transactions", () => {
   const app = harness();
   const input = clone(example);
