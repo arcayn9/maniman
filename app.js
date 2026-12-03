@@ -5338,18 +5338,25 @@ function renderStatementTransferAccountEditor(editor, pending) {
   </fieldset>`;
 }
 
+function statementOtherOwnedAccounts(pending, ledger, accountId, currency) {
+  const drafts = (pending.transferAccountDrafts || []).filter(draft => draft.owned === true).map(draft => draft.account);
+  return [...ledger.accounts, ...drafts].filter(account => account.id !== accountId &&
+    (!account.currency || account.currency === currency));
+}
+
+function statementTransferAccountOptions(pending, row, selectedId, accountId) {
+  const draftIds = new Set((pending.transferAccountDrafts || []).map(draft => draft.account.id));
+  return statementOtherOwnedAccounts(pending, state, accountId, row.currency).map(account => {
+    const ending = account.bankAccountNumber ? ` · ••••${account.bankAccountNumber.slice(-4)}` : "";
+    const draft = draftIds.has(account.id) ? " (draft)" : "";
+    return `<option value="${escapeHtml(account.id)}" ${selectedId === account.id ? "selected" : ""}>${escapeHtml(account.name + ending + draft)}</option>`;
+  }).join("");
+}
+
 function renderStatementTransferAccountPicker(pending, row, choice, accountId, rowKey) {
   const label = row.direction === "debit" ? "Receiver account" : "Sender account";
-  const drafts = (pending.transferAccountDrafts || []).map(draft => draft.account);
-  const options = [...state.accounts, ...drafts].filter(account =>
-    account.id !== accountId && (!account.currency || account.currency === row.currency)
-  ).map(account => {
-    const ending = account.bankAccountNumber ? ` · ••••${account.bankAccountNumber.slice(-4)}` : "";
-    const draft = drafts.includes(account) ? " (draft)" : "";
-    return `<option value="${escapeHtml(account.id)}" ${choice.toAccountId === account.id ? "selected" : ""}>${escapeHtml(account.name + ending + draft)}</option>`;
-  }).join("");
   return `<select class="control" aria-label="${label}" data-statement-row="${rowKey}" data-statement-field="toAccountId">
-    <option value="">${label}</option>${options}</select>
+    <option value="">${label}</option>${statementTransferAccountOptions(pending, row, choice.toAccountId, accountId)}</select>
     <button class="button ghost small" type="button" data-create-transfer-account="${rowKey}" aria-label="Create owned ${label.toLowerCase()}">Create owned account</button>`;
 }
 
@@ -5431,6 +5438,16 @@ function statementGroupingSignature(profile, row) {
   return new Set(specific).size >= 2 ? { kind: "wording", value: words.join(" ") } : null;
 }
 
+function statementGroupingAccount(section, config, accounts) {
+  const account = accounts.get(config?.accountId);
+  const currency = section.account.currency || section.transactions[0]?.currency;
+  if (account && (!account.currency || account.currency === currency)) return account;
+  if (config?.accountId === "__new__" && config.newAccountName?.trim()) {
+    return { id: config.accountId, name: config.newAccountName.trim() };
+  }
+  return null;
+}
+
 function statementSmartGroups(pending, ledger) {
   const { document: input, sections } = pending;
   const profile = input.source.profile;
@@ -5447,51 +5464,63 @@ function statementSmartGroups(pending, ledger) {
   const groups = new Map();
   input.statements.forEach((section, sectionIndex) => {
     const config = sections[sectionIndex];
-    const accountId = config?.accountId;
-    const account = accounts.get(accountId);
-    const draft = accountId === "__new__" && config.newAccountName?.trim();
-    if (!account && !draft || account?.currency && account.currency !== section.account.currency) return;
+    const account = statementGroupingAccount(section, config, accounts);
+    if (!account) return;
+    const accountId = account.id;
+    const savedAccount = accounts.has(accountId);
     section.transactions.forEach((row, rowIndex) => {
       const choice = config.rows[rowIndex];
       if (!choice || choice.type === "transfer" || choice.linkTransactionId ||
           observed.has(statementObservationIdentity(input, section, row)) ||
-          (account && statementOwnAccountHint(row, accountId, ledger))) return;
+          (savedAccount && statementOwnAccountHint(row, accountId, ledger))) return;
       const token = native ? statementTransferToken(profile, row) : null;
       const sameSource = item => item.accountId !== accountId && item.data.direction !== row.direction &&
         item.data.amountMinor === row.amountMinor && item.data.currency === row.currency &&
         nearbyTransferDates(statementTransferDate(item.data), statementTransferDate(row));
       if (token && evidence.tokens.get(token)?.some(sameSource)) return;
       const transfers = legacyTransfers.get(row.transactionDate);
-      if (account && transfers?.length && statementOppositeTransferMatches(row, accountId, { ...ledger, transactions: transfers }).length) return;
+      if (savedAccount && transfers?.length && statementOppositeTransferMatches(row, accountId, { ...ledger, transactions: transfers }).length) return;
       const signature = statementGroupingSignature(profile, row);
       if (!signature) return;
       const groupKey = JSON.stringify([sectionIndex, row.direction, signature.kind, signature.value]);
       if (!groups.has(groupKey)) groups.set(groupKey, { id: `${sectionIndex}:${rowIndex}`, direction: row.direction,
-        accountName: account?.name || config.newAccountName, signature, rows: [] });
+        accountId, accountName: account.name, signature, rows: [] });
       groups.get(groupKey).rows.push({ key: `${sectionIndex}:${rowIndex}`, row, choice });
     });
   });
   return [...groups.values()].filter(group => group.rows.length > 1);
 }
 
-function stageStatementSmartGroup(pending, ledger, groupId, selectedKeys, categoryId, tagId) {
+function stageStatementSmartGroup(pending, ledger, groupId, selectedKeys, { treatment, categoryId, tagId, toAccountId } = {}) {
   const group = statementSmartGroups(pending, ledger).find(item => item.id === groupId);
   const selected = group?.rows.filter(item => selectedKeys.has(item.key));
   if (!selected?.length || selected.length !== selectedKeys.size) return "The selected rows changed. Review the group again.";
-  const type = group.direction === "debit" ? "expense" : "income";
-  if (categoryId && !ledger.transactionCategories.some(item => item.id === categoryId && item.type === type)) {
+  const ordinary = group.direction === "debit" ? "expense" : "income";
+  const type = treatment || ordinary;
+  if (type !== ordinary && type !== "transfer") return "Choose a treatment that matches the statement direction.";
+  if (type === "transfer") {
+    const other = statementOtherOwnedAccounts(pending, ledger, group.accountId, selected[0].row.currency)
+      .find(account => account.id === toAccountId);
+    if (!other || other.currency && selected.some(({ row }) => row.currency !== other.currency)) {
+      return "Choose a different owned sender or receiver account with the same currency.";
+    }
+  }
+  if (type !== "transfer" && categoryId && !ledger.transactionCategories.some(item => item.id === categoryId && item.type === type)) {
     return "The category changed. Choose it again.";
   }
   if (tagId && !ledger.tags.some(item => item.id === tagId)) return "The tag changed. Choose it again.";
   const changes = [];
   for (const { key, choice } of selected) {
-    const before = { type: choice.type, categoryId: choice.categoryId };
+    const before = { type: choice.type, categoryId: choice.categoryId, toAccountId: choice.toAccountId };
     classifyStatementRow(choice, type);
-    if (categoryId) choice.categoryId = categoryId;
+    if (type === "transfer") choice.toAccountId = toAccountId;
+    else if (categoryId) choice.categoryId = categoryId;
     const tagAdded = tagId && !choice.explicitTagIds?.includes(tagId) ? tagId : "";
     if (tagAdded) choice.explicitTagIds = [...(choice.explicitTagIds || []), tagAdded];
-    const after = { type: choice.type, categoryId: choice.categoryId };
-    if (tagAdded || before.type !== after.type || before.categoryId !== after.categoryId) changes.push({ key, before, after, tagAdded });
+    const after = { type: choice.type, categoryId: choice.categoryId, toAccountId: choice.toAccountId };
+    if (tagAdded || before.type !== after.type || before.categoryId !== after.categoryId || before.toAccountId !== after.toAccountId) {
+      changes.push({ key, before, after, tagAdded });
+    }
   }
   if (!changes.length) return "The selected rows already have those choices.";
   pending.smartGroupUndo = changes;
@@ -5505,10 +5534,13 @@ function undoStatementSmartGroup(pending) {
     const [section, row] = key.split(":").map(Number);
     const choice = pending.sections[section]?.rows[row];
     if (!choice) continue;
-    if (!preserveClassification && !choice.linkTransactionId && choice.type === after.type && choice.categoryId === after.categoryId) {
+    if (!preserveClassification && !choice.linkTransactionId && choice.type === after.type
+      && choice.categoryId === after.categoryId && choice.toAccountId === after.toAccountId) {
       choice.type = before.type;
       if (before.categoryId) choice.categoryId = before.categoryId;
       else delete choice.categoryId;
+      if (before.toAccountId !== undefined) choice.toAccountId = before.toAccountId;
+      else delete choice.toAccountId;
     }
     if (tagAdded) choice.explicitTagIds = (choice.explicitTagIds || []).filter(id => id !== tagAdded);
   }
@@ -5529,14 +5561,18 @@ function renderStatementSmartGroups(pending) {
   const groupPage = Math.min(pending.smartGroupPage || 0, Math.max(0, Math.ceil(groups.length / groupPageSize) - 1));
   const groupStart = groupPage * groupPageSize;
   const visible = groups.slice(groupStart, groupStart + groupPageSize);
+  const accounts = new Map(state.accounts.map(account => [account.id, account]));
+  const needsAccount = pending.document.statements.some((section, index) =>
+    section.transactions.length && !statementGroupingAccount(section, pending.sections[index], accounts));
   pending.smartGroupPage = groupPage;
   pending.smartRenderedGroups = new Map(visible.map(group => [group.id, group.rows.map(item => item.key)]));
-  return `<section class="statement-smart-review stack compact-stack" aria-label="Smart grouping">
+  return `<section id="statementSmartReview" class="statement-smart-review stack compact-stack" aria-label="Smart grouping">
     <div class="row-actions statement-smart-toolbar">
-      <label class="statement-review-check"><input type="checkbox" id="statementSmartGrouping" ${pending.smartGrouping ? "checked" : ""}> Smart grouping</label>
+      <label class="statement-review-check"><input type="checkbox" id="statementSmartGrouping" ${needsAccount ? 'aria-describedby="statementSmartAccountHint"' : ""} ${pending.smartGrouping ? "checked" : ""}> Smart grouping</label>
       ${pending.smartGroupUndo ? '<button class="button ghost small" type="button" id="undoStatementSmartGroup">Undo last group change</button>' : ""}
     </div>
-    ${pending.smartGrouping ? `<p class="muted">Review suggested groups before staging changes. Each row stays in the statement and can be edited individually.</p>
+    ${needsAccount ? '<p id="statementSmartAccountHint" class="muted">Choose an account in the statement currency or enter a new account alias to see suggested groups.</p>' : ""}
+    ${pending.smartGrouping ? `${groups.length ? '<p class="muted">Review suggested groups before staging changes. Each row stays in the statement and can be edited individually.</p>' : ""}
       ${visible.map(group => {
         const type = group.direction === "debit" ? "expense" : "income";
         const title = group.signature.kind === "counterparty" ? group.signature.label : "Similar wording";
@@ -5544,6 +5580,8 @@ function renderStatementSmartGroups(pending) {
         const rowStart = rowPage * rowPageSize;
         const rows = group.rows.slice(rowStart, rowStart + rowPageSize);
         const options = pending.smartGroupOptions?.get(group.id) || {};
+        const transfer = options.treatment === "transfer";
+        const otherAccount = group.direction === "debit" ? "Receiver account" : "Sender account";
         const selectedCount = group.rows.filter(item => !pending.smartExcluded?.has(item.key)).length;
         return `<details class="statement-section" data-smart-group-id="${group.id}" ${pending.smartOpenGroup === group.id ? "open" : ""}>
           <summary>${escapeHtml(title)} · ${escapeHtml(group.accountName)} · ${group.rows.length} ${group.direction} rows</summary>
@@ -5563,14 +5601,21 @@ function renderStatementSmartGroups(pending) {
             </div>` : ""}
             <p class="muted" data-smart-selected-count role="status">${selectedCount} of ${group.rows.length} rows selected</p>
             <div class="workspace-filter-form">
-              <label class="field"><span class="field-label">${titleCase(type)} category</span>
-                <select class="control" name="categoryId">${statementCategoryChoices(type, options.categoryId, { group: true })}</select></label>
+              <label class="field"><span class="field-label">Treatment</span><select class="control" name="treatment">
+                <option value="${type}">${titleCase(type)}</option>
+                <option value="transfer" ${transfer ? "selected" : ""}>${transferDirectionLabel(group.direction)}</option>
+              </select></label>
+              ${transfer ? `<label class="field"><span class="field-label">${otherAccount}</span>
+                <select class="control" name="toAccountId" required><option value="">Choose an owned account</option>
+                  ${statementTransferAccountOptions(pending, group.rows[0].row, options.toAccountId, group.accountId)}</select></label>`
+                : `<label class="field"><span class="field-label">${titleCase(type)} category</span>
+                  <select class="control" name="categoryId">${statementCategoryChoices(type, options.categoryId, { group: true })}</select></label>`}
               <label class="field"><span class="field-label">Add tag</span><select class="control" name="tagId">
                 <option value="">No tag</option>${state.tags.map(tag => `<option value="${escapeHtml(tag.id)}" ${options.tagId === tag.id ? "selected" : ""}>${escapeHtml(tag.name)}</option>`).join("")}</select></label>
-              <button class="button ghost" type="submit">Stage selected as ${type === "expense" ? "expenses" : "income"}</button>
+              <button class="button ghost" type="submit">Stage selected as ${transfer ? "transfers" : type === "expense" ? "expenses" : "income"}</button>
             </div>
           </form></details>`;
-      }).join("") || '<p class="muted">No similar rows are ready to group. Confirm the statement account to look for matches.</p>'}
+      }).join("") || (needsAccount ? "" : '<p class="muted">No similar unreviewed rows are eligible for grouping.</p>')}
       ${groups.length > groupPageSize ? `<div class="row-actions" aria-label="Suggested group pages">
         <button class="button ghost small" type="button" data-smart-group-page="${groupPage - 1}" ${groupPage === 0 ? "disabled" : ""}>Previous groups</button>
         <span>${groupStart + 1}–${groupStart + visible.length} of ${groups.length}</span>
@@ -5778,15 +5823,21 @@ function bindStatementImportEvents() {
     render();
   }));
   document.querySelectorAll("[data-statement-section]").forEach((input) => input.addEventListener("change", (event) => {
-    pending.sections[Number(input.dataset.statementSection)][input.dataset.statementProperty] = event.target.value;
+    const property = input.dataset.statementProperty;
+    pending.sections[Number(input.dataset.statementSection)][property] = event.target.value;
     invalidateStatementReview(pending);
+    const smartReview = document.querySelector("#statementSmartReview");
+    if (property === "newAccountName" && pending.smartGrouping && smartReview) {
+      smartReview.outerHTML = renderStatementSmartGroups(pending);
+      bindStatementSmartGroups(pending);
+    }
   }));
   document.querySelectorAll("[data-statement-row]").forEach((input) => input.addEventListener("change", (event) => {
     const [sectionIndex, rowIndex] = input.dataset.statementRow.split(":").map(Number);
     const row = pending.sections[sectionIndex].rows[rowIndex];
     const field = input.dataset.statementField;
     const groupEdit = pending.smartGroupUndo?.find(change => change.key === input.dataset.statementRow);
-    if (groupEdit && ["type", "categoryId"].includes(field) && row[field] !== event.target.value) {
+    if (groupEdit && ["type", "categoryId", "toAccountId"].includes(field) && row[field] !== event.target.value) {
       groupEdit.preserveClassification = true;
     }
     row.bulkTransferLink = "";
@@ -5895,17 +5946,19 @@ function bindStatementImportEvents() {
 }
 
 function bindStatementSmartGroups(pending) {
-  document.querySelector("#statementSmartGrouping")?.addEventListener("change", event => {
+  const panel = document.querySelector("#statementSmartReview");
+  if (!panel) return;
+  panel.querySelector("#statementSmartGrouping")?.addEventListener("change", event => {
     pending.smartGrouping = event.target.checked;
     render();
     document.querySelector("#statementSmartGrouping")?.focus({ preventScroll: true });
   });
-  document.querySelectorAll("[data-smart-group-id]").forEach(panel => panel.addEventListener("toggle", () => {
-    if (!panel.isConnected) return;
-    if (panel.open) pending.smartOpenGroup = panel.dataset.smartGroupId;
-    else if (pending.smartOpenGroup === panel.dataset.smartGroupId) pending.smartOpenGroup = "";
+  panel.querySelectorAll("[data-smart-group-id]").forEach(group => group.addEventListener("toggle", () => {
+    if (!group.isConnected) return;
+    if (group.open) pending.smartOpenGroup = group.dataset.smartGroupId;
+    else if (pending.smartOpenGroup === group.dataset.smartGroupId) pending.smartOpenGroup = "";
   }));
-  document.querySelectorAll("[data-smart-selection]").forEach(input => input.addEventListener("change", () => {
+  panel.querySelectorAll("[data-smart-selection]").forEach(input => input.addEventListener("change", () => {
     pending.smartExcluded ||= new Set();
     if (input.checked) pending.smartExcluded.delete(input.value);
     else pending.smartExcluded.add(input.value);
@@ -5914,18 +5967,23 @@ function bindStatementSmartGroups(pending) {
     const count = keys.filter(key => !pending.smartExcluded.has(key)).length;
     form.querySelector("[data-smart-selected-count]").textContent = `${count} of ${keys.length} rows selected`;
   }));
-  document.querySelectorAll("[data-smart-group-form] select").forEach(input => input.addEventListener("change", () => {
+  panel.querySelectorAll("[data-smart-group-form] select").forEach(input => input.addEventListener("change", () => {
     const id = input.closest("form").dataset.smartGroupForm;
     pending.smartGroupOptions ||= new Map();
     const options = pending.smartGroupOptions.get(id) || {};
     pending.smartGroupOptions.set(id, { ...options, [input.name]: input.value });
+    if (input.name === "treatment") {
+      pending.smartOpenGroup = id;
+      render();
+      document.querySelector(`[data-smart-group-form="${id}"] select[name="treatment"]`)?.focus({ preventScroll: true });
+    }
   }));
-  document.querySelectorAll("[data-smart-group-page]").forEach(button => button.addEventListener("click", () => {
+  panel.querySelectorAll("[data-smart-group-page]").forEach(button => button.addEventListener("click", () => {
     pending.smartGroupPage = Number(button.dataset.smartGroupPage);
     render();
     document.querySelector("#statementSmartGrouping")?.focus({ preventScroll: true });
   }));
-  document.querySelectorAll("[data-smart-row-page]").forEach(button => button.addEventListener("click", () => {
+  panel.querySelectorAll("[data-smart-row-page]").forEach(button => button.addEventListener("click", () => {
     const id = button.closest("form").dataset.smartGroupForm;
     pending.smartRowPages ||= new Map();
     pending.smartRowPages.set(id, Number(button.dataset.smartRowPage));
@@ -5933,7 +5991,7 @@ function bindStatementSmartGroups(pending) {
     render();
     document.querySelector(`[data-smart-group-id="${id}"] summary`)?.focus({ preventScroll: true });
   }));
-  document.querySelectorAll("[data-smart-group-form]").forEach(form => form.addEventListener("submit", event => {
+  panel.querySelectorAll("[data-smart-group-form]").forEach(form => form.addEventListener("submit", event => {
     event.preventDefault();
     if (vaultOperationDepth || pendingStatementImport !== pending || !pending.smartGrouping) return;
     const values = new FormData(form);
@@ -5941,14 +5999,18 @@ function bindStatementSmartGroups(pending) {
     const keys = pending.smartRenderedGroups.get(groupId) || [];
     const selected = new Set(keys.filter(key => !pending.smartExcluded?.has(key)));
     if (!selected.size) return showToast("Select at least one row in this group.");
-    const error = stageStatementSmartGroup(pending, state, groupId, selected, values.get("categoryId"), values.get("tagId"));
+    const error = stageStatementSmartGroup(pending, state, groupId, selected, {
+      treatment: values.get("treatment"), categoryId: values.get("categoryId"),
+      tagId: values.get("tagId"), toAccountId: values.get("toAccountId")
+    });
     if (error) return showToast(error);
     pending.smartOpenGroup = groupId;
     render();
-    document.querySelector(`[data-smart-group-id="${groupId}"] summary`)?.focus();
+    (document.querySelector(`[data-smart-group-id="${groupId}"] summary`) ||
+      document.querySelector("#statementSmartGrouping"))?.focus();
     showToast(`Staged changes on ${pending.smartGroupUndo.length} ${pending.smartGroupUndo.length === 1 ? "row" : "rows"}.`);
   }));
-  document.querySelector("#undoStatementSmartGroup")?.addEventListener("click", () => {
+  panel.querySelector("#undoStatementSmartGroup")?.addEventListener("click", () => {
     undoStatementSmartGroup(pending);
     render();
     document.querySelector("#statementSmartGrouping")?.focus({ preventScroll: true });

@@ -196,7 +196,7 @@ async function readStatement({ getPage, pageCount, profile, fingerprint }) {
   let characters = 0;
   for (let number = 1; number <= pageCount && !reader.ended; number++) {
     const page = await getPage(number);
-    characters += page.items.reduce((sum, item) => sum + item.text.length, 0);
+    characters += page.characters ?? page.items.reduce((sum, item) => sum + item.text.length, 0);
     requireLayout(characters <= limits.characters && page.paths.length <= limits.paths, "The PDF exceeds the local text or geometry limit.");
     try { reader.consume(page, number); }
     catch (error) {
