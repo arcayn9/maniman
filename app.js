@@ -5561,21 +5561,18 @@ function renderStatementSmartGroups(pending) {
   const groupPage = Math.min(pending.smartGroupPage || 0, Math.max(0, Math.ceil(groups.length / groupPageSize) - 1));
   const groupStart = groupPage * groupPageSize;
   const visible = groups.slice(groupStart, groupStart + groupPageSize);
-  let emptyMessage = "No similar unreviewed rows are eligible for grouping.";
-  if (pending.smartGrouping && !groups.length) {
-    const accounts = new Map(state.accounts.map(account => [account.id, account]));
-    const unmapped = pending.document.statements.some((section, index) =>
-      section.transactions.length && !statementGroupingAccount(section, pending.sections[index], accounts));
-    if (unmapped) emptyMessage = "Choose an account in the statement currency or enter a new account alias to find matches.";
-  }
+  const accounts = new Map(state.accounts.map(account => [account.id, account]));
+  const needsAccount = pending.document.statements.some((section, index) =>
+    section.transactions.length && !statementGroupingAccount(section, pending.sections[index], accounts));
   pending.smartGroupPage = groupPage;
   pending.smartRenderedGroups = new Map(visible.map(group => [group.id, group.rows.map(item => item.key)]));
   return `<section id="statementSmartReview" class="statement-smart-review stack compact-stack" aria-label="Smart grouping">
     <div class="row-actions statement-smart-toolbar">
-      <label class="statement-review-check"><input type="checkbox" id="statementSmartGrouping" ${pending.smartGrouping ? "checked" : ""}> Smart grouping</label>
+      <label class="statement-review-check"><input type="checkbox" id="statementSmartGrouping" ${needsAccount ? 'aria-describedby="statementSmartAccountHint"' : ""} ${pending.smartGrouping ? "checked" : ""}> Smart grouping</label>
       ${pending.smartGroupUndo ? '<button class="button ghost small" type="button" id="undoStatementSmartGroup">Undo last group change</button>' : ""}
     </div>
-    ${pending.smartGrouping ? `<p class="muted">Review suggested groups before staging changes. Each row stays in the statement and can be edited individually.</p>
+    ${needsAccount ? '<p id="statementSmartAccountHint" class="muted">Choose an account in the statement currency or enter a new account alias to see suggested groups.</p>' : ""}
+    ${pending.smartGrouping ? `${groups.length ? '<p class="muted">Review suggested groups before staging changes. Each row stays in the statement and can be edited individually.</p>' : ""}
       ${visible.map(group => {
         const type = group.direction === "debit" ? "expense" : "income";
         const title = group.signature.kind === "counterparty" ? group.signature.label : "Similar wording";
@@ -5618,7 +5615,7 @@ function renderStatementSmartGroups(pending) {
               <button class="button ghost" type="submit">Stage selected as ${transfer ? "transfers" : type === "expense" ? "expenses" : "income"}</button>
             </div>
           </form></details>`;
-      }).join("") || `<p class="muted">${emptyMessage}</p>`}
+      }).join("") || (needsAccount ? "" : '<p class="muted">No similar unreviewed rows are eligible for grouping.</p>')}
       ${groups.length > groupPageSize ? `<div class="row-actions" aria-label="Suggested group pages">
         <button class="button ghost small" type="button" data-smart-group-page="${groupPage - 1}" ${groupPage === 0 ? "disabled" : ""}>Previous groups</button>
         <span>${groupStart + 1}–${groupStart + visible.length} of ${groups.length}</span>
