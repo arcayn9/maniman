@@ -34,13 +34,17 @@ async function readPage(pdf, ops, number) {
       if (![a, b, c, d, x, y, item.width].every(Number.isFinite) || item.width < 0) {
         throw new LayoutError("The PDF contains unsupported positioned text.");
       }
-      // The baseline determines the table row. Italic glyphs can have a
-      // sheared outline while their baseline stays horizontal.
+      // Italic glyphs can have a sheared outline while their baseline stays horizontal.
       if (a <= 0 || d <= 0 || a * d - b * c <= 0 || (Math.abs(b) > 0.001 && Math.abs(b / a) * item.width > 0.4)) {
         unplacedText.push(textBounds(x, y, a, b, c, d, item.width, height));
         continue;
       }
-      items.push({ text: value, x, y: height - y, width: item.width });
+      const baseline = height - y;
+      const font = text.styles?.[item.fontName];
+      const ascent = font?.ascent > 0 && font.ascent <= 1.5 ? font.ascent : 0.8;
+      const descent = font?.descent <= 0 && font.descent >= -0.5 ? font.descent : -0.2;
+      items.push({ text: value, x, y: baseline, width: item.width,
+        top: baseline - d * ascent, bottom: baseline - d * descent });
     }
     return { width, height, items, unplacedText, characters, paths: pagePaths(operators, ops, height) };
   } finally {
