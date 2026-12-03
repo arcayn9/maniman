@@ -79,6 +79,33 @@ test("browser ICICI detects the carried balance and a whitespace-separated total
   assert.equal(result.statements[0].balances.closing.amountMinor, 90025);
 });
 
+test("ICICI keeps a wrapped narration with its movement when the baseline touches the next row", async () => {
+  async function loadPage(number, baseline) {
+    const page = positioned(icici.pages[number - 1], icici, number);
+    const items = page.items.map(({ text, x, y, width }) => ({
+      str: text,
+      transform: [8, 0, 0, 8, x, page.height - (text === "January order 2" ? baseline : y)],
+      width,
+      fontName: "synthetic"
+    }));
+    const positionedPage = await readPage({ getPage: async () => ({
+      view: [0, 0, page.width, page.height], rotate: 0, userUnit: 1,
+      getTextContent: async () => ({ items, styles: { synthetic: { ascent: 0.8, descent: -0.2 } } }),
+      getOperatorList: async () => ({ fnArray: [], argsArray: [] }), cleanup() {}
+    }) }, {}, number);
+    return { ...positionedPage, paths: page.paths };
+  }
+  const result = await convert(icici, profiles.icici, number => loadPage(number, 316));
+  const [debit, credit] = result.statements[0].transactions;
+  assert.deepEqual([debit, credit].map(({ description, amountMinor, runningBalanceMinor }) =>
+    [description, amountMinor, runningBalanceMinor]), [
+    ["SYNTHETIC SHOP / ACCOUNT 000012341234 order 44 | sample January order 2", 15975, 84025],
+    ["MMT/IMPS/000123456789/Invented refund", 6000, 90025]
+  ]);
+  await assert.rejects(convert(icici, profiles.icici, number => loadPage(number, 318)),
+    /Page 1 · Row 2 · ICICI text crosses a transaction row separator/);
+});
+
 test("invalid money and mismatched statement balances fail without exposing cell contents", async () => {
   assert.equal(minor("₹1,15,889.100", "INR"), 11588910);
   assert.equal(minor("50.00 DR", "INR"), -5000);

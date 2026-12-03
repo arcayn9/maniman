@@ -13,6 +13,18 @@ const contact = /^(?:www\.)?(?:icicibank\.com|icici\.bank\.in)\s+Dial\s+your\s+B
 const legend = /^Legends?\s+for\s+transactions\s+in\s+your\s+Account\s+Statement$/i;
 const dateLabel = /^(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})$/;
 
+function rowY(item) {
+  return ((item.top ?? item.y) + (item.bottom ?? item.y)) / 2;
+}
+
+function fitsRow(item, top, bottom) {
+  if (item.top === undefined || item.bottom === undefined) return true;
+  const overlap = Math.min(item.bottom, bottom) - Math.max(item.top, top);
+  // Allow for small font descenders and rule thickness. Do not guess when a
+  // substantial part of a text run could belong to the adjacent row.
+  return overlap >= (item.bottom - item.top) * 0.75;
+}
+
 function fieldsFor(values) {
   const fields = values.map(label => headings[normalized(label)]);
   return fields.length === 6 && fields.every(Boolean) && new Set(fields).size === 6 ? fields : null;
@@ -116,11 +128,11 @@ class IciciReader {
     const anchors = items.filter(item => (this.field(item) === "date" && dateLabel.test(item.text)) ||
       (this.field(item) === "description" && /^total$/i.test(item.text)));
     requireLayout(anchors.length, "A headerless ICICI page has no verified dates or totals.");
-    const anchor = Math.min(...anchors.map(item => item.y));
+    const anchor = Math.min(...anchors.map(rowY));
     const index = rules.findLastIndex(rule => rule <= anchor);
     requireLayout(index >= 0, "The first ICICI continuation row lacks a separator.");
     if (index > 0) {
-      const prior = lines(items.filter(item => this.field(item) && item.y >= rules[0] && item.y < rules[index]));
+      const prior = lines(items.filter(item => this.field(item) && rowY(item) >= rules[0] && rowY(item) < rules[index]));
       requireLayout(prior.every(({ text }) => printedPage.test(text) || /^(?:ICICI\s+Bank|(?:www\.)?(?:icicibank\.com|icici\.bank\.in))$/i.test(text)),
         "Unverified content precedes the first ICICI continuation row.");
     }
@@ -128,15 +140,15 @@ class IciciReader {
   }
 
   totalCutoff(items, rules, end) {
-    const words = items.filter(item => item.y >= rules[0] && item.y < end && this.field(item));
+    const words = items.filter(item => rowY(item) >= rules[0] && rowY(item) < end && this.field(item));
     for (const item of words) {
       if (this.field(item) !== "description" || !/^total$/i.test(item.text)) continue;
       const row = words.filter(other => Math.abs(other.y - item.y) <= 3);
       const columns = row.map(other => this.field(other));
       if (columns.includes("date") || row.some(other => other !== item && this.field(other) === "description")) continue;
-      const line = Math.min(...row.map(other => other.y));
-      const prior = rules[rules.findLastIndex(rule => rule <= item.y)];
-      if (!words.some(other => prior <= other.y && other.y < line)) return prior;
+      const line = Math.min(...row.map(rowY));
+      const prior = rules[rules.findLastIndex(rule => rule <= rowY(item))];
+      if (!words.some(other => prior <= rowY(other) && rowY(other) < line)) return prior;
       if (columns.includes("debit") && columns.includes("credit")) return line;
     }
     return null;
@@ -180,16 +192,17 @@ class IciciReader {
     this.furniture(headerText, number);
     requireLayout(this.period, "The ICICI Savings statement heading and declared period are missing.");
     if (!this.ended) {
-      const remainder = page.items.filter(item => item.y >= rules.at(-1));
+      const remainder = page.items.filter(item => rowY(item) >= rules.at(-1));
       requireLayout(!remainder.some(item => this.field(item) === "date" && dateLabel.test(item.text)),
         "An ICICI transaction date lies outside the table.");
       this.furniture(pageText(remainder), number);
     }
     const groups = rules.slice(1).map(() => []);
     let index = 0;
-    for (const item of [...page.items].sort((a, b) => a.y - b.y)) {
-      if (!this.field(item) || item.y < rules[0]) continue;
-      while (index < groups.length && item.y >= rules[index + 1]) index++;
+    for (const item of [...page.items].sort((a, b) => rowY(a) - rowY(b))) {
+      const y = rowY(item);
+      if (!this.field(item) || y < rules[0]) continue;
+      while (index < groups.length && y >= rules[index + 1]) index++;
       if (index === groups.length) break;
       groups[index].push(item);
     }
@@ -197,9 +210,12 @@ class IciciReader {
     let balanceOnly = false;
     const tight = fields.map((field, i) => ["date", "debit", "credit", "balance"].includes(field) ? i : -1);
     let row = 0;
-    for (const group of groups.filter(group => group.length)) {
+    for (const [band, group] of groups.entries()) {
+      if (!group.length) continue;
       row++;
       try {
+        requireLayout(group.every(item => fitsRow(item, rules[band], rules[band + 1])),
+          "ICICI text crosses a transaction row separator.");
         const values = Object.fromEntries(cells(group, columns, tight).map((cell, i) => [fields[i], cell]));
         requireLayout(Object.entries(values).every(([field, value]) => value.length <= (field === "description" ? 16000 : 512)),
           "An ICICI cell is too long.");
