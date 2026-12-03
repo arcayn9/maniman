@@ -107,6 +107,16 @@ test("smart grouping separates direction, account, and near-lookalike merchants"
   assert.equal(results[0].rows[1].row.sourceLocation.page, 2);
 });
 
+test("smart grouping uses the transaction currency when the statement account currency is unknown", () => {
+  const app = harness();
+  const pending = statementGroupingReview();
+  const ledger = app.call("normalizeState", state());
+  pending.document.statements[0].account.currency = null;
+  assert.equal(app.call("statementSmartGroups", pending, ledger).length, 3);
+  ledger.accounts[0].currency = "USD";
+  assert.deepEqual(app.call("statementSmartGroups", pending, ledger), []);
+});
+
 test("smart grouping excludes transfers, owned-account matches, links, and already imported rows", () => {
   const app = harness();
   const pending = statementGroupingReview();
