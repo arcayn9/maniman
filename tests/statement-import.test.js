@@ -498,6 +498,109 @@ test("guided duplicate cleanup merges separate entries, retains source dates and
   }
 });
 
+function importedCleanupPair(app, debitProfile, debitDescription, creditProfile, creditDescription, options = {}) {
+  const ledger = options.ledger || state();
+  const accounts = options.accounts || ["sbi-one", "another-owned-account"];
+  for (const id of accounts) {
+    if (!ledger.accounts.some(account => account.id === id)) ledger.accounts.push({ ...ledger.accounts[0], id, name: id });
+  }
+  const sides = [
+    ["debit", debitProfile, debitDescription, "expense", options.debitReferences || []],
+    ["credit", creditProfile, creditDescription, "income", options.creditReferences || []]
+  ];
+  let current = ledger;
+  for (const [index, [direction, profile, description, treatment, references]] of sides.entries()) {
+    const { input, options: review } = narratedTransfer(direction, { treatment });
+    Object.assign(input.source, { profile, documentId: `cleanup-${direction}-${options.label || "pair"}` });
+    Object.assign(input.statements[0].transactions[0], { description, references });
+    Object.assign(review.sections[0], { accountId: accounts[index] });
+    review.sections[0].rows[0].keepSeparate = true;
+    const result = app.call("buildStatementImportPlan", input, current, review);
+    assert.equal(result.valid, true, JSON.stringify(result.errors));
+    current = result.nextState;
+  }
+  return current;
+}
+
+test("duplicate transfer review accepts SBI, generic and card evidence across owned account pairs", () => {
+  const app = harness();
+  const ledger = importedCleanupPair(app, "sbi-savings-columns-v1", "TRANSFER TO UPI/DR/000123456789/Synthetic",
+    "sbi-savings-columns-v1", "UPI/CR/000123456789/Synthetic", { label: "same-profile", accounts: ["sbi-first", "sbi-second"] });
+  const mixed = importedCleanupPair(app, "sbi-savings-columns-v1", "UPI/DR/000123456780/Synthetic",
+    "hdfc-bank-columns-v1", "UPI-Invented-store.example@okbank-SYNT0000123-000123456780-synthetic",
+    { ledger, label: "mixed-profile", accounts: ["sbi-first", "personal-savings"] });
+  const combined = importedCleanupPair(app, "generic-explicit-columns-v1", "NEFT to owned card",
+    "hdfc-credit-card-billing-v1", "NEFT payment | UTR: SYNTH0001000",
+    { ledger: mixed, label: "card", accounts: ["generic-savings", "owned-card"], debitReferences: [{ type: "utr", value: "SYNTH0001000" }] });
+
+  const candidates = app.call("transferCleanupCandidates", combined);
+  assert.deepEqual(candidates.map(({ from, to }) => [from.id, to.id]),
+    [["sbi-first", "sbi-second"], ["sbi-first", "personal-savings"], ["generic-savings", "owned-card"]]);
+  const { debit, credit } = candidates[2];
+  const merged = app.call("buildTransferCleanupPlan", combined, debit.tx.id, credit.tx.id);
+  assert.equal(merged.transactions.length, 5);
+  assert.equal(merged.statementObservations.length, 6);
+  assert.equal(merged.transactions.find(tx => tx.id === debit.tx.id).toAccountId, "owned-card");
+});
+
+test("duplicate transfer review keeps amount-only, local or conflicting references and repeated IDs out of merge suggestions", () => {
+  const app = harness();
+  const ledger = importedCleanupPair(app, "generic-explicit-columns-v1", "UPI/RRN: 000123456789/Synthetic",
+    "sbi-savings-columns-v1", "UPI/CR/000123456789/Synthetic");
+  assert.equal(app.call("transferCleanupCandidates", ledger).length, 1);
+  for (const change of [
+    { description: "UPI payment account number 000123456789" },
+    { description: "UPI account XXXX6789", references: [{ type: "bank_reference", value: "000123456789" }] },
+    { description: "UPI/DR/000123456789/Synthetic" },
+    { description: "UPI/CR/000123456789/Synthetic | RRN: 000123456780" },
+    { description: "UPI/CR/000123456789/Synthetic", references: [{ type: "rrn", value: "000123456780" }] },
+    { amountMinor: 80001 },
+    { postingDate: "2026-10-09" }
+  ]) {
+    const changed = clone(ledger);
+    Object.assign(changed.statementObservations[1].data, change);
+    assert.deepEqual(app.call("transferCleanupCandidates", changed), [], JSON.stringify(change));
+  }
+  const reused = clone(ledger);
+  const [source] = reused.statementObservations;
+  reused.transactions.push({ ...reused.transactions[0], id: "another-debit" });
+  reused.statementObservations.push({ ...source, id: "other-observation", transactionId: "another-debit" });
+  assert.deepEqual(app.call("transferCleanupCandidates", reused), []);
+});
+
+test("duplicate transfer review can reach account pairs beyond its first 20 matches", () => {
+  const app = harness();
+  const ledger = importedCleanupPair(app, "sbi-savings-columns-v1", "UPI/DR/000123456789/Synthetic",
+    "generic-explicit-columns-v1", "UPI RRN: 000123456789");
+  const [debit, credit] = ledger.transactions;
+  const [source, destination] = ledger.statementObservations;
+  for (let i = 1; i <= 20; i++) {
+    const id = String(200000 + i).padStart(12, "0");
+    const debitDescription = `UPI/DR/${id}/Source`, creditDescription = `UPI RRN: ${id}`;
+    ledger.transactions.push({ ...debit, id: `db-${i}`, description: debitDescription },
+      { ...credit, id: `cr-${i}`, description: creditDescription });
+    ledger.statementObservations.push(
+      { ...source, id: `source-${i}`, transactionId: `db-${i}`, data: { ...source.data, description: debitDescription } },
+      { ...destination, id: `dest-${i}`, transactionId: `cr-${i}`, data: { ...destination.data, description: creditDescription } }
+    );
+  }
+  const lastAccount = { ...ledger.accounts.at(-1), id: "late-account", name: "Later pair account" };
+  ledger.accounts.push(lastAccount);
+  ledger.transactions.at(-1).accountId = lastAccount.id;
+  ledger.statementObservations.at(-1).accountId = lastAccount.id;
+  app.context.cleanupLedger = JSON.stringify(ledger);
+  vm.runInContext("state = JSON.parse(cleanupLedger)", app.context);
+  const first = app.call("renderTransferCleanup");
+  assert.match(first, /Page 1 of 2/);
+  assert.doesNotMatch(first, /Later pair account/);
+  vm.runInContext("transferCleanupPage = 1", app.context);
+  const later = app.call("renderTransferCleanup");
+  assert.match(later, /Page 2 of 2/);
+  assert.match(later, /Later pair account/);
+  vm.runInContext("state.statementObservations.pop()", app.context);
+  assert.doesNotMatch(app.call("renderTransferCleanup"), /Page 2 of 2/);
+});
+
 function dailyBalanceStatement(id, postings, { start = "2026-10-01", end = "2026-10-31", profile = "icici-savings-mode-columns-v1" } = {}) {
   const input = clone(example);
   Object.assign(input.source, { documentId: id, profile, pageCount: 2 });
