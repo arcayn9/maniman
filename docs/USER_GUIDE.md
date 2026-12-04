@@ -89,7 +89,9 @@ Find transactions by month, search terms and filters.
 4. Select the pencil to open the editor directly above the entry. Select the disk to save or Cancel to close it. The same editor opens in Overview and Insights.
 5. Select the trash icon, read the warning and confirm to remove an individual entry.
 
-To change categories or tags on several entries, filter the ledger and choose Bulk edit. Select entries across pages or select the current page. Choose the category or tag changes, preview them, then apply them. Undo last bulk edit restores the affected values that still match the batch while retaining later changes.
+Filter the ledger and choose Bulk edit to change categories, apply tags, or convert expenses and income to transfers. Search tags by name or create one from the search field. For transfer conversions, the chosen account receives expenses and sends income. Preview the selected rows before applying. Undo last bulk edit preserves later individual changes.
+
+When editing an existing transfer, use Create account under To account to add a receiver. Maniman saves the new account with your edited transaction.
 
 Open Manage tags to create or edit a tag, preview matching transactions, and add or remove the tag on selected rows. Clear search resets the preview and selection while keeping your chosen tag. Use Undo last bulk tag edit to reverse the most recent tag change. Clearing Tags in the transaction editor removes all tags from that entry.
 
@@ -337,7 +339,7 @@ Use configured hosting while keeping vault credentials separate.
 1. On a configured host, sign in before vault unlock, or choose Create a new account. Enter an account password of at least 6 characters for registration. Follow confirmation if required; Resend confirmation email is available on the sign-in screen and in Settings → Cloud sync.
 2. Unlock the account vault with its vault passphrase or recovery key. On your phone and laptop, use the same account and the same vault secret. Account password and vault passphrase serve different purposes.
 3. If your account has no encrypted vault yet, create one or explicitly choose the existing local-only vault on this browser. For older cloud records, the local vault’s key can protect those records without merging the two datasets. The original local copy is retained.
-4. Use Settings → Cloud sync → Sync now and check the reported status before changing devices. A clean device can receive a newer cloud snapshot; conflicting edits are preserved and must be exported before recovery.
+4. Use Settings → Cloud sync → Sync now and check the reported status before changing devices. If the cloud copy has all your changes, open Resolve cloud conflict on the other device, enter the cloud vault passphrase or recovery key, and confirm Use cloud copy on this device. Export previous device copy retrieves the encrypted backup of the replaced vault.
 5. Local-only use remains available without an account. Choose Change account on the vault screen to return to cloud sign-in, or sign in through Settings after unlocking. Use Sign out to leave the cloud account.
 
 Registration acceptance is not proof of email delivery. If account credentials are rejected, use the account password, not the vault passphrase. A stale session returns to sign-in without deleting encrypted data. If cloud reads fail on a new device, reconnect and use Retry opening workspace rather than creating a competing vault.
