@@ -289,6 +289,34 @@ test("a clean local replica adopts a newer same-vault cloud copy before renderin
   assert.equal(app.evaluate("secureRemoteConflict"), false);
 });
 
+test("cloud conflict recovery requires a fresh confirmation when the reviewed copy changes", async () => {
+  const app = harness();
+  const device = { format: "test-vault", vaultId: "device", revision: 2 };
+  const reviewed = { format: "test-vault", vaultId: "cloud", revision: 3 };
+  const latest = { ...reviewed, revision: 4 };
+  app.owner("user:owner-A");
+  app.envelope(device);
+  app.context.reviewed = reviewed;
+  app.context.fakeClient = { from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({
+    data: { state: latest, revision: 9 }, error: null
+  }) }) }) }) };
+  app.evaluate('cloud.user = {id:"owner-A"}; cloud.client = fakeClient; secureRemoteConflict = true; cloud.conflictEnvelope = reviewed;');
+  let resolved = 0;
+  app.secure.resolveToCloud = async candidate => {
+    resolved++;
+    app.envelope(candidate);
+    return baseState();
+  };
+  await app.call("useCloudVaultCopy", "synthetic cloud secret", false);
+  assert.equal(resolved, 0);
+  assert.deepEqual(app.secure.getEnvelope(), device);
+  assert.match(app.evaluate("cloud.lastError"), /cloud copy changed/i);
+  await app.call("useCloudVaultCopy", "synthetic cloud secret", false);
+  assert.equal(resolved, 1);
+  assert.deepEqual(app.secure.getEnvelope(), latest);
+  assert.equal(app.evaluate("secureRemoteConflict"), false);
+});
+
 test("unsynced local work is retained when the cloud still matches the acknowledged baseline", async () => {
   const app = harness(); app.envelope({ format: "test-vault", vaultId: "same-vault", revision: 4 });
   app.secure.isAcknowledged = async (candidate) => candidate?.revision === 3;

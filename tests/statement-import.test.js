@@ -705,6 +705,36 @@ test("statement import preserves source evidence, coverage and exact minor units
   assert.equal(before.transactions.length, 0);
 });
 
+test("bulk conversion orients expenses and income as transfers and preserves later account edits on undo", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", state());
+  ledger.accounts.push({ id: "usd", name: "Dollar account", currency: "USD" });
+  ledger.transactions = [
+    { id: "expense", type: "expense", accountId: "icici", category: "Food", date: "2026-10-05", amount: 20,
+      description: "Synthetic expense", statementEvidence: ["expense-evidence"] },
+    { id: "income", type: "income", accountId: "icici", category: "Salary", date: "2026-10-05", amount: 40,
+      description: "Synthetic income", statementEvidence: ["income-evidence"] }
+  ];
+  const view = { scope: "all", query: "", type: "all", account: "all", tag: "all" };
+  const selected = ["expense", "income"];
+  for (const id of ["icici", "usd", "missing"]) {
+    assert.match(app.call("buildLedgerBulkPlan", ledger, view, selected, { transferAccountId: id }).error, /choose (a different|an available)/i);
+  }
+  const plan = app.call("buildLedgerBulkPlan", ledger, view, selected, { transferAccountId: "hdfc", addTag: "tag_food" });
+  const applied = app.call("applyLedgerBulkChanges", ledger, plan.changes);
+  assert.equal(applied.count, 2);
+  const [expense, income] = applied.next.transactions;
+  assert.deepEqual([expense, income].map(tx => [tx.type, tx.accountId, tx.toAccountId, tx.amount, tx.category]),
+    [["transfer", "icici", "hdfc", 20, "Transfer"], ["transfer", "hdfc", "icici", 40, "Transfer"]]);
+  assert.deepEqual(income.statementEvidence, ["income-evidence"]);
+  expense.toAccountId = "new-choice";
+  const undone = app.call("applyLedgerBulkChanges", applied.next, plan.changes, true).next;
+  assert.equal(undone.transactions[0].toAccountId, "new-choice");
+  assert.equal(undone.transactions[1].type, "income");
+  assert.equal(undone.transactions[1].category, "Salary");
+  assert.deepEqual(undone.transactions[1].tags, []);
+});
+
 test("repeat import is idempotent even when source JSON object key order changes", () => {
   const app = harness();
   const first = app.call("buildStatementImportPlan", example, state(), config());

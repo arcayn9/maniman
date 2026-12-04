@@ -138,6 +138,7 @@ async function init() {
   await initCloudClient();
   await chooseAccountBeforeVault();
   state = await loadState();
+  restoreDeviceView();
   bindVaultControls();
   activeView = state.settings.lastView === "wallets" ? "accounts" : state.settings.lastView || "dashboard";
   selectedActivityAccountId = state.accounts[0]?.id || "";
@@ -146,7 +147,7 @@ async function init() {
     button.addEventListener("click", () => {
       activeView = button.dataset.view;
       state.settings.lastView = activeView;
-      saveState();
+      rememberDeviceView();
       render();
     });
   });
@@ -155,14 +156,14 @@ async function init() {
     button.addEventListener("click", () => {
       activeView = button.dataset.jumpView;
       state.settings.lastView = activeView;
-      saveState();
+      rememberDeviceView();
       render();
     });
   });
 
   dom.monthPicker.addEventListener("change", (event) => {
     state.settings.selectedMonth = event.target.value || getCurrentMonth();
-    saveState();
+    rememberDeviceView();
     render();
   });
 
@@ -668,6 +669,23 @@ function loadCachedState() {
   catch (_) { throw new Error("Existing browser data is unreadable. Preserve that copy before creating a new vault."); }
 }
 
+function deviceViewKey() {
+  return "maniman-device-view:" + window.ManimanSecureStorage.namespace();
+}
+
+function rememberDeviceView() {
+  const { lastView, selectedMonth } = state.settings;
+  try { localStorage.setItem(deviceViewKey(), JSON.stringify({ lastView, selectedMonth })); } catch (_) { /* Optional view preferences. */ }
+}
+
+function restoreDeviceView() {
+  try {
+    const view = JSON.parse(localStorage.getItem(deviceViewKey()));
+    if (dom.navItems?.some(item => item.dataset.view === view?.lastView)) state.settings.lastView = view.lastView;
+    if (/^\d{4}-(?:0[1-9]|1[0-2])$/.test(view?.selectedMonth || "")) state.settings.selectedMonth = view.selectedMonth;
+  } catch (_) { /* The vault's saved display preferences remain available. */ }
+}
+
 async function saveStateToCloud() {
   if (!cloud.client || !cloud.user || cloud.readFailed || secureRemoteConflict || !window.ManimanSecureStorage?.isUnlocked()) return;
   const owner = captureVaultContext();
@@ -729,6 +747,7 @@ async function chooseAccountBeforeVault() {
 }
 
 async function syncCloudNow() {
+  if (vaultOperationDepth || cloud.saving) return;
   try { return await reconcileCloudNow(); }
   catch (_) { showToast("Cloud sync could not complete. Your encrypted copies are preserved; reconnect and retry."); }
 }
@@ -747,6 +766,7 @@ async function reconcileCloudNow() {
     }
     if (window.ManimanVault.isEnvelope(remote) && remote.vaultId === local.vaultId && remote.revision > local.revision && await window.ManimanSecureStorage.isAcknowledged?.()) {
       state = prepareBackupState(await window.ManimanSecureStorage.adoptRemote(remote));
+      restoreDeviceView();
       secureRemoteConflict = false; cloud.conflictEnvelope = null; render();
       return showToast("Latest encrypted cloud vault opened on this device.");
     }
@@ -756,7 +776,59 @@ async function reconcileCloudNow() {
     render(); return showToast("Both copies were preserved. Export them before resolving conflicting changes.");
   }
   secureRemoteConflict = false;
+  if (window.ManimanVault.isEnvelope(remote)) {
+    await window.ManimanSecureStorage.acknowledge?.(remote);
+    if (!vaultContextMatches(owner)) return;
+    cloud.conflictEnvelope = null;
+    cloud.lastError = "";
+    syncStatus = "synced";
+    render();
+    return;
+  }
   return saveStateToCloud();
+}
+
+async function useCloudVaultCopy(secret, recovery) {
+  if (vaultOperationDepth || cloud.saving || !secureRemoteConflict || !cloud.conflictEnvelope) return;
+  const manager = window.ManimanSecureStorage;
+  const owner = captureVaultContext();
+  const reviewed = cloud.conflictEnvelope;
+  if (!owner.ownerId || !vaultContextMatches(owner)) return;
+  setVaultOperationBusy(true);
+  try {
+    await manager.flush();
+    const remote = await loadStateFromCloud();
+    if (!vaultContextMatches(owner)) return;
+    if (cloud.readFailed || !window.ManimanVault.isEnvelope(remote)) throw new Error("Reconnect to verify the encrypted cloud copy.");
+    if (stableStatementStringify(remote) !== stableStatementStringify(reviewed)) {
+      await manager.preserveConflict(remote);
+      if (!vaultContextMatches(owner)) return;
+      cloud.conflictEnvelope = remote;
+      throw new Error("The cloud copy changed. Check its revision and try again.");
+    }
+    if (!confirmDestructiveAction("Use the cloud vault on this device?", "This replaces the active copy on this device. Maniman keeps an encrypted backup of your previous device copy.")) {
+      syncStatus = "cloud-conflict";
+      updateStorageBadge();
+      return;
+    }
+    const opened = await manager.resolveToCloud(remote, secret, { recovery, validate: prepareBackupState });
+    if (!vaultContextMatches(owner)) return;
+    window.ManimanVaultSession?.forget();
+    state = opened;
+    restoreDeviceView();
+    secureRemoteConflict = false;
+    cloud.conflictEnvelope = null;
+    cloud.lastError = "";
+    syncStatus = "synced";
+    clearVaultReviewState();
+    render();
+    showToast("Cloud vault opened. Your previous device copy is saved as an encrypted backup.");
+  } catch (error) {
+    if (!vaultContextMatches(owner)) return;
+    syncStatus = "cloud-conflict";
+    cloud.lastError = error.message;
+    render();
+  } finally { setVaultOperationBusy(false); }
 }
 
 async function signInToCloud(email, password) {
@@ -1262,12 +1334,12 @@ function renderTransactionForm(editing = null) {
           ${accountOptions(editing?.accountId)}
         </select>
       </label>
-      <label data-tx-transfer-field class="field span-4 transfer-only" ${selectedType === "transfer" ? "" : "hidden"}>
-        <span class="field-label">To account</span>
-        <select name="txToAccount" class="control">
-          ${accountOptions(editing?.toAccountId)}
-        </select>
-      </label>
+      <div data-tx-transfer-field class="span-4 transfer-only" ${selectedType === "transfer" ? "" : "hidden"}>
+        <label class="field"><span class="field-label">To account</span>
+          <select name="txToAccount" class="control">${accountOptions(editing?.toAccountId)}</select>
+        </label>
+        ${editing ? '<button class="button ghost small" type="button" data-create-inline-account>Create account</button>' : ""}
+      </div>
       <label data-tx-category-field class="field span-4" ${selectedType === "transfer" ? "hidden" : ""}>
         <span class="field-label">Category</span>
         <select name="txCategory" class="control">
@@ -1422,10 +1494,14 @@ function ledgerBulkKey() {
     ledgerView.query.trim().toLowerCase(), ledgerView.type, ledgerView.account, ledgerView.tag]);
 }
 
+function ledgerTransferFields(tx) {
+  return { type: tx.type, accountId: tx.accountId, toAccountId: tx.toAccountId || "", category: tx.category };
+}
+
 function buildLedgerBulkPlan(ledger, view, selected, options) {
   const categoryByType = new Map();
   for (const type of ["income", "expense"]) {
-    if (!options[type]) continue;
+    if (options.transferAccountId || !options[type]) continue;
     const category = ledger.transactionCategories.find(item => item.id === options[type] && item.type === type);
     if (!category) return { error: "A category changed. Choose it again." };
     categoryByType.set(type, category);
@@ -1438,8 +1514,23 @@ function buildLedgerBulkPlan(ledger, view, selected, options) {
   const ids = new Set(selected);
   const matched = rows.filter(tx => ids.has(tx.id));
   if (!matched.length || matched.length !== ids.size) return { error: "The selected entries changed. Select matching entries again." };
+  const accounts = new Map(ledger.accounts.map(account => [account.id, account]));
+  const other = accounts.get(options.transferAccountId);
+  if (options.transferAccountId && !other) return { error: "Choose an available account for the transfers." };
   const changes = [];
   for (const tx of matched) {
+    let transfer = null;
+    if (other && ["expense", "income"].includes(tx.type)) {
+      const source = accounts.get(tx.accountId);
+      const currency = tx.currency || ledger.settings.currency;
+      if (!source || source.id === other.id || (source.currency || ledger.settings.currency) !== currency ||
+          (other.currency || ledger.settings.currency) !== currency) {
+        return { error: "Choose a different account in the same currency for every selected expense or income." };
+      }
+      transfer = { before: ledgerTransferFields(tx), after: { type: "transfer", category: "Transfer",
+        accountId: tx.type === "expense" ? source.id : other.id,
+        toAccountId: tx.type === "expense" ? other.id : source.id } };
+    }
     const category = categoryByType.get(tx.type);
     const previous = category && category.name !== tx.category ?
       ledger.transactionCategories.find(item => item.type === tx.type && sameMetadataName(item.name, tx.category)) : null;
@@ -1449,7 +1540,8 @@ function buildLedgerBulkPlan(ledger, view, selected, options) {
     const tags = [];
     if (added && !(tx.tags || []).includes(added.name)) tags.push({ id: added.id, name: added.name, after: true });
     if (removed && (tx.tags || []).includes(removed.name)) tags.push({ id: removed.id, name: removed.name, after: false });
-    if (categoryEdit || tags.length) changes.push({ id: tx.id, type: tx.type, category: categoryEdit, tags });
+    if (transfer || categoryEdit || tags.length) changes.push({ id: tx.id, type: tx.type, category: categoryEdit, tags,
+      ...(transfer ? { transfer } : {}) });
   }
   return changes.length ? { changes } : { error: "No selected entries need these changes." };
 }
@@ -1458,11 +1550,21 @@ function applyLedgerBulkChanges(ledger, changes, undo = false) {
   const byId = new Map(changes.map(change => [change.id, change]));
   const categoryNames = new Map(ledger.transactionCategories.map(item => [item.id, item.name]));
   const tagNames = new Map(ledger.tags.map(item => [item.id, item.name]));
+  const accountIds = new Set(ledger.accounts.map(account => account.id));
   let count = 0;
   const transactions = ledger.transactions.map(tx => {
     const change = byId.get(tx.id);
     if (!change) return tx;
     const updated = { ...tx };
+    const transfer = change.transfer;
+    if (transfer) {
+      const expected = undo ? transfer.after : transfer.before;
+      const replacement = undo ? transfer.before : transfer.after;
+      if (stableStatementStringify(ledgerTransferFields(tx)) === stableStatementStringify(expected) &&
+          accountIds.has(replacement.accountId) && (!replacement.toAccountId || accountIds.has(replacement.toAccountId))) {
+        Object.assign(updated, replacement);
+      }
+    }
     const edit = change.category;
     if (edit && tx.type === change.type) {
       const after = categoryNames.get(edit.after.id);
@@ -1481,7 +1583,7 @@ function applyLedgerBulkChanges(ledger, changes, undo = false) {
       tagsChanged = true;
     }
     if (tagsChanged) updated.tags = [...tags];
-    if (tagsChanged || updated.category !== tx.category) {
+    if (tagsChanged || updated.category !== tx.category || updated.type !== tx.type) {
       count += 1;
       return updated;
     }
@@ -1490,12 +1592,19 @@ function applyLedgerBulkChanges(ledger, changes, undo = false) {
   return { next: { ...ledger, transactions }, count };
 }
 
+function ledgerBulkTagOptions(selected, query) {
+  const search = cleanTagName(query);
+  return `<option value="">None</option>${state.tags.filter(tag => tag.id === selected || tag.name.toLowerCase().includes(search))
+    .map(tag => `<option value="${escapeHtml(tag.id)}" ${tag.id === selected ? "selected" : ""}>${escapeHtml(tag.name)}</option>`).join("")}`;
+}
+
 function renderLedgerBulkPanel(result) {
   const undo = lastLedgerBulk ? '<button class="button ghost small" type="button" id="undoLedgerBulk">Undo last bulk edit</button>' : "";
   if (!ledgerBulk) return result.count || undo ? `<div class="row-actions ledger-bulk-actions">
     ${result.count ? '<button class="button ghost small" type="button" id="startLedgerBulk">Bulk edit</button>' : ""}${undo}</div>` : "";
   const { selected, options, preview, error } = ledgerBulk;
   const option = (item, current) => `<option value="${escapeHtml(item.id)}" ${current === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`;
+  const tagSearch = ledgerBulk.tagSearch || "";
   const previewRows = preview && new Map(state.transactions.map(tx => [tx.id, tx]));
   return `<section class="ledger-bulk-editor stack compact-stack" aria-label="Bulk edit transactions">
     <div class="row-actions ledger-bulk-actions">
@@ -1505,16 +1614,21 @@ function renderLedgerBulkPanel(result) {
       <button class="button ghost small" type="button" id="cancelLedgerBulk">Close bulk edit</button>${undo}
     </div>
     <form id="ledgerBulkForm" class="workspace-filter-form">
-      ${["expense", "income"].map(type => `<label class="field"><span class="field-label">${titleCase(type)} category</span>
+      <label class="field"><span class="field-label">Convert to transfer</span><select class="control" name="transferAccountId">
+        <option value="">Keep transaction types</option>${state.accounts.map(account => option(account, options.transferAccountId)).join("")}</select></label>
+      ${options.transferAccountId ? '<p class="muted">This account receives expenses and sends income.</p>' : ["expense", "income"].map(type => `<label class="field"><span class="field-label">${titleCase(type)} category</span>
         <select class="control" name="${type}"><option value="">Keep category</option>${transactionCategories(type).map(item => option(item, options[type])).join("")}</select></label>`).join("")}
+      <label class="field"><span class="field-label">Search or name a tag</span><input class="control" id="ledgerBulkTagSearch" type="search" maxlength="60" value="${escapeHtml(tagSearch)}"></label>
+      <button class="button ghost" type="button" id="createLedgerBulkTag" ${cleanTagName(tagSearch) ? "" : "disabled"}>Create tag</button>
       ${[["addTag", "Add tag"], ["removeTag", "Remove tag"]].map(([name, label]) => `<label class="field"><span class="field-label">${label}</span>
-        <select class="control" name="${name}"><option value="">None</option>${state.tags.map(item => option(item, options[name])).join("")}</select></label>`).join("")}
+        <select class="control" name="${name}">${ledgerBulkTagOptions(options[name], tagSearch)}</select></label>`).join("")}
       <button class="button ghost" type="submit" ${selected.size ? "" : "disabled"}>Preview changes</button>
     </form>
     ${error ? `<p class="statement-error" role="alert">${escapeHtml(error)}</p>` : ""}
     ${preview ? `<div class="stack compact-stack">
       <details class="format-help ledger-bulk-preview" open><summary>${preview.length} ${preview.length === 1 ? "entry" : "entries"} will change</summary>
         <ul>${preview.map(change => `<li><strong>${escapeHtml(previewRows.get(change.id)?.description || "Transaction")}</strong>
+          ${change.transfer ? `<span>Transfer · ${escapeHtml(findAccount(change.transfer.after.accountId)?.name)} → ${escapeHtml(findAccount(change.transfer.after.toAccountId)?.name)}</span>` : ""}
           ${change.category ? `<span>${escapeHtml(change.category.before.name)} → ${escapeHtml(change.category.after.name)}</span>` : ""}
           ${change.tags.map(tag => `<span>${tag.after ? "Add" : "Remove"} ${escapeHtml(tag.name)}</span>`).join("")}</li>`).join("")}</ul>
       </details>
@@ -2737,7 +2851,17 @@ function renderCloudSyncSettings() {
           <button id="cloudSaveNowBtn" class="button" type="button">Sync now</button>
           <button id="cloudSignOutBtn" class="button ghost" type="button">Sign out</button>
           ${cloud.conflictEnvelope ? `<button id="cloudConflictExportBtn" class="button ghost" type="button">Export remote encrypted copy</button>` : ""}
+          <button id="previousDeviceCopyBtn" class="button ghost" type="button" hidden>Export previous device copy</button>
         </div>
+        ${secureRemoteConflict && cloud.conflictEnvelope ? `<details class="format-help" open><summary>Resolve cloud conflict</summary>
+          <div class="cloud-conflict-content stack compact-stack">
+          <p>Device vault revision ${window.ManimanSecureStorage.getEnvelope()?.revision || 0} · Cloud vault revision ${cloud.conflictEnvelope.revision}</p>
+          <p>Use the cloud copy if it has the changes you want on this device. Maniman keeps an encrypted backup of this device’s copy.</p>
+          <form id="useCloudVaultForm" class="workspace-filter-form">
+            <label class="field"><span class="field-label">Cloud vault passphrase or recovery key</span><input class="control" name="secret" type="password" maxlength="4096" autocomplete="off" required></label>
+            <label class="statement-review-check"><input type="checkbox" name="recovery"> Use recovery key</label>
+            <button class="button ghost" type="submit">Use cloud copy on this device</button>
+          </form></div></details>` : ""}
       </div>
     `;
   }
@@ -2766,7 +2890,7 @@ function bindViewEvents() {
     button.addEventListener("click", () => {
       activeView = button.dataset.jumpView;
       state.settings.lastView = activeView;
-      saveState();
+      rememberDeviceView();
       render();
     });
   });
@@ -2830,6 +2954,47 @@ function openInlineTransactionEditor(button) {
   button.setAttribute("aria-expanded", "true");
   const form = editor.querySelector("form");
   bindTransactionFormFields(form);
+  const accounts = new Map();
+  const create = form.querySelector("[data-create-inline-account]");
+  let accountForm = null;
+  const closeAccountForm = () => { accountForm?.remove(); accountForm = null; };
+  form.elements.txType.addEventListener("change", () => {
+    if (form.elements.txType.value !== "transfer") closeAccountForm();
+  });
+  create.addEventListener("click", () => {
+    if (accountForm) return accountForm.querySelector("#accountName").focus();
+    accountForm = document.createElement("form");
+    accountForm.className = "form-grid";
+    accountForm.setAttribute("aria-label", "Create receiver account");
+    accountForm.innerHTML = `<h4 class="span-12">Create receiver account</h4>${renderAccountFields()}
+      <p class="span-12 statement-error" role="alert" hidden></p>
+      <div class="span-12 row-actions"><button class="button ghost" type="button" data-dismiss-account>Cancel</button>
+        <button class="button" type="submit">Use account</button></div>`;
+    form.after(accountForm);
+    const read = bindAccountFields(accountForm);
+    accountForm.querySelector("[data-dismiss-account]").addEventListener("click", () => { closeAccountForm(); create.focus(); });
+    accountForm.addEventListener("submit", event => {
+      event.preventDefault();
+      const { account, error } = read();
+      const existing = [...state.accounts, ...accounts.values()];
+      const feedback = accountForm.querySelector("[role=alert]");
+      const duplicate = account && existing.some(item => sameMetadataName(item.name, account.name) ||
+        account.bankAccountNumber && item.bankAccountNumber === account.bankAccountNumber);
+      if (error || duplicate) {
+        feedback.textContent = error || "Choose the existing account or enter a unique name and account number.";
+        feedback.hidden = false;
+        return;
+      }
+      account.currency = transaction.currency || state.settings.currency;
+      accounts.set(account.id, account);
+      const picker = form.elements.txToAccount;
+      picker.add(new Option(account.name + " (new)", account.id));
+      picker.value = account.id;
+      closeAccountForm();
+      picker.focus();
+    });
+    accountForm.querySelector("#accountName").focus();
+  });
   form.elements.txDescription.focus();
   editor.querySelector("[data-cancel-inline-edit]").addEventListener("click", () => {
     editor.remove();
@@ -2840,7 +3005,9 @@ function openInlineTransactionEditor(button) {
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
-    const fields = transactionFromForm(form, id);
+    if (accountForm) return accountForm.querySelector("#accountName").focus();
+    const selectedAccount = accounts.get(form.elements.txToAccount.value);
+    const fields = transactionFromForm(form, id, selectedAccount);
     if (!fields) return;
     const feedback = form.querySelector("[role=alert]");
     const current = state.transactions.find(item => item.id === id);
@@ -2857,6 +3024,13 @@ function openInlineTransactionEditor(button) {
       nextTransaction.amountMinor = minor;
     }
     const next = { ...state, transactions: state.transactions.map(item => item.id === id ? nextTransaction : item), tags: [...state.tags] };
+    if (fields.type === "transfer" && selectedAccount) {
+      if (!state.accountCategories.some(category => category.id === selectedAccount.categoryId) || state.accounts.some(account =>
+        sameMetadataName(account.name, selectedAccount.name) || selectedAccount.bankAccountNumber && account.bankAccountNumber === selectedAccount.bankAccountNumber)) {
+        return showToast("Account details changed. Reopen the editor to choose an account.");
+      }
+      next.accounts = [...state.accounts, selectedAccount];
+    }
     ensureTags(nextTransaction.tags, next);
     const owner = captureVaultContext();
     feedback.hidden = true;
@@ -3402,12 +3576,20 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
     refreshBulk();
   });
   panel.addEventListener("change", event => {
-    if (!ledgerBulk || !event.target.closest("#ledgerBulkForm")) return;
+    if (!ledgerBulk || !event.target.name || !event.target.closest("#ledgerBulkForm")) return;
     const { name, value } = event.target;
     ledgerBulk.options[name] = value;
     ledgerBulk.preview = null;
     ledgerBulk.error = "";
     refreshBulk(`[name="${name}"]`);
+  });
+  panel.addEventListener("input", event => {
+    if (!ledgerBulk || event.target.id !== "ledgerBulkTagSearch") return;
+    ledgerBulk.tagSearch = event.target.value;
+    for (const name of ["addTag", "removeTag"]) {
+      panel.querySelector(`[name="${name}"]`).innerHTML = ledgerBulkTagOptions(ledgerBulk.options[name], ledgerBulk.tagSearch);
+    }
+    panel.querySelector("#createLedgerBulkTag").disabled = !cleanTagName(ledgerBulk.tagSearch);
   });
   panel.addEventListener("submit", event => {
     event.preventDefault();
@@ -3441,6 +3623,23 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
         updateSelection();
         refreshBulk("#selectShownBulk");
         break;
+      case "createLedgerBulkTag": {
+        const name = cleanTagName(ledgerBulk.tagSearch || "");
+        const existing = state.tags.find(tag => tag.name === name);
+        const chosen = id => {
+          ledgerBulk.options.addTag = id;
+          ledgerBulk.preview = null;
+          ledgerBulk.error = "";
+          refreshBulk('[name="addTag"]');
+        };
+        if (existing) { chosen(existing.id); break; }
+        const next = { ...state, tags: [...state.tags] };
+        const id = renameOrCreateLabel(next, "", name);
+        if (!id) return showToast("Enter a tag name of up to 60 characters.");
+        await saveLedgerUpdate(next, () => { chosen(id); showToast("Tag created."); },
+          () => showToast("The tag could not be saved. Try again."));
+        break;
+      }
       case "applyLedgerBulk": {
         const plan = buildLedgerBulkPlan(state, ledgerView, ledgerBulk.selected, ledgerBulk.options);
         if (!plan.changes || ledgerBulk.key !== ledgerBulkKey() ||
@@ -3679,7 +3878,7 @@ function bindImportEvents() {
   bindStatementImportEvents();
 }
 
-function transactionFromForm(form, editingId = null) {
+function transactionFromForm(form, editingId = null, receiverDraft = null) {
   const { txType, txAmount, txDescription, txAccount, txToAccount, txCategory, txDate, txNote, txTags } = form.elements;
   const type = txType.value;
   const amount = Number(txAmount.value);
@@ -3696,7 +3895,7 @@ function transactionFromForm(form, editingId = null) {
     showToast("Fill the required entry fields.");
     return null;
   }
-  if (type === "transfer" && (!findAccount(toAccountId) || toAccountId === accountId)) {
+  if (type === "transfer" && (!(findAccount(toAccountId) || receiverDraft?.id === toAccountId) || toAccountId === accountId)) {
     showToast("Choose two different accounts for a transfer.");
     return null;
   }
@@ -4021,7 +4220,7 @@ function bindSettingsEvents() {
 
   document.querySelector("#settingsMonth").addEventListener("change", (event) => {
     state.settings.selectedMonth = event.target.value || getCurrentMonth();
-    saveState();
+    rememberDeviceView();
     render();
   });
 
@@ -4100,6 +4299,29 @@ function bindCloudSettingsEvents() {
   const signOutButton = document.querySelector("#cloudSignOutBtn");
   const saveNowButton = document.querySelector("#cloudSaveNowBtn");
   document.querySelector("#cloudConflictExportBtn")?.addEventListener("click", () => window.ManimanVaultAccess.downloadEnvelope(cloud.conflictEnvelope));
+  const previousDeviceCopy = document.querySelector("#previousDeviceCopyBtn");
+  if (previousDeviceCopy && cloud.user && window.ManimanSecureStorage.previousDeviceCopy) {
+    const owner = captureVaultContext();
+    window.ManimanSecureStorage.previousDeviceCopy().then(backup => {
+      if (previousDeviceCopy.isConnected && vaultContextMatches(owner)) previousDeviceCopy.hidden = !backup;
+    }).catch(() => {});
+  }
+  previousDeviceCopy?.addEventListener("click", async () => {
+    const owner = captureVaultContext();
+    try {
+      const backup = await window.ManimanSecureStorage.previousDeviceCopy();
+      if (!vaultContextMatches(owner)) return;
+      if (backup) window.ManimanVaultAccess.downloadEnvelope(backup);
+      else showToast("No previous device copy is available.");
+    } catch (_) { showToast("The previous device copy could not be opened."); }
+  });
+  document.querySelector("#useCloudVaultForm")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const { secret, recovery } = event.currentTarget.elements;
+    const value = secret.value;
+    secret.value = "";
+    void useCloudVaultCopy(value, recovery.checked);
+  });
 
   let authenticating = false;
   const runAccountAction = async (action) => {
@@ -4927,23 +5149,23 @@ function confirmedStatementMappingAccount(currentState, key) {
   return candidates.size === 1 ? [...candidates][0] : "";
 }
 
-if (typeof window.addEventListener === "function") {
-  window.addEventListener("maniman-vault-locked", clearStatementImport);
-  window.addEventListener("maniman-vault-locked", () => {
-    labelReview = null;
-    lastLabelEdit = null;
-    manageTagsOpen = false;
-    ledgerView = { ...defaultLedgerView };
-    ledgerBulk = null;
-    lastLedgerBulk = null;
-    reportRange = { mode: "month" };
-    reportFilters = { ...defaultReportFilters };
-    reportDetail = null;
-    savedReportView = { id: "", version: null, detail: null };
-    selectedBalanceAccountId = "";
-  });
-  window.addEventListener("maniman-vault-locked", cancelPdfConversion);
+function clearVaultReviewState() {
+  clearStatementImport();
+  labelReview = null;
+  lastLabelEdit = null;
+  manageTagsOpen = false;
+  ledgerView = { ...defaultLedgerView };
+  ledgerBulk = null;
+  lastLedgerBulk = null;
+  reportRange = { mode: "month" };
+  reportFilters = { ...defaultReportFilters };
+  reportDetail = null;
+  savedReportView = { id: "", version: null, detail: null };
+  selectedBalanceAccountId = "";
+  cancelPdfConversion();
 }
+
+if (typeof window.addEventListener === "function") window.addEventListener("maniman-vault-locked", clearVaultReviewState);
 
 function statementMatchCandidates(row, accountId, currentState) {
   const exponent = window.ManimanStatement.currencyExponent(row.currency);

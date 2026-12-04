@@ -12,6 +12,33 @@ const deferred = () => {
   const promise = new Promise((done) => { resolve = done; });
   return { promise, resolve };
 };
+
+test("explicit cloud recovery verifies the cloud secret and preserves an encrypted device backup", async () => {
+  const store = memoryStore();
+  const manager = vault.createManager(store);
+  const owner = "user:synthetic-owner";
+  await manager.begin(owner);
+  await manager.create(passphrase, sample);
+  const device = manager.getEnvelope();
+  const cloudSecret = "different cloud vault passphrase";
+  const cloudState = { ...sample, transactions: [{ description: "synthetic desktop change", amount: 34 }] };
+  const remote = (await vault.createEnvelope(cloudSecret, cloudState)).envelope;
+  await assert.rejects(manager.resolveToCloud(remote, passphrase), /Could not unlock vault/);
+  await manager.flush();
+  await assert.rejects(manager.resolveToCloud(remote, cloudSecret, { validate() { throw Error("Invalid state"); } }), /Invalid state/);
+  assert.deepEqual(manager.getEnvelope(), device);
+  assert.equal(await manager.previousDeviceCopy(), null);
+  assert.deepEqual(await manager.resolveToCloud(remote, cloudSecret), cloudState);
+  assert.equal(await manager.isAcknowledged(), true);
+  assert.deepEqual(manager.getEnvelope(), remote);
+  await manager.begin(owner);
+  await manager.unlock(cloudSecret);
+  const backup = await manager.previousDeviceCopy();
+  assert.deepEqual(backup, device);
+  assert.deepEqual((await vault.unlockEnvelope(backup, passphrase)).state, sample);
+  await manager.begin("user:another-owner");
+  await assert.rejects(manager.previousDeviceCopy(), /Unlock the encrypted vault/);
+});
 function deferNextWrite(store) {
   const entered = deferred(), release = deferred();
   const original = store.set;
