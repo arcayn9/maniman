@@ -5245,7 +5245,8 @@ function statementMatchCandidates(row, accountId, currentState) {
 }
 
 function statementTransferRail(row) {
-  const rail = row.description?.match(/^\s*(NEFT|IMPS|RTGS|UPI)\b/i)?.[1] || row.hints?.paymentRail;
+  const prefix = /^\s*(?:(?:DEP\s+TFR\s+)?(NEFT)(?=DR\s*-|\b)|(IMPS|RTGS|UPI)\b)/i.exec(row.description || "");
+  const rail = prefix?.[1] || prefix?.[2] || row.hints?.paymentRail;
   return /^(NEFT|IMPS|RTGS|UPI)$/i.test(rail || "") ? rail.toUpperCase() : "";
 }
 
@@ -5282,15 +5283,33 @@ function statementTransferToken(profile, row) {
   return id && `${id.rail}:${id.value}`;
 }
 
+function hdfcNeftReference(value) {
+  const reference = value.replace(/\s+/g, "").toUpperCase();
+  return /^HDFC[A-Z]\d{11}$/.test(reference) && /[1-9]/.test(reference) ? reference : null;
+}
+
+function hdfcNeftNarration(description) {
+  const deposit = /^\s*DEP\s+TFR\s+NEFT\s*\*\s*HDFC0[A-Z0-9]{6}\s*\*([^*]+)\*/i.exec(description);
+  if (deposit) return { direction: "credit", reference: hdfcNeftReference(deposit[1]) };
+
+  const withdrawal = /^\s*NEFTDR\s*-\s*[A-Z]{4}0[A-Z0-9]{6}\s*-([\s\S]+)$/i.exec(description);
+  if (!withdrawal) return null;
+  const references = withdrawal[1].split("-").map(hdfcNeftReference).filter(Boolean);
+  return { direction: "debit", reference: references.length === 1 ? references[0] : null };
+}
+
 function cleanupTransferToken(profile, row) {
   const description = row.description || "";
   const nativeId = window.ManimanStatement.narrationTransferId(profile, description);
+  const neft = hdfcNeftNarration(description);
+  if (neft && (!neft.reference || neft.direction !== row.direction || nativeId && nativeId.rail !== "NEFT")) return null;
   const slot = /^\s*(?:TRANSFER\s+(?:TO|FROM)\s+)?(UPI|IMPS)\s*\/\s*(DR|CR)\s*\/\s*(\d{12})(?=\s*(?:\/|$))/i.exec(description);
   // An empty result from a dedicated narration parser can indicate competing fields.
-  if (narrationTransferProfiles.has(profile) && !nativeId && !slot) return null;
+  if (narrationTransferProfiles.has(profile) && !nativeId && !slot && !neft) return null;
   const rail = nativeId?.rail || slot?.[1].toUpperCase() || statementTransferRail(row);
   if (!rail) return null;
   const ids = new Set(nativeId ? [nativeId.value] : []);
+  if (neft) ids.add(neft.reference);
   if (slot) {
     if (slot[1].toUpperCase() !== rail || (slot[2].toUpperCase() === "DR" ? "debit" : "credit") !== row.direction) return null;
     ids.add(slot[3]);
@@ -5298,7 +5317,10 @@ function cleanupTransferToken(profile, row) {
   const labelled = /(?:^|[\s/|;])(?:UTR|RRN)(?:\s*[:=#]\s*|\s+)([A-Z0-9][A-Z0-9-]{5,39})(?=$|[\s/|;,])/gi;
   for (const match of description.matchAll(labelled)) ids.add(match[1].toUpperCase());
   for (const ref of row.references || []) {
-    if (/^(utr|rrn)$/i.test(ref.type)) ids.add(ref.value.trim().toUpperCase());
+    if (/^(utr|rrn)$/i.test(ref.type)) {
+      const value = ref.value.trim().toUpperCase();
+      ids.add(neft && hdfcNeftReference(value) || value);
+    }
   }
   // A bank-local reference field, masked number or free-standing numeric text is not a shared transfer ID.
   if (ids.size !== 1) return null;

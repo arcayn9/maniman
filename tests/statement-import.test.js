@@ -514,7 +514,9 @@ function importedCleanupPair(app, debitProfile, debitDescription, creditProfile,
     Object.assign(input.source, { profile, documentId: `cleanup-${direction}-${options.label || "pair"}` });
     Object.assign(input.statements[0].transactions[0], { description, references });
     Object.assign(review.sections[0], { accountId: accounts[index] });
-    review.sections[0].rows[0].keepSeparate = true;
+    Object.assign(review.sections[0].rows[0], options.asTransfers
+      ? { type: "transfer", toAccountId: accounts[1 - index], keepSeparate: true }
+      : { keepSeparate: true });
     const result = app.call("buildStatementImportPlan", input, current, review);
     assert.equal(result.valid, true, JSON.stringify(result.errors));
     current = result.nextState;
@@ -541,6 +543,35 @@ test("duplicate transfer review accepts SBI, generic and card evidence across ow
   assert.equal(merged.transactions.length, 5);
   assert.equal(merged.statementObservations.length, 6);
   assert.equal(merged.transactions.find(tx => tx.id === debit.tx.id).toAccountId, "owned-card");
+});
+
+test("duplicate transfer review matches saved HDFC and SBI NEFT legs with a wrapped reference", () => {
+  const app = harness();
+  const debit = "NEFTDR-SBIN0000456-Synthetic payee-HDFCH00000001234-NETBANKING";
+  const credit = "DEP TFR NEFT*HDFC0000123*HDFCH0000 0001234*Synthetic sender 00000000001234";
+  const ledger = importedCleanupPair(app, "hdfc-bank-columns-v1", debit, "sbi-savings-columns-v1", credit,
+    { asTransfers: true, accounts: ["owned-hdfc", "owned-sbi"] });
+  const [out, incoming] = ledger.transactions;
+  assert.equal(out.type, "transfer");
+  assert.equal(incoming.type, "transfer");
+  const candidates = app.call("transferCleanupCandidates", ledger);
+  assert.deepEqual(candidates.map(({ from, to }) => [from.id, to.id]), [["owned-hdfc", "owned-sbi"]]);
+  const merged = app.call("buildTransferCleanupPlan", ledger, out.id, incoming.id);
+  assert.equal(merged.transactions.length, 1);
+  assert.deepEqual(merged.statementObservations.map(item => item.data.description), [debit, credit]);
+
+  for (const description of [
+    credit.replace("0001234*", "0001235*"),
+    credit.replace("HDFC0000123", "SBIN0000123"),
+    credit.replace("HDFCH0000 0001234*", "00000000001234*")
+  ]) {
+    const changed = clone(ledger);
+    changed.statementObservations[1].data.description = description;
+    assert.deepEqual(app.call("transferCleanupCandidates", changed), []);
+  }
+  const ambiguous = clone(ledger);
+  ambiguous.statementObservations[0].data.description += "-HDFCH00000001235";
+  assert.deepEqual(app.call("transferCleanupCandidates", ambiguous), []);
 });
 
 test("duplicate transfer review keeps amount-only, local or conflicting references and repeated IDs out of merge suggestions", () => {
