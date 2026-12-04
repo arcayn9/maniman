@@ -303,20 +303,25 @@ test("ledger amount sort follows signs in the selected account and has stable ti
   assert.match(html, /aria-label="Sort by amount descending"/);
 });
 
-test("Manage tags uses its disclosure choice and clearing search hides previous matches", () => {
+test("the Transactions toolbar opens only the chosen panel and clearing tag search hides previous matches", () => {
   const app = harness();
   app.getState().tags = [{ id: "coffee", name: "coffee", keywords: [] }];
   app.getState().transactions = [transaction("cafe", { description: "Cafe", tags: ["coffee"] })];
   app.evaluate('labelReview = { labelId: "coffee", field: "description", phrase: "Cafe", page: 0, selected: new Set(["cafe"]) }');
   const closed = app.call("renderLabelManager");
-  assert.doesNotMatch(closed, /id="manageTags"[^>]*\bopen\b/);
+  assert.match(closed, /id="manageTags"[^>]*\bhidden\b/);
   assert.match(closed, /1 matching transactions/);
-  app.evaluate('manageTagsOpen = true; labelReview = { ...labelReview, phrase: "", page: 0, previewed: false, selected: new Set() };');
+  app.evaluate('activeTransactionTool = "tags"; labelReview = { ...labelReview, phrase: "", page: 0, previewed: false, selected: new Set() };');
   const cleared = app.call("renderLabelManager");
-  assert.match(cleared, /id="manageTags"[^>]*\bopen\b/);
+  assert.doesNotMatch(cleared, /id="manageTags"[^>]*\bhidden\b/);
   assert.match(cleared, /value="coffee" selected/);
   assert.match(cleared, /id="clearLabelSearch"/);
   assert.doesNotMatch(cleared, /matching transactions|data-label-transaction/);
+  const page = app.call("renderTransactions");
+  assert.match(page, /data-transaction-tool="tags" aria-controls="manageTags" aria-expanded="true"/);
+  assert.equal((page.match(/aria-expanded="true"/g) || []).length, 1);
+  assert.match(page, /id="addTransactionTool"[^>]*\bhidden\b/);
+  assert.match(page, /id="transferCleanup"[^>]*\bhidden\b/);
 });
 
 test("outgoing report groups tagged and untagged expenses for the selected month", () => {

@@ -665,6 +665,35 @@ test("reference-free review suggests unique opposite entries and leaves equal co
   assert.equal(ledger.transactions.length, 2);
 });
 
+test("rejected transfer suggestions stay dismissed after vault restore and can still be merged manually", () => {
+  const app = harness();
+  const ledger = manualTransferTestLedger();
+  const ids = ledger.transactions.map(tx => tx.id).reverse();
+  assert.equal(app.call("transferReviewSuggestions", ledger).length, 1);
+  const rejected = app.call("buildTransferRejection", ledger, ids);
+  assert.deepEqual(rejected.transactions, ledger.transactions);
+  assert.deepEqual(rejected.rejectedTransferPairs, [["manual-in", "manual-out"]]);
+  assert.equal(app.call("validateBackupState", rejected).valid, true);
+  assert.equal(app.call("validateBackupState", { ...rejected, rejectedTransferPairs: [["manual-in", "manual-in"]] }).valid, false);
+  const restored = app.call("prepareBackupState", rejected);
+  assert.deepEqual(app.call("transferReviewSuggestions", restored), []);
+  assert.equal(app.call("buildTransferRejection", restored, [...ids].reverse()), null);
+  const merged = app.call("buildTransferCleanupPlan", restored, "manual-out", "manual-in", "manual-out");
+  assert.equal(merged.transactions.length, 1);
+  assert.deepEqual(merged.rejectedTransferPairs, []);
+});
+
+test("rejecting an exact suggestion does not recast it as a possible match", () => {
+  const app = harness();
+  const ledger = importedCleanupPair(app, "sbi-savings-columns-v1", "UPI/DR/000123456789/Synthetic",
+    "sbi-savings-columns-v1", "UPI/CR/000123456789/Synthetic");
+  const [first, second] = ledger.transactions;
+  const rejected = app.call("buildTransferRejection", ledger, [first.id, second.id]);
+  assert.deepEqual(app.call("transferReviewSuggestions", rejected), []);
+  assert.equal(app.call("buildTransferCleanupPlan", rejected, first.id, second.id), null);
+  assert.deepEqual(rejected.statementObservations, ledger.statementObservations);
+});
+
 test("manual transfer merge preserves source observations and rejects incompatible accounts, amounts and bill links", () => {
   const app = harness();
   const ledger = manualTransferTestLedger();

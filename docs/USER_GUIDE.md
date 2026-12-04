@@ -146,7 +146,7 @@ A new transaction starts with a masked copy of its statement narration as the ed
 
 Groups are review suggestions. Staged choices stay with their rows when you turn grouping off. Each source row is still imported individually.
 
-If both transfer sides were saved separately, open Transactions → Review duplicate transfers. Maniman shows matches with a shared ID and may suggest a unique pair with matching amounts, compatible accounts and dates within three days when an ID is missing. Check the entries before merging.
+If both transfer sides were saved separately, open Review duplicate transfers from the tools above the Transactions ledger. Maniman shows matches with a shared ID and may suggest a unique pair with matching amounts, compatible accounts and dates within three days when an ID is missing. Choose Reject suggestion to dismiss that pair and keep both entries.
 
 To merge entries that Maniman missed, choose Select entries to merge and select two rows in the ledger. You can change filters between selections. Choose which date and description to keep, then confirm Merge as one transfer.
 
