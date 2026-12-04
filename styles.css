@@ -317,6 +317,9 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .ledger-pagination { margin-top: 12px; }
 .ledger-bulk-actions { justify-content: flex-start; }
 .ledger-bulk-editor { padding: 14px; border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface-strong); }
+.ledger-transfer-merge p { margin: 0; }
+.ledger-transfer-merge .statement-review-check { margin: 0; padding-block: 6px; }
+.transfer-merge-entry { min-width: 0; overflow-wrap: anywhere; }
 .ledger-bulk-preview ul, .metadata-list ul { display: grid; margin: 0; padding: 0 12px; list-style: none; }
 .ledger-bulk-preview ul { max-height: 14rem; overflow: auto; }
 .ledger-bulk-preview li, .metadata-list li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
