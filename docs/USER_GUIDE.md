@@ -103,7 +103,7 @@ Keep PDF passwords, extraction and OCR on your computer.
 2. Run the converter command to write a new JSON file. It refuses to overwrite an existing output; choose a different output name for another attempt.
 3. For a protected PDF, add --ask-password and enter the password at the local prompt. For scanned pages, add --ocr after installing local Tesseract.
 4. Read the converter result. Unknown layouts and incomplete/OCR extraction remain review documents; correct or re-extract them locally before commitment.
-5. Open Imports & review in Maniman and choose the resulting JSON. The app accepts the converted JSON rather than uploading the PDF.
+5. Open Imports & review in Maniman and choose the resulting JSON.
 
 ```text
 python3 -m venv .venv-converter
@@ -118,13 +118,17 @@ Current converter support includes generic explicit columns, ruled Value Date/Po
 
 Confirm what the extracted document actually covers before saving.
 
-1. Open Imports & review and choose a converted statement JSON file. Read any validation errors or extraction warnings in the preview.
+1. Open Imports & review. For a selectable-text PDF, choose the bank and account type, select the file, then choose Review PDF. You can also choose a converted statement JSON file.
 2. Confirm the institution name. For each statement section, explicitly choose the existing owned account or select the new-account option and enter its name and kind.
 3. Confirm the declared statement start and end dates from the source statement. Do not substitute the first and last payment dates for missing statement coverage.
 4. Check currency and account identity, including any masked identifier. A previous confirmed source mapping can preselect an account on future imports; correct it if it identifies the wrong account.
 5. Continue to transaction treatment in the preview. Nothing from a versioned statement is committed merely by choosing the file.
 
-Unknown account or period information can be confirmed by you. Failed or partial extraction, invalid dates, identity conflicts and mixed currencies can block saving and need correction first. The Overview coverage panel shows confirmed statement periods, not inferred completeness of all your accounts.
+Direct PDF import runs on your device. It supports tested HDFC Savings, six-column ICICI Savings, SBI Savings with or without an account summary, and HDFC Credit Card billing layouts including Regalia Gold and Swiggy. The SBI PDF with outlined text requires OCR.
+
+Compare any balance reconciliation warnings with the original statement. The app withholds unverified balance checkpoints. Credit card purchase dates may be earlier than the printed billing period.
+
+Unknown account or period information can be confirmed by you. Failed or partial extraction, invalid dates, identity conflicts and mixed currencies can block saving and need correction first. The Overview coverage panel shows confirmed statement periods.
 
 ## Review overlaps, transfers and statement rows
 

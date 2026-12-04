@@ -4,7 +4,9 @@
   const maxPdfBytes = 25 * 1024 * 1024;
   const profiles = Object.freeze([
     Object.freeze({ id: "hdfc-bank-columns-v1", label: "HDFC Bank · Savings" }),
-    Object.freeze({ id: "icici-savings-mode-columns-v1", label: "ICICI Bank · Savings (six columns)" })
+    Object.freeze({ id: "icici-savings-mode-columns-v1", label: "ICICI Bank · Savings (six columns)" }),
+    Object.freeze({ id: "sbi-savings-columns-v1", label: "SBI · Savings" }),
+    Object.freeze({ id: "hdfc-credit-card-billing-v1", label: "HDFC Bank · Credit Card" })
   ]);
 
   function start(file, profile, password, signal) {

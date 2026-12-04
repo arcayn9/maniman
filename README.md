@@ -22,7 +22,9 @@ The server binds to loopback by default. Non-loopback hosting requires `MANIMAN_
 
 ### Preview direct PDF import in Maniman
 
-From this checkout, run `npm ci` and `npm run preview:browser-pdf`. Open `http://127.0.0.1:4180` in your browser and create a test vault. In **Imports & review**, choose HDFC Savings or the six-column ICICI Savings layout, choose a synthetic selectable-text PDF, and select **Review PDF**. Check the statement account, dates and transactions before saving. Enter a PDF password only when the file requires one.
+From this checkout, run `npm ci` and `npm run preview:browser-pdf`. Open `http://127.0.0.1:4180` in your browser and create a test vault. In **Imports & review**, choose the bank and account type, select a synthetic selectable-text PDF, and select **Review PDF**. Check the statement account, dates and transactions before saving. Enter a PDF password only when the file requires one.
+
+Supported layouts include HDFC Savings, six-column ICICI Savings, SBI Savings with or without an account summary, and HDFC Credit Card with or without a rewards column. Regalia Gold and Swiggy were tested with the same card profile. If statement balances or billing totals fail to reconcile, review the warnings against the PDF. Those figures are unavailable as account balance checkpoints. Direct PDF import requires selectable transaction text. The SBI variant with outlined text needs OCR.
 
 The preview serves the Maniman app on a separate localhost port with a test vault. It processes PDFs and passwords on the device and accepts files up to 25 MiB and 200 pages. Offline processing after the app loads is verified in Chrome. Safari and phone validation is tracked in [MAN-32](https://arcayn9-dev.youtrack.cloud/issue/MAN-32).
 

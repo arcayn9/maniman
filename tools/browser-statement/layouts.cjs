@@ -4,7 +4,9 @@ const { currencyExponent } = require("../../lib/statement-contract.js");
 
 const profiles = Object.freeze({
   hdfc: "hdfc-bank-columns-v1",
-  icici: "icici-savings-mode-columns-v1"
+  icici: "icici-savings-mode-columns-v1",
+  sbi: "sbi-savings-columns-v1",
+  hdfcCard: "hdfc-credit-card-billing-v1"
 });
 const limits = Object.freeze({ bytes: 25 * 1024 * 1024, pages: 200, characters: 2_000_000, paths: 5_000 });
 const months = "january february march april may june july august september october november december".split(" ");
@@ -95,6 +97,17 @@ const normalized = text => text.toLowerCase().replace(/[^a-z]/g, "");
 const sameNumbers = (a, b, tolerance = 1) => a.length === b.length && a.every((value, i) => Math.abs(value - b[i]) <= tolerance);
 const pageText = items => lines(items).map(line => line.text).join("\n");
 
+function rowY(item) {
+  return ((item.top ?? item.y) + (item.bottom ?? item.y)) / 2;
+}
+
+function fitsRow(item, top, bottom) {
+  if (item.top === undefined || item.bottom === undefined) return true;
+  const overlap = Math.min(item.bottom, bottom) - Math.max(item.top, top);
+  // Small descenders can touch a rule. A substantial overlap is ambiguous.
+  return overlap >= (item.bottom - item.top) * 0.75;
+}
+
 function cells(items, columns, tight = []) {
   const bands = columns.slice(0, -1).map(() => []);
   for (const item of items) {
@@ -151,9 +164,10 @@ function verticalRules(paths, maxWidth = 1.25) {
   });
 }
 
-function ruledTables(page, columnCount) {
+function ruledTables(page, columnCount, minVerticalHeight = 0) {
   const groups = [];
-  for (const rule of verticalRules(page.paths).sort((a, b) => a.top - b.top)) {
+  const vertical = verticalRules(page.paths).filter(rule => rule.bottom - rule.top >= minVerticalHeight);
+  for (const rule of vertical.sort((a, b) => a.top - b.top)) {
     if (!groups.length || rule.top - groups.at(-1)[0].top > 2) groups.push([]);
     groups.at(-1).push(rule);
   }
@@ -190,7 +204,9 @@ async function readStatement({ getPage, pageCount, profile, fingerprint }) {
     "The PDF exceeds the 200-page conversion limit.");
   requireLayout(/^[a-f0-9]{64}$/.test(fingerprint), "The document fingerprint could not be calculated.");
   const parse = { [profiles.hdfc]: () => new (require("./hdfc.cjs").HdfcReader)(),
-    [profiles.icici]: () => new (require("./icici.cjs").IciciReader)() }[profile];
+    [profiles.icici]: () => new (require("./icici.cjs").IciciReader)(),
+    [profiles.sbi]: () => new (require("./sbi.cjs").SbiReader)(),
+    [profiles.hdfcCard]: () => new (require("./hdfc-card.cjs").HdfcCardReader)() }[profile];
   requireLayout(typeof parse === "function" && Object.values(profiles).includes(profile), "Choose a supported bank statement layout.");
   const reader = parse();
   let characters = 0;
@@ -226,7 +242,7 @@ function statementDocument(result, profile, fingerprint, pageCount) {
       amountMinor: tx.debit || tx.credit, currency, runningBalanceMinor: tx.balance,
       references: tx.reference ? [{ type: "bank_reference", value: tx.reference }] : [],
       hints: { paymentRail, transactionApp: null, counterparty: null, ...(tx.sourceMode ? { sourceMode: tx.sourceMode } : {}) },
-      sourceLocation: { page: tx.page, row }, issues: []
+      sourceLocation: { page: tx.page, row }, issues: tx.issues || []
     };
   });
   const dates = transactions.map(tx => tx.transactionDate).sort();
@@ -235,16 +251,16 @@ function statementDocument(result, profile, fingerprint, pageCount) {
     source: { documentId, documentFingerprint: documentId, converter: "maniman-browser-pdf", converterVersion: "0.1.0",
       profile, extractionMethod: "pdf_text", pageCount, synthetic: false },
     institution: { name: institution, code: null, country: null, status: "extracted", evidence: { page: 1, text: "Bank: " + institution } },
-    statements: [{ statementId: documentId + ":s1", sourceKind: "bank_statement",
+    statements: [{ statementId: documentId + ":s1", sourceKind: accountKind === "credit_card" ? "card_statement" : "bank_statement",
       account: { kind: accountKind, maskedIdentifier, currency },
       period: { start, end, status: "extracted", evidence: { page: 1, text: "Statement Period: " + start + " to " + end } },
       balances: opening === null && closing === null ? null : {
-        signConvention: "positive_asset_balance",
+        signConvention: accountKind === "credit_card" ? "positive_liability_balance" : "positive_asset_balance",
         opening: opening === null ? null : { date: start, amountMinor: opening, position: "start" },
         closing: closing === null ? null : { date: end, amountMinor: closing, position: "end" }
       },
       observedTransactionRange: { start: dates[0], end: dates.at(-1) },
-      extraction: { status: "complete", transactionRowCount: transactions.length, excludedRows: [], issues: [] },
+      extraction: { status: "complete", transactionRowCount: transactions.length, excludedRows: [], issues: result.issues || [] },
       transactions
     }],
     issues: maskedIdentifier ? [] : [{ code: "account_unknown", message: "Choose the account in Maniman; no account identifier was extracted.", severity: "warning" }]
@@ -252,5 +268,5 @@ function statementDocument(result, profile, fingerprint, pageCount) {
 }
 
 module.exports = { profiles, limits, LayoutError, requireLayout, numericDate, namedDate, minor, safeAmount,
-  lines, cellText, cells, normalized, sameNumbers, pageText, rowRules, verticalRules, ruledTables, movement, readStatement };
+  lines, cellText, cells, normalized, sameNumbers, pageText, rowY, fitsRow, rowRules, verticalRules, ruledTables, movement, readStatement };
 
