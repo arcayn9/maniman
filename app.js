@@ -1460,7 +1460,7 @@ function currentLedgerResult() {
   const key = ledgerBulkKey();
   if (ledgerBulk && ledgerBulk.key !== key) {
     ledgerBulk.key = key;
-    ledgerBulk.selected.clear();
+    if (!ledgerBulk.transferMerge) ledgerBulk.selected.clear();
     ledgerBulk.preview = null;
     ledgerBulk.error = "";
   }
@@ -1603,6 +1603,7 @@ function renderLedgerBulkPanel(result) {
   const undo = lastLedgerBulk ? '<button class="button ghost small" type="button" id="undoLedgerBulk">Undo last bulk edit</button>' : "";
   if (!ledgerBulk) return result.count || undo ? `<div class="row-actions ledger-bulk-actions">
     ${result.count ? '<button class="button ghost small" type="button" id="startLedgerBulk">Bulk edit</button>' : ""}${undo}</div>` : "";
+  if (ledgerBulk.transferMerge) return renderManualTransferMerge();
   const { selected, options, preview, error } = ledgerBulk;
   const option = (item, current) => `<option value="${escapeHtml(item.id)}" ${current === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`;
   const tagSearch = ledgerBulk.tagSearch || "";
@@ -1635,6 +1636,39 @@ function renderLedgerBulkPanel(result) {
       </details>
       <div class="row-actions ledger-bulk-actions"><button class="button" id="applyLedgerBulk" type="button">Apply changes</button></div>
     </div>` : ""}
+  </section>`;
+}
+
+function renderManualTransferMerge() {
+  const ids = [...ledgerBulk.selected];
+  const selected = ids.map(id => state.transactions.find(tx => tx.id === id)).filter(Boolean);
+  const match = manualTransferCleanupMatch(state, ids, ledgerBulk.keepId);
+  return `<section class="ledger-bulk-editor ledger-transfer-merge stack compact-stack" aria-label="Merge ledger entries as a transfer">
+    <div class="row-actions ledger-bulk-actions">
+      <strong role="status">${ids.length} of 2 selected</strong>
+      <button class="button ghost small" type="button" id="clearLedgerBulk" ${ids.length ? "" : "disabled"}>Clear selection</button>
+      <button class="button ghost small" type="button" id="cancelLedgerBulk">Cancel merge</button>
+    </div>
+    ${ids.length < 2 ? '<p class="muted">Select two entries for the same transfer. You can change filters between selections.</p>' : ""}
+    ${match ? `<p><strong>${escapeHtml(match.from.name)} → ${escapeHtml(match.to.name)} · ${formatMoney(match.merged.amount)}</strong></p>` : ""}
+    ${selected.length ? `<div class="stack compact-stack">
+      ${match ? '<p id="transferKeepLabel">Keep the date and description from</p>' : ""}
+      <div role="${match ? "radiogroup" : "group"}" ${match ? 'aria-labelledby="transferKeepLabel"' : 'aria-label="Selected entries"'}>
+        ${selected.map(tx => {
+          const account = escapeHtml(findAccount(tx.accountId)?.name || "Account");
+          const to = tx.type === "transfer" ? ` → ${escapeHtml(findAccount(tx.toAccountId)?.name || "Account")}` : "";
+          const details = `${formatDate(tx.date)} · ${account}${to} · ${formatMoney(tx.amount)}`;
+          const label = `<span class="transfer-merge-entry"><strong>${escapeHtml(tx.description)}</strong><br><small class="muted">${details}</small></span>`;
+          return match ? `<label class="statement-review-check"><input type="radio" name="transferKeep" value="${escapeHtml(tx.id)}" ${match.merged.id === tx.id ? "checked" : ""}>${label}</label>` :
+            `<p>${label}</p>`;
+        }).join("")}
+      </div>
+    </div>` : ""}
+    ${ids.length === 2 && !match ? '<p class="statement-error" role="alert">Choose entries with the same amount and currency that identify one sending account and one receiving account.</p>' : ""}
+    ${match?.conflictingReferences ? '<p class="statement-warning">The statement references differ. Confirm that both entries describe the same transfer.</p>' : ""}
+    ${ledgerBulk.error ? `<p class="statement-error" role="alert">${escapeHtml(ledgerBulk.error)}</p>` : ""}
+    ${match ? `<div class="row-actions ledger-bulk-actions"><button class="button" id="applyManualTransferMerge"
+      type="button" value="${escapeHtml(match.merged.id)}">Merge as one transfer</button></div>` : ""}
   </section>`;
 }
 
@@ -3491,6 +3525,14 @@ function bindTransactionFormFields(form) {
 
 function bindTransactionEvents() {
   bindLabelManager();
+  document.querySelectorAll("[data-select-transfer-merge]").forEach(button => button.addEventListener("click", () => {
+    ledgerBulk = { key: ledgerBulkKey(), selected: new Set(JSON.parse(button.dataset.selectTransferMerge)),
+      transferMerge: true, keepId: "", error: "" };
+    render();
+    const heading = document.querySelector("#ledgerHeading");
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: "start" });
+  }));
   document.querySelectorAll("[data-transfer-cleanup-page]").forEach(button => button.addEventListener("click", () => {
     transferCleanupPage = Number(button.dataset.transferCleanupPage);
     render();
@@ -3571,17 +3613,28 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
   const updateSelection = () => {
     ledgerBulk.preview = null;
     ledgerBulk.error = "";
+    if (ledgerBulk.transferMerge && !ledgerBulk.selected.has(ledgerBulk.keepId)) ledgerBulk.keepId = "";
     list.querySelectorAll("[data-bulk-row]").forEach(input => { input.checked = ledgerBulk.selected.has(input.dataset.bulkRow); });
   };
   list.addEventListener("change", event => {
     const id = event.target.dataset.bulkRow;
     if (!ledgerBulk || !id) return;
+    if (ledgerBulk.transferMerge && event.target.checked && ledgerBulk.selected.size === 2) {
+      event.target.checked = false;
+      ledgerBulk.error = "Clear or unselect an entry before selecting another.";
+      return refreshBulk();
+    }
     if (event.target.checked) ledgerBulk.selected.add(id);
     else ledgerBulk.selected.delete(id);
     updateSelection();
     refreshBulk();
   });
   panel.addEventListener("change", event => {
+    if (ledgerBulk?.transferMerge && event.target.name === "transferKeep") {
+      ledgerBulk.keepId = event.target.value;
+      panel.querySelector("#applyManualTransferMerge").value = ledgerBulk.keepId;
+      return;
+    }
     if (!ledgerBulk || !event.target.name || !event.target.closest("#ledgerBulkForm")) return;
     const { name, value } = event.target;
     ledgerBulk.options[name] = value;
@@ -3626,9 +3679,16 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
         break;
       case "clearLedgerBulk":
         ledgerBulk.selected.clear();
+        if (ledgerBulk.transferMerge) ledgerBulk.keepId = "";
         updateSelection();
-        refreshBulk("#selectShownBulk");
+        refreshBulk(ledgerBulk.transferMerge ? "#cancelLedgerBulk" : "#selectShownBulk");
         break;
+      case "applyManualTransferMerge": {
+        if (!ledgerBulk?.transferMerge || ledgerBulk.selected.size !== 2) return;
+        const [first, second] = ledgerBulk.selected;
+        await commitTransferCleanup(first, second, event.target.closest("button").value);
+        break;
+      }
       case "createLedgerBulkTag": {
         const name = cleanTagName(ledgerBulk.tagSearch || "");
         const existing = state.tags.find(tag => tag.name === name);
@@ -5185,7 +5245,8 @@ function statementMatchCandidates(row, accountId, currentState) {
 }
 
 function statementTransferRail(row) {
-  const rail = row.description?.match(/^\s*(NEFT|IMPS|RTGS|UPI)\b/i)?.[1] || row.hints?.paymentRail;
+  const prefix = /^\s*(?:(?:DEP\s+TFR\s+)?(NEFT)(?=DR\s*-|\b)|(IMPS|RTGS|UPI)\b)/i.exec(row.description || "");
+  const rail = prefix?.[1] || prefix?.[2] || row.hints?.paymentRail;
   return /^(NEFT|IMPS|RTGS|UPI)$/i.test(rail || "") ? rail.toUpperCase() : "";
 }
 
@@ -5222,15 +5283,33 @@ function statementTransferToken(profile, row) {
   return id && `${id.rail}:${id.value}`;
 }
 
+function hdfcNeftReference(value) {
+  const reference = value.replace(/\s+/g, "").toUpperCase();
+  return /^HDFC[A-Z]\d{11}$/.test(reference) && /[1-9]/.test(reference) ? reference : null;
+}
+
+function hdfcNeftNarration(description) {
+  const deposit = /^\s*DEP\s+TFR\s+NEFT\s*\*\s*HDFC0[A-Z0-9]{6}\s*\*([^*]+)\*/i.exec(description);
+  if (deposit) return { direction: "credit", reference: hdfcNeftReference(deposit[1]) };
+
+  const withdrawal = /^\s*NEFTDR\s*-\s*[A-Z]{4}0[A-Z0-9]{6}\s*-([\s\S]+)$/i.exec(description);
+  if (!withdrawal) return null;
+  const references = withdrawal[1].split("-").map(hdfcNeftReference).filter(Boolean);
+  return { direction: "debit", reference: references.length === 1 ? references[0] : null };
+}
+
 function cleanupTransferToken(profile, row) {
   const description = row.description || "";
   const nativeId = window.ManimanStatement.narrationTransferId(profile, description);
+  const neft = hdfcNeftNarration(description);
+  if (neft && (!neft.reference || neft.direction !== row.direction || nativeId && nativeId.rail !== "NEFT")) return null;
   const slot = /^\s*(?:TRANSFER\s+(?:TO|FROM)\s+)?(UPI|IMPS)\s*\/\s*(DR|CR)\s*\/\s*(\d{12})(?=\s*(?:\/|$))/i.exec(description);
   // An empty result from a dedicated narration parser can indicate competing fields.
-  if (narrationTransferProfiles.has(profile) && !nativeId && !slot) return null;
+  if (narrationTransferProfiles.has(profile) && !nativeId && !slot && !neft) return null;
   const rail = nativeId?.rail || slot?.[1].toUpperCase() || statementTransferRail(row);
   if (!rail) return null;
   const ids = new Set(nativeId ? [nativeId.value] : []);
+  if (neft) ids.add(neft.reference);
   if (slot) {
     if (slot[1].toUpperCase() !== rail || (slot[2].toUpperCase() === "DR" ? "debit" : "credit") !== row.direction) return null;
     ids.add(slot[3]);
@@ -5238,7 +5317,10 @@ function cleanupTransferToken(profile, row) {
   const labelled = /(?:^|[\s/|;])(?:UTR|RRN)(?:\s*[:=#]\s*|\s+)([A-Z0-9][A-Z0-9-]{5,39})(?=$|[\s/|;,])/gi;
   for (const match of description.matchAll(labelled)) ids.add(match[1].toUpperCase());
   for (const ref of row.references || []) {
-    if (/^(utr|rrn)$/i.test(ref.type)) ids.add(ref.value.trim().toUpperCase());
+    if (/^(utr|rrn)$/i.test(ref.type)) {
+      const value = ref.value.trim().toUpperCase();
+      ids.add(neft && hdfcNeftReference(value) || value);
+    }
   }
   // A bank-local reference field, masked number or free-standing numeric text is not a shared transfer ID.
   if (ids.size !== 1) return null;
@@ -5283,8 +5365,7 @@ function statementTransferEvidence(ledger, tokenFor = statementTransferToken) {
   return { tokens, byTransaction };
 }
 
-function transferCleanupCandidates(ledger) {
-  const evidence = statementTransferEvidence(ledger, cleanupTransferToken);
+function transferCleanupCandidates(ledger, evidence = statementTransferEvidence(ledger, cleanupTransferToken)) {
   const candidates = [];
   for (const [token, rows] of evidence.tokens) {
     if (new Set(rows.map(item => item.tx.id)).size !== 2) continue;
@@ -5333,10 +5414,126 @@ function transferCleanupCandidates(ledger) {
   return candidates;
 }
 
-function buildTransferCleanupPlan(ledger, debitId, creditId) {
-  const match = transferCleanupCandidates(ledger).find(item => item.debit.tx.id === debitId && item.credit.tx.id === creditId);
+function transferReviewEntry(tx, ledger, accounts, evidence) {
+  if (!tx || tx.billId || !["expense", "income", "transfer"].includes(tx.type)) return null;
+  const from = tx.type !== "income" ? accounts.get(tx.accountId) : null;
+  const to = tx.type === "expense" ? null : accounts.get(tx.type === "income" ? tx.accountId : tx.toAccountId);
+  if ((tx.type !== "income" && !from) || (tx.type !== "expense" && !to) || (from && from.id === to?.id)) return null;
+  const currency = tx.currency || from?.currency || to?.currency || ledger.settings.currency;
+  if ([from, to].some(account => account?.currency && account.currency !== currency)) return null;
+  let factor;
+  try { factor = 10 ** window.ManimanStatement.currencyExponent(currency); }
+  catch (_) { return null; }
+  const amountMinor = Math.round(tx.amount * factor);
+  const amount = amountMinor / factor;
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || tx.amount !== amount ||
+    (tx.amountMinor != null && tx.amountMinor !== amountMinor)) return null;
+  const sources = evidence.byTransaction.get(tx.id) || [];
+  if (sources.some(({ accountId, data }) => data.amountMinor !== amountMinor || data.currency !== currency ||
+    accountId !== (data.direction === "debit" ? from?.id : to?.id))) return null;
+  return { tx, from, to, currency, amountMinor, amount, sources };
+}
+
+function transferMergeEndpoints(left, right) {
+  const from = left.from || right.from, to = left.to || right.to;
+  if (left.tx.id === right.tx.id || !from || !to || from.id === to.id ||
+    (left.from && right.from && left.from.id !== right.from.id) ||
+    (left.to && right.to && left.to.id !== right.to.id)) return null;
+  return { from, to };
+}
+
+function manualTransferCleanupMatch(ledger, ids, keepId) {
+  if (ids.length !== 2) return null;
+  const accounts = new Map(ledger.accounts.map(account => [account.id, account]));
+  const evidence = statementTransferEvidence(ledger, cleanupTransferToken);
+  const entries = ids.map(id => transferReviewEntry(ledger.transactions.find(tx => tx.id === id), ledger, accounts, evidence));
+  const [left, right] = entries;
+  if (!left || !right || left.currency !== right.currency || left.amountMinor !== right.amountMinor) return null;
+  const endpoints = transferMergeEndpoints(left, right);
+  if (!endpoints) return null;
+  const survivor = keepId ? entries.find(entry => entry.tx.id === keepId) :
+    entries.find(entry => entry.tx.type === "transfer") || left;
+  if (!survivor) return null;
+  const note = [...new Set(entries.map(({ tx }) => tx.note).filter(Boolean))].join("\n");
+  if (note.length > 16000) return null;
+  const { from, to } = endpoints;
+  const tokens = new Set(entries.flatMap(({ sources }) => sources.map(source => source.token).filter(Boolean)));
+  return { from, to, entries, conflictingReferences: tokens.size > 1,
+    merged: { ...survivor.tx, type: "transfer", accountId: from.id, toAccountId: to.id, category: "Transfer",
+      currency: left.currency, amount: left.amount, amountMinor: left.amountMinor, note,
+      tags: [...new Set(entries.flatMap(({ tx }) => tx.tags || []))] },
+    canRemoveWithLastImport: entries.every(({ tx }) => tx.statementOrigin?.snapshot === statementTransactionSnapshot(tx)) };
+}
+
+function transferReviewScopes({ from, to }) {
+  const outgoing = from && JSON.stringify(["outgoing", from.id]);
+  const incoming = to && JSON.stringify(["incoming", to.id]);
+  const expense = from && JSON.stringify(["expense", from.id]);
+  const income = to && JSON.stringify(["income", to.id]);
+  if (!to) return { index: ["expenses", expense], search: ["incomes", outgoing] };
+  if (!from) return { index: ["incomes", income], search: ["expenses", incoming] };
+  const pair = JSON.stringify(["transfer", from.id, to.id]);
+  return { index: [pair, outgoing, incoming], search: [pair, expense, income] };
+}
+
+function possibleTransferCleanupCandidates(ledger, evidence = statementTransferEvidence(ledger, cleanupTransferToken),
+  exact = transferCleanupCandidates(ledger, evidence)) {
+  const matched = new Set(exact.flatMap(({ debit, credit }) => [debit.tx.id, credit.tx.id]));
+  const accounts = new Map(ledger.accounts.map(account => [account.id, account]));
+  const byAmountAndDay = new Map();
+  const entries = [];
+  for (const tx of ledger.transactions) {
+    if (matched.has(tx.id)) continue;
+    const day = Date.parse(tx.date) / 86400000;
+    if (!Number.isInteger(day)) continue;
+    const entry = transferReviewEntry(tx, ledger, accounts, evidence);
+    if (!entry) continue;
+    entry.day = day;
+    entry.key = entry.currency + ":" + entry.amountMinor + ":";
+    entry.hasReference = entry.sources.some(source => source.token);
+    const { index, search } = transferReviewScopes(entry);
+    entry.search = search;
+    for (const scope of index) {
+      const bucket = entry.key + day + ":" + scope;
+      if (!byAmountAndDay.has(bucket)) byAmountAndDay.set(bucket, []);
+      byAmountAndDay.get(bucket).push(entry);
+    }
+    entries.push(entry);
+  }
+  const unique = new Map();
+  for (const entry of entries) {
+    let candidate;
+    dates: for (let day = entry.day - 3; day <= entry.day + 3; day++) {
+      for (const scope of entry.search) {
+        for (const other of byAmountAndDay.get(entry.key + day + ":" + scope) || []) {
+          if (entry.hasReference && other.hasReference) continue;
+          const endpoints = transferMergeEndpoints(entry, other);
+          if (!endpoints || ![entry, other].every(item => item.sources.every(({ accountId, data }) =>
+            transferAccountConsistent(data, accountId, data.direction === "debit" ? endpoints.to.id : endpoints.from.id, ledger)))) continue;
+          if (candidate) {
+            candidate = null;
+            break dates;
+          }
+          candidate = { ...endpoints, other };
+        }
+      }
+    }
+    if (candidate) unique.set(entry.tx.id, candidate);
+  }
+  return entries.flatMap(entry => {
+    const match = unique.get(entry.tx.id);
+    if (!match || unique.get(match.other.tx.id)?.other !== entry || entry.tx.id >= match.other.tx.id) return [];
+    return [{ from: match.from, to: match.to, entries: [entry, match.other] }];
+  });
+}
+
+function buildTransferCleanupPlan(ledger, debitId, creditId, keepId = "") {
+  const match = keepId ? manualTransferCleanupMatch(ledger, [debitId, creditId], keepId) :
+    transferCleanupCandidates(ledger).find(item => item.debit.tx.id === debitId && item.credit.tx.id === creditId);
   if (!match) return null;
   const next = JSON.parse(JSON.stringify(ledger));
+  next.statementObservations ||= [];
+  next.importBatches ||= [];
   const ids = new Set([debitId, creditId]);
   const merged = { ...match.merged, statementEvidence: [], importBatchId: "", statementOrigin: null };
   for (const observation of next.statementObservations) {
@@ -5369,7 +5566,10 @@ function setReconciledTransferOrigin(transfer, batches, replacedIds, ownerBatch)
 }
 
 function renderTransferCleanup() {
-  const candidates = transferCleanupCandidates(state);
+  const evidence = statementTransferEvidence(state, cleanupTransferToken);
+  const exact = transferCleanupCandidates(state, evidence);
+  const possible = possibleTransferCleanupCandidates(state, evidence, exact);
+  const candidates = [...exact, ...possible];
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(candidates.length / pageSize));
   transferCleanupPage = Math.min(transferCleanupPage, pageCount - 1);
@@ -5377,19 +5577,29 @@ function renderTransferCleanup() {
   const visible = candidates.slice(start, start + pageSize);
   return `<details id="transferCleanup" class="card transaction-compose">
     <summary>Review duplicate transfers${candidates.length ? ` · ${candidates.length}` : ""}</summary>
+    <div class="row-actions ledger-bulk-actions">
+      <button class="button ghost small" type="button" data-select-transfer-merge="[]">Select entries to merge</button>
+    </div>
     ${pageCount > 1 ? `<nav class="row-actions ledger-pagination" aria-label="Duplicate transfer pages">
       <button class="button ghost small" type="button" data-transfer-cleanup-page="${transferCleanupPage - 1}" ${transferCleanupPage === 0 ? "disabled" : ""}>Previous</button>
       <span>Page ${transferCleanupPage + 1} of ${pageCount}</span>
       <button class="button ghost small" type="button" data-transfer-cleanup-page="${transferCleanupPage + 1}" ${transferCleanupPage + 1 === pageCount ? "disabled" : ""}>Next</button>
     </nav>` : ""}
-    <div class="stack">${visible.length ? visible.map(({ debit, credit, from, to, merged }) => `
+    <div class="stack">${visible.length ? visible.map(({ debit, credit, from, to, merged, entries }) => entries ? `
+      <div class="statement-batch">
+        <div><strong>${escapeHtml(from.name)} → ${escapeHtml(to.name)} · ${formatMoney(entries[0].tx.amount)}</strong><br>
+          <span class="muted">Possible match · same amount and dates within three days</span><br>
+          ${entries.map(({ tx }) => `<span class="muted">${formatDate(tx.date)} · ${escapeHtml(tx.description)}</span>`).join("<br>")}</div>
+        <button class="button ghost small" type="button"
+          data-select-transfer-merge="${escapeHtml(JSON.stringify(entries.map(entry => entry.tx.id)))}">Review pair</button>
+      </div>` : `
       <div class="statement-batch">
         <div><strong>${escapeHtml(from.name)} → ${escapeHtml(to.name)} · ${formatMoney(merged.amount)}</strong><br>
           <span class="muted">Debit · ${formatDate(statementTransferDate(debit.data))} · ${escapeHtml(debit.tx.description)}</span><br>
           <span class="muted">Credit · ${formatDate(statementTransferDate(credit.data))} · ${escapeHtml(credit.tx.description)}</span><br>
           <span class="muted">Keep one transfer on ${formatDate(merged.date)} · ${escapeHtml(merged.description)}</span></div>
         <button class="button ghost small" type="button" data-reconcile-transfer="${escapeHtml(JSON.stringify([debit.tx.id, credit.tx.id]))}">Merge pair</button>
-      </div>`).join("") : '<p class="muted">No pairs with matching transfer IDs and amounts are ready to merge.</p>'}</div>
+      </div>`).join("") : '<p class="muted">No transfer matches found.</p>'}</div>
   </details>`;
 }
 
@@ -5399,12 +5609,12 @@ function focusTransferCleanup() {
   panel.querySelector("summary").focus();
 }
 
-async function commitTransferCleanup(debitId, creditId) {
+async function commitTransferCleanup(debitId, creditId, keepId = "") {
   if (!window.ManimanSecureStorage?.isUnlocked() || vaultOperationDepth) return;
   const owner = captureVaultContext();
-  const next = buildTransferCleanupPlan(state, debitId, creditId);
+  const next = buildTransferCleanupPlan(state, debitId, creditId, keepId);
   if (!next) return showToast("This transfer match changed. Review the entries again.");
-  if (!confirmDestructiveAction("Merge these transfer entries?", "One ledger entry will be removed. Both statement rows will support the surviving transfer.")) return;
+  if (!confirmDestructiveAction("Merge these transfer entries?", "One ledger entry will be removed. Linked statement records will stay with the surviving transfer.")) return;
   setVaultOperationBusy(true);
   try {
     await window.ManimanSecureStorage.save(next);
@@ -5416,10 +5626,12 @@ async function commitTransferCleanup(debitId, creditId) {
   }
   if (!vaultContextMatches(owner)) return;
   state = next;
+  if (keepId) ledgerBulk = null;
   render();
-  focusTransferCleanup();
+  if (keepId) document.querySelector("#ledgerHeading")?.focus();
+  else focusTransferCleanup();
   void syncEncryptedState();
-  showToast("Transfer merged. Both statement rows were retained.");
+  showToast("Transfer merged.");
 }
 
 function transferAccountConsistent(row, sourceId, otherId, ledger) {

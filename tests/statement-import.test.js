@@ -514,7 +514,9 @@ function importedCleanupPair(app, debitProfile, debitDescription, creditProfile,
     Object.assign(input.source, { profile, documentId: `cleanup-${direction}-${options.label || "pair"}` });
     Object.assign(input.statements[0].transactions[0], { description, references });
     Object.assign(review.sections[0], { accountId: accounts[index] });
-    review.sections[0].rows[0].keepSeparate = true;
+    Object.assign(review.sections[0].rows[0], options.asTransfers
+      ? { type: "transfer", toAccountId: accounts[1 - index], keepSeparate: true }
+      : { keepSeparate: true });
     const result = app.call("buildStatementImportPlan", input, current, review);
     assert.equal(result.valid, true, JSON.stringify(result.errors));
     current = result.nextState;
@@ -541,6 +543,35 @@ test("duplicate transfer review accepts SBI, generic and card evidence across ow
   assert.equal(merged.transactions.length, 5);
   assert.equal(merged.statementObservations.length, 6);
   assert.equal(merged.transactions.find(tx => tx.id === debit.tx.id).toAccountId, "owned-card");
+});
+
+test("duplicate transfer review matches saved HDFC and SBI NEFT legs with a wrapped reference", () => {
+  const app = harness();
+  const debit = "NEFTDR-SBIN0000456-Synthetic payee-HDFCH00000001234-NETBANKING";
+  const credit = "DEP TFR NEFT*HDFC0000123*HDFCH0000 0001234*Synthetic sender 00000000001234";
+  const ledger = importedCleanupPair(app, "hdfc-bank-columns-v1", debit, "sbi-savings-columns-v1", credit,
+    { asTransfers: true, accounts: ["owned-hdfc", "owned-sbi"] });
+  const [out, incoming] = ledger.transactions;
+  assert.equal(out.type, "transfer");
+  assert.equal(incoming.type, "transfer");
+  const candidates = app.call("transferCleanupCandidates", ledger);
+  assert.deepEqual(candidates.map(({ from, to }) => [from.id, to.id]), [["owned-hdfc", "owned-sbi"]]);
+  const merged = app.call("buildTransferCleanupPlan", ledger, out.id, incoming.id);
+  assert.equal(merged.transactions.length, 1);
+  assert.deepEqual(merged.statementObservations.map(item => item.data.description), [debit, credit]);
+
+  for (const description of [
+    credit.replace("0001234*", "0001235*"),
+    credit.replace("HDFC0000123", "SBIN0000123"),
+    credit.replace("HDFCH0000 0001234*", "00000000001234*")
+  ]) {
+    const changed = clone(ledger);
+    changed.statementObservations[1].data.description = description;
+    assert.deepEqual(app.call("transferCleanupCandidates", changed), []);
+  }
+  const ambiguous = clone(ledger);
+  ambiguous.statementObservations[0].data.description += "-HDFCH00000001235";
+  assert.deepEqual(app.call("transferCleanupCandidates", ambiguous), []);
 });
 
 test("duplicate transfer review keeps amount-only, local or conflicting references and repeated IDs out of merge suggestions", () => {
@@ -597,8 +628,78 @@ test("duplicate transfer review can reach account pairs beyond its first 20 matc
   const later = app.call("renderTransferCleanup");
   assert.match(later, /Page 2 of 2/);
   assert.match(later, /Later pair account/);
-  vm.runInContext("state.statementObservations.pop()", app.context);
+  vm.runInContext("state.statementObservations.pop(); state.transactions.pop()", app.context);
   assert.doesNotMatch(app.call("renderTransferCleanup"), /Page 2 of 2/);
+});
+
+function manualTransferTestLedger() {
+  const ledger = state();
+  ledger.transactions = [
+    { id: "manual-out", type: "expense", accountId: "hdfc", date: "2026-10-05", amount: 800,
+      category: "Other", description: "Outgoing savings", note: "Sender note", tags: ["savings"] },
+    { id: "manual-in", type: "income", accountId: "icici", date: "2026-10-08", amount: 800,
+      category: "Other", description: "Incoming savings", note: "Receiver note", tags: ["reconcile"] }
+  ];
+  return ledger;
+}
+
+test("reference-free review suggests unique opposite entries and leaves equal competitors to manual review", () => {
+  const app = harness();
+  const ledger = manualTransferTestLedger();
+  const candidates = app.call("possibleTransferCleanupCandidates", ledger);
+  assert.deepEqual(candidates.map(({ from, to }) => [from.id, to.id]), [["hdfc", "icici"]]);
+  const [expense, income] = ledger.transactions;
+  const recorded = clone(ledger);
+  recorded.transactions = recorded.transactions.map(tx => ({ ...tx, type: "transfer", accountId: "hdfc", toAccountId: "icici" }));
+  assert.equal(app.call("possibleTransferCleanupCandidates", recorded).length, 1);
+  ledger.transactions.push({ ...income, id: "other-credit" });
+  assert.deepEqual(app.call("possibleTransferCleanupCandidates", ledger), []);
+  ledger.transactions.pop();
+  income.date = "2026-10-09";
+  assert.deepEqual(app.call("possibleTransferCleanupCandidates", ledger), []);
+  const next = app.call("buildTransferCleanupPlan", ledger, expense.id, income.id, income.id);
+  assert.equal(next.transactions.length, 1);
+  assert.deepEqual(next.transactions[0], { ...income, type: "transfer", accountId: "hdfc", toAccountId: "icici",
+    currency: "INR", amountMinor: 80000, category: "Transfer", note: "Sender note\nReceiver note",
+    tags: ["savings", "reconcile"], statementEvidence: [], importBatchId: "", statementOrigin: null });
+  assert.equal(ledger.transactions.length, 2);
+});
+
+test("manual transfer merge preserves source observations and rejects incompatible accounts, amounts and bill links", () => {
+  const app = harness();
+  const ledger = manualTransferTestLedger();
+  const incoming = narratedTransfer("credit", { treatment: "income" });
+  const result = app.call("buildStatementImportPlan", incoming.input, { ...ledger, transactions: [ledger.transactions[0]] }, incoming.options);
+  assert.equal(result.valid, true, JSON.stringify(result.errors));
+  const [manual, imported] = result.nextState.transactions;
+  assert.equal(app.call("possibleTransferCleanupCandidates", result.nextState).length, 1);
+
+  const merged = app.call("buildTransferCleanupPlan", result.nextState, manual.id, imported.id, manual.id);
+  assert.equal(merged.transactions.length, 1);
+  assert.equal(merged.transactions[0].description, manual.description);
+  assert.equal(merged.statementObservations[0].transactionId, manual.id);
+  assert.deepEqual(merged.statementObservations[0].data, result.nextState.statementObservations[0].data);
+  assert.equal(app.call("undoStatementImportBatch", merged, result.batch.id).transactions.length, 1);
+  assert.equal(app.call("buildStatementImportPlan", incoming.input, merged, incoming.options).noChanges, true);
+
+  for (const change of [{ accountId: "hdfc" }, { amount: 801 }, { billId: "bill" },
+    { currency: "USD" }, { type: "transfer", accountId: "icici", toAccountId: "hdfc" }]) {
+    const changed = clone(ledger);
+    Object.assign(changed.transactions[1], change);
+    assert.equal(app.call("buildTransferCleanupPlan", changed, "manual-out", "manual-in", "manual-out"), null);
+  }
+  assert.equal(app.call("buildTransferCleanupPlan", ledger, "manual-out", "manual-in", "unknown"), null);
+});
+
+test("manual transfer selections survive ledger filter changes while ordinary bulk selections reset", () => {
+  const app = harness();
+  app.context.testLedger = JSON.stringify(manualTransferTestLedger());
+  vm.runInContext(`state = JSON.parse(testLedger);
+    ledgerBulk = { key: ledgerBulkKey(), selected: new Set(["manual-out"]), transferMerge: true };
+    ledgerView.query = "Incoming"; currentLedgerResult();`, app.context);
+  assert.equal(vm.runInContext('ledgerBulk.selected.has("manual-out")', app.context), true);
+  vm.runInContext(`ledgerBulk.transferMerge = false; ledgerView.query = "Savings"; currentLedgerResult();`, app.context);
+  assert.equal(vm.runInContext("ledgerBulk.selected.size", app.context), 0);
 });
 
 function dailyBalanceStatement(id, postings, { start = "2026-10-01", end = "2026-10-31", profile = "icici-savings-mode-columns-v1" } = {}) {
