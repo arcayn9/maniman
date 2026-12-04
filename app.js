@@ -65,7 +65,7 @@ const defaultLedgerView = Object.freeze({ scope: "month", month: "", query: "", 
   tag: "all", sort: "date", direction: "desc", page: 0 });
 let ledgerView = { ...defaultLedgerView };
 let transferCleanupPage = 0;
-let manageTagsOpen = false;
+let activeTransactionTool = "";
 let ledgerBulk = null;
 let lastLedgerBulk = null;
 const defaultReportFilters = Object.freeze({ accountId: "", income: true, expense: true });
@@ -311,6 +311,9 @@ function validateBackupState(value) {
     if (tx.statementEvidence !== undefined) ids(tx.statementEvidence, `${path}.statementEvidence`);
     if (tx.statementOrigin !== undefined && tx.statementOrigin !== null && (!record(tx.statementOrigin) || !token(tx.statementOrigin.importBatchId) || typeof tx.statementOrigin.snapshot !== "string" || tx.statementOrigin.snapshot.length > 128000)) fail(`${path}.statementOrigin`);
   }, false);
+  list(value.rejectedTransferPairs, "rejectedTransferPairs", (pair, path) => {
+    if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(token) || pair[0] === pair[1]) fail(path);
+  });
   for (const collection of ["accountCategories", "transactionCategories", "budgets", "goals", "bills"]) {
     list(value[collection], collection, (item, path) => {
       if (!record(item)) return fail(path);
@@ -895,7 +898,8 @@ function normalizeState(value = {}) {
     bills: Array.isArray(value.bills) ? value.bills : starter.bills,
     statementObservations: Array.isArray(value.statementObservations) ? value.statementObservations : [],
     importBatches: Array.isArray(value.importBatches) ? value.importBatches : [],
-    statementMappings: Array.isArray(value.statementMappings) ? value.statementMappings : []
+    statementMappings: Array.isArray(value.statementMappings) ? value.statementMappings : [],
+    rejectedTransferPairs: normalizeRejectedTransferPairs(value.rejectedTransferPairs, transactions)
   };
 
   // Older saved records without currency used USD. New-state defaults must not
@@ -1375,16 +1379,17 @@ function renderTransactions() {
   if (ledgerView.tag.startsWith("tag:") && !tags.includes(ledgerView.tag.slice(4))) ledgerView.tag = "all";
   if (ledgerView.account !== "all" && !findAccount(ledgerView.account)) ledgerView.account = "all";
   const result = currentLedgerResult();
+  const suggestions = transferReviewSuggestions(state);
 
   return `
     ${pageHeader("Transactions", `${state.transactions.length} total entries`, "")}
     <div class="stack">
-      <details class="card transaction-compose"><summary>+ Add transaction</summary><div>
+      ${renderTransactionTools(suggestions.length)}
+      <section id="addTransactionTool" class="card" aria-labelledby="transaction-tool-add" ${activeTransactionTool === "add" ? "" : "hidden"}>
         ${renderTransactionForm()}
-      </div></details>
-
+      </section>
       ${renderLabelManager()}
-      ${renderTransferCleanup()}
+      ${renderTransferCleanup(suggestions)}
       <article class="card ledger-card">
         <div class="stack compact-stack">
           <h2 id="ledgerHeading" class="card-title" tabindex="-1">Ledger</h2>
@@ -1421,6 +1426,32 @@ function renderTransactions() {
       </article>
     </div>
   `;
+}
+
+function renderTransactionTools(suggestionCount) {
+  const tools = [
+    ["add", "Add transaction", "addTransactionTool"],
+    ["tags", "Manage tags", "manageTags"],
+    ["transfers", "Review duplicate transfers", "transferCleanup"]
+  ];
+  return `<div class="transaction-tools" role="group" aria-label="Transaction tools">
+    ${tools.map(([id, label, panel]) => `<button id="transaction-tool-${id}" class="transaction-tool" type="button"
+      data-transaction-tool="${id}" aria-controls="${panel}" aria-expanded="${activeTransactionTool === id}">
+      <span>${label}${id === "transfers" && suggestionCount ? ` <span class="muted">· ${suggestionCount}</span>` : ""}</span>
+      ${actionIcon("chevron-down")}</button>`).join("")}
+    <button id="selectManualTransferEntries" class="transaction-tool-link" type="button" data-select-transfer-merge="[]"
+      ${activeTransactionTool === "transfers" ? "" : "hidden"}>Select entries to merge</button>
+  </div>`;
+}
+
+function showTransactionTool(tool) {
+  activeTransactionTool = tool;
+  document.querySelectorAll("[data-transaction-tool]").forEach(button => {
+    const open = button.dataset.transactionTool === tool;
+    button.setAttribute("aria-expanded", open);
+    document.getElementById(button.getAttribute("aria-controls")).hidden = !open;
+  });
+  document.querySelector("#selectManualTransferEntries").hidden = tool !== "transfers";
 }
 
 const LEDGER_PAGE_SIZE = 50;
@@ -1643,6 +1674,7 @@ function renderManualTransferMerge() {
   const ids = [...ledgerBulk.selected];
   const selected = ids.map(id => state.transactions.find(tx => tx.id === id)).filter(Boolean);
   const match = manualTransferCleanupMatch(state, ids, ledgerBulk.keepId);
+  const reviewingSuggestion = ledgerBulk.suggestionKey && ledgerBulk.suggestionKey === transferPairKey(ids);
   return `<section class="ledger-bulk-editor ledger-transfer-merge stack compact-stack" aria-label="Merge ledger entries as a transfer">
     <div class="row-actions ledger-bulk-actions">
       <strong role="status">${ids.length} of 2 selected</strong>
@@ -1667,8 +1699,10 @@ function renderManualTransferMerge() {
     ${ids.length === 2 && !match ? '<p class="statement-error" role="alert">Choose entries with the same amount and currency that identify one sending account and one receiving account.</p>' : ""}
     ${match?.conflictingReferences ? '<p class="statement-warning">The statement references differ. Confirm that both entries describe the same transfer.</p>' : ""}
     ${ledgerBulk.error ? `<p class="statement-error" role="alert">${escapeHtml(ledgerBulk.error)}</p>` : ""}
-    ${match ? `<div class="row-actions ledger-bulk-actions"><button class="button" id="applyManualTransferMerge"
-      type="button" value="${escapeHtml(match.merged.id)}">Merge as one transfer</button></div>` : ""}
+    ${match || reviewingSuggestion ? `<div class="row-actions ledger-bulk-actions">
+      ${reviewingSuggestion ? '<button class="button ghost" id="rejectReviewedTransfer" type="button">Reject suggestion</button>' : ""}
+      ${match ? `<button class="button" id="applyManualTransferMerge" type="button" value="${escapeHtml(match.merged.id)}">Merge as one transfer</button>` : ""}
+    </div>` : ""}
   </section>`;
 }
 
@@ -3396,8 +3430,7 @@ function renderLabelManager() {
   const matches = showingMatches ? labelReviewMatches(state, review) : [];
   const start = (review?.page || 0) * 30;
   const displayed = matches.slice(start, start + 30);
-  return `<details id="manageTags" class="card transaction-compose" ${manageTagsOpen ? "open" : ""}>
-    <summary>Manage tags</summary><div class="stack">
+  return `<section id="manageTags" class="card stack" aria-labelledby="transaction-tool-tags" ${activeTransactionTool === "tags" ? "" : "hidden"}>
     <form id="labelNameForm" class="workspace-filter-form">
       <label class="field"><span class="field-label">Tag name</span><input class="control" name="name" maxlength="60" required></label>
       <button class="button ghost" type="submit" value="create">Create tag</button>
@@ -3430,7 +3463,7 @@ function renderLabelManager() {
       </div>
     </div>` : ""}
     ${lastLabelEdit ? '<button class="button ghost small" type="button" id="undoLabelEdit">Undo last bulk tag edit</button>' : ""}
-    </div></details>`;
+    </section>`;
 }
 
 function saveLabelChange(next, onSaved, message) {
@@ -3442,10 +3475,6 @@ function saveLabelChange(next, onSaved, message) {
 }
 
 function bindLabelManager() {
-  const panel = document.querySelector("#manageTags");
-  panel?.addEventListener("toggle", () => {
-    if (panel.isConnected) manageTagsOpen = panel.open;
-  });
   document.querySelector("#labelNameForm")?.addEventListener("submit", event => {
     event.preventDefault();
     const next = JSON.parse(JSON.stringify(state));
@@ -3525,9 +3554,15 @@ function bindTransactionFormFields(form) {
 
 function bindTransactionEvents() {
   bindLabelManager();
+  document.querySelectorAll("[data-transaction-tool]").forEach(button => button.addEventListener("click", () => {
+    const tool = button.dataset.transactionTool;
+    showTransactionTool(activeTransactionTool === tool ? "" : tool);
+  }));
   document.querySelectorAll("[data-select-transfer-merge]").forEach(button => button.addEventListener("click", () => {
-    ledgerBulk = { key: ledgerBulkKey(), selected: new Set(JSON.parse(button.dataset.selectTransferMerge)),
-      transferMerge: true, keepId: "", error: "" };
+    const ids = JSON.parse(button.dataset.selectTransferMerge);
+    ledgerBulk = { key: ledgerBulkKey(), selected: new Set(ids), transferMerge: true, keepId: "", error: "",
+      suggestionKey: ids.length === 2 ? transferPairKey(ids) : "" };
+    activeTransactionTool = "";
     render();
     const heading = document.querySelector("#ledgerHeading");
     heading.focus({ preventScroll: true });
@@ -3541,6 +3576,9 @@ function bindTransactionEvents() {
   document.querySelectorAll("[data-reconcile-transfer]").forEach(button => button.addEventListener("click", () => {
     const [debitId, creditId] = JSON.parse(button.dataset.reconcileTransfer);
     void commitTransferCleanup(debitId, creditId);
+  }));
+  document.querySelectorAll("[data-reject-transfer]").forEach(button => button.addEventListener("click", () => {
+    void rejectTransferSuggestion(JSON.parse(button.dataset.rejectTransfer));
   }));
   const form = document.querySelector("#transactionForm");
   bindTransactionFormFields(form);
@@ -3687,6 +3725,12 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
         if (!ledgerBulk?.transferMerge || ledgerBulk.selected.size !== 2) return;
         const [first, second] = ledgerBulk.selected;
         await commitTransferCleanup(first, second, event.target.closest("button").value);
+        break;
+      }
+      case "rejectReviewedTransfer": {
+        if (!ledgerBulk?.transferMerge) return;
+        const ids = [...ledgerBulk.selected];
+        if (ledgerBulk.suggestionKey === transferPairKey(ids)) await rejectTransferSuggestion(ids);
         break;
       }
       case "createLedgerBulkTag": {
@@ -5219,7 +5263,7 @@ function clearVaultReviewState() {
   clearStatementImport();
   labelReview = null;
   lastLabelEdit = null;
-  manageTagsOpen = false;
+  activeTransactionTool = "";
   ledgerView = { ...defaultLedgerView };
   transferCleanupPage = 0;
   ledgerBulk = null;
@@ -5527,14 +5571,49 @@ function possibleTransferCleanupCandidates(ledger, evidence = statementTransferE
   });
 }
 
+function transferPairKey(ids) {
+  return JSON.stringify([...ids].sort());
+}
+
+function normalizeRejectedTransferPairs(pairs, transactions) {
+  if (!Array.isArray(pairs) || !pairs.length) return [];
+  const ids = new Set(transactions.map(tx => tx.id));
+  const unique = new Map();
+  for (const pair of pairs) {
+    if (!Array.isArray(pair) || pair.length !== 2 || pair[0] === pair[1] || !pair.every(id => ids.has(id))) continue;
+    unique.set(transferPairKey(pair), [...pair].sort());
+  }
+  return [...unique.values()];
+}
+
+function transferSuggestionIds(match) {
+  return match.entries ? match.entries.map(({ tx }) => tx.id) : [match.debit.tx.id, match.credit.tx.id];
+}
+
+function transferReviewSuggestions(ledger) {
+  const evidence = statementTransferEvidence(ledger, cleanupTransferToken);
+  const exact = transferCleanupCandidates(ledger, evidence);
+  const possible = possibleTransferCleanupCandidates(ledger, evidence, exact);
+  const rejected = new Set((ledger.rejectedTransferPairs || []).map(transferPairKey));
+  return [...exact, ...possible].filter(match => !rejected.has(transferPairKey(transferSuggestionIds(match))));
+}
+
+function buildTransferRejection(ledger, ids) {
+  const key = transferPairKey(ids);
+  if (!transferReviewSuggestions(ledger).some(match => transferPairKey(transferSuggestionIds(match)) === key)) return null;
+  return { ...ledger, rejectedTransferPairs: normalizeRejectedTransferPairs([...(ledger.rejectedTransferPairs || []), ids], ledger.transactions) };
+}
+
 function buildTransferCleanupPlan(ledger, debitId, creditId, keepId = "") {
-  const match = keepId ? manualTransferCleanupMatch(ledger, [debitId, creditId], keepId) :
+  const ids = new Set([debitId, creditId]);
+  const key = transferPairKey(ids);
+  if (!keepId && (ledger.rejectedTransferPairs || []).some(pair => transferPairKey(pair) === key)) return null;
+  const match = keepId ? manualTransferCleanupMatch(ledger, [...ids], keepId) :
     transferCleanupCandidates(ledger).find(item => item.debit.tx.id === debitId && item.credit.tx.id === creditId);
   if (!match) return null;
   const next = JSON.parse(JSON.stringify(ledger));
   next.statementObservations ||= [];
   next.importBatches ||= [];
-  const ids = new Set([debitId, creditId]);
   const merged = { ...match.merged, statementEvidence: [], importBatchId: "", statementOrigin: null };
   for (const observation of next.statementObservations) {
     if (!ids.has(observation.transactionId)) continue;
@@ -5546,6 +5625,7 @@ function buildTransferCleanupPlan(ledger, debitId, creditId, keepId = "") {
   setReconciledTransferOrigin(merged, next.importBatches, ids, ownerBatch);
   next.transactions = next.transactions.filter(tx => !ids.has(tx.id) || tx.id === merged.id)
     .map(tx => tx.id === merged.id ? merged : tx);
+  next.rejectedTransferPairs = normalizeRejectedTransferPairs(next.rejectedTransferPairs, next.transactions);
   return next;
 }
 
@@ -5565,48 +5645,57 @@ function setReconciledTransferOrigin(transfer, batches, replacedIds, ownerBatch)
   }
 }
 
-function renderTransferCleanup() {
-  const evidence = statementTransferEvidence(state, cleanupTransferToken);
-  const exact = transferCleanupCandidates(state, evidence);
-  const possible = possibleTransferCleanupCandidates(state, evidence, exact);
-  const candidates = [...exact, ...possible];
+function renderTransferCleanup(candidates = transferReviewSuggestions(state)) {
   const pageSize = 20;
   const pageCount = Math.max(1, Math.ceil(candidates.length / pageSize));
   transferCleanupPage = Math.min(transferCleanupPage, pageCount - 1);
   const start = transferCleanupPage * pageSize;
   const visible = candidates.slice(start, start + pageSize);
-  return `<details id="transferCleanup" class="card transaction-compose">
-    <summary>Review duplicate transfers${candidates.length ? ` · ${candidates.length}` : ""}</summary>
-    <div class="row-actions ledger-bulk-actions">
-      <button class="button ghost small" type="button" data-select-transfer-merge="[]">Select entries to merge</button>
-    </div>
-    ${pageCount > 1 ? `<nav class="row-actions ledger-pagination" aria-label="Duplicate transfer pages">
+  return `<section id="transferCleanup" class="transfer-review-panel" aria-labelledby="transaction-tool-transfers" ${activeTransactionTool === "transfers" ? "" : "hidden"}>
+    <div class="transfer-review-list">${visible.length ? visible.map(renderTransferSuggestion).join("") : '<p class="muted">No transfer matches found.</p>'}</div>
+    ${pageCount > 1 ? `<nav class="row-actions transfer-review-pages" aria-label="Duplicate transfer pages">
       <button class="button ghost small" type="button" data-transfer-cleanup-page="${transferCleanupPage - 1}" ${transferCleanupPage === 0 ? "disabled" : ""}>Previous</button>
       <span>Page ${transferCleanupPage + 1} of ${pageCount}</span>
       <button class="button ghost small" type="button" data-transfer-cleanup-page="${transferCleanupPage + 1}" ${transferCleanupPage + 1 === pageCount ? "disabled" : ""}>Next</button>
     </nav>` : ""}
-    <div class="stack">${visible.length ? visible.map(({ debit, credit, from, to, merged, entries }) => entries ? `
-      <div class="statement-batch">
-        <div><strong>${escapeHtml(from.name)} → ${escapeHtml(to.name)} · ${formatMoney(entries[0].tx.amount)}</strong><br>
-          <span class="muted">Possible match · same amount and dates within three days</span><br>
-          ${entries.map(({ tx }) => `<span class="muted">${formatDate(tx.date)} · ${escapeHtml(tx.description)}</span>`).join("<br>")}</div>
-        <button class="button ghost small" type="button"
-          data-select-transfer-merge="${escapeHtml(JSON.stringify(entries.map(entry => entry.tx.id)))}">Review pair</button>
-      </div>` : `
-      <div class="statement-batch">
-        <div><strong>${escapeHtml(from.name)} → ${escapeHtml(to.name)} · ${formatMoney(merged.amount)}</strong><br>
-          <span class="muted">Debit · ${formatDate(statementTransferDate(debit.data))} · ${escapeHtml(debit.tx.description)}</span><br>
-          <span class="muted">Credit · ${formatDate(statementTransferDate(credit.data))} · ${escapeHtml(credit.tx.description)}</span><br>
-          <span class="muted">Keep one transfer on ${formatDate(merged.date)} · ${escapeHtml(merged.description)}</span></div>
-        <button class="button ghost small" type="button" data-reconcile-transfer="${escapeHtml(JSON.stringify([debit.tx.id, credit.tx.id]))}">Merge pair</button>
-      </div>`).join("") : '<p class="muted">No transfer matches found.</p>'}</div>
-  </details>`;
+  </section>`;
+}
+
+function renderTransferSuggestion(match) {
+  const { debit, credit, from, to, merged, entries } = match;
+  const ids = escapeHtml(JSON.stringify(transferSuggestionIds(match)));
+  const route = `${escapeHtml(from.name)} → ${escapeHtml(to.name)} · ${formatMoney(entries ? entries[0].tx.amount : merged.amount)}`;
+  return `<div class="transfer-review-pair">
+    <div class="transfer-review-evidence">${entries ? `<strong>Possible match</strong><br><span>${route}</span><br>
+      <span class="muted">${entries.map(({ tx }) => tx.date).sort().map(formatDate).join(" · ")}</span>` : `<strong>${route}</strong><br>
+      <span class="muted">Debit · ${formatDate(statementTransferDate(debit.data))} · ${escapeHtml(debit.tx.description)}</span><br>
+      <span class="muted">Credit · ${formatDate(statementTransferDate(credit.data))} · ${escapeHtml(credit.tx.description)}</span><br>
+      <span class="muted">Keep one transfer on ${formatDate(merged.date)} · ${escapeHtml(merged.description)}</span>`}</div>
+    <div class="row-actions transfer-review-actions">
+      <button class="button ghost" type="button" data-reject-transfer="${ids}">Reject suggestion</button>
+      ${entries ? `<button class="button" type="button" data-select-transfer-merge="${ids}">Review pair</button>` :
+        `<button class="button" type="button" data-reconcile-transfer="${ids}">Merge pair</button>`}
+    </div>
+  </div>`;
 }
 
 function focusTransferCleanup() {
-  const panel = document.querySelector("#transferCleanup");
-  panel.open = true;
-  panel.querySelector("summary").focus();
+  const button = document.querySelector("#transaction-tool-transfers");
+  if (!button) return;
+  showTransactionTool("transfers");
+  button.focus();
+}
+
+async function rejectTransferSuggestion(ids) {
+  const next = buildTransferRejection(state, ids);
+  if (!next) return showToast("This suggestion is no longer available.");
+  await saveLedgerUpdate(next, () => {
+    const key = transferPairKey(ids);
+    if (ledgerBulk?.suggestionKey === key && transferPairKey(ledgerBulk.selected) === key) ledgerBulk = null;
+    render();
+    focusTransferCleanup();
+    showToast("Suggestion rejected.");
+  }, () => showToast("The rejection could not be saved. Try again."));
 }
 
 async function commitTransferCleanup(debitId, creditId, keepId = "") {
