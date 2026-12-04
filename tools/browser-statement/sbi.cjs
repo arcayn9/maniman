@@ -1,6 +1,6 @@
 "use strict";
 
-const { LayoutError, requireLayout, numericDate, minor, safeAmount, cells, pageText, rowY, fitsRow,
+const { LayoutError, requireLayout, numericDate, minor, safeAmount, cells, lines, normalized, rowY, fitsRow,
   ruledTables, sameNumbers, movement } = require("./layouts.cjs");
 
 const bank = /\bState\s+Bank\s+of\s+India\b/i;
@@ -8,6 +8,8 @@ const dateLabel = /^\d{1,2}[/.-]\d{1,2}[/.-]\d{4}$/;
 const periodLabel = /\bStatement\s*From\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})\s*(?:to|–)\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})/i;
 const columnWidths = [55, 55, 150, 50, 80, 80, 85];
 const summaryLabel = /\b(?:Account Summary|Statement of Account)\b/i;
+const closingPeriod = /^Statement\s*Summary\s*:?\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})\s+to\s+(\d{1,2}[/-]\d{1,2}[/-]\d{4})$/i;
+const closingHeadings = /^broughtforward(?:inr|rs)?drcountcrcounttotaldebits(?:inr|rs)?totalcredits(?:inr|rs)?closingbalance(?:inr|rs)?$/;
 const printedPage = /\bPage\s+(?:no\.?\s*)?(\d+)(?:\s+of\s+(\d+))?\b/i;
 
 function isLedger({ columns }) {
@@ -25,6 +27,7 @@ class SbiReader {
     this.previousDate = null;
     this.printedTotal = null;
     this.balancesMatch = true;
+    this.closingSummarySeen = false;
   }
 
   readMetadata(text) {
@@ -40,12 +43,14 @@ class SbiReader {
   }
 
   consume(page, number) {
+    requireLayout(!this.closingSummarySeen, "Unexpected content follows the SBI Statement Summary.");
     requireLayout(page.items.length, "This SBI page has no selectable text. Use a text-based SBI PDF.");
     const tables = ruledTables(page, 7, 25).filter(isLedger);
     requireLayout(tables.length <= 1, "Multiple SBI transaction tables need review.");
     const table = tables[0];
     const outside = page.items.filter(item => !table || rowY(item) < table.top || rowY(item) >= table.bottom);
-    const furniture = pageText(outside);
+    const textLines = lines(outside);
+    const furniture = textLines.map(line => line.text).join("\n");
     const pageLabel = printedPage.exec(furniture);
     if (pageLabel) {
       requireLayout(Number(pageLabel[1]) === number, "SBI printed page order does not match the PDF.");
@@ -57,10 +62,15 @@ class SbiReader {
     }
     if (number === 1) this.readMetadata(furniture);
     if (!table) {
-      requireLayout(number === 1 && summaryLabel.test(furniture)
-        && !page.items.some(item => item.x < page.width * 0.15 && dateLabel.test(item.text)),
-      "The seven-column SBI Savings table could not be verified.");
-      return;
+      const hasLedgerDate = page.items.some(item => item.x < page.width * 0.15 && dateLabel.test(item.text));
+      if (!hasLedgerDate) {
+        if (number === 1 && summaryLabel.test(furniture)) return;
+        if (this.rows.length && this.isClosingSummary(textLines)) {
+          this.closingSummarySeen = true;
+          return;
+        }
+      }
+      throw new LayoutError("The seven-column SBI Savings table could not be verified.");
     }
     const { columns, rules } = table;
     const header = cells(page.items.filter(item => rowY(item) >= rules[0] && rowY(item) < rules[1]), columns);
@@ -93,6 +103,15 @@ class SbiReader {
       }
     }
     requireLayout(this.rows.length > before, "No movements were verified on this SBI page.");
+  }
+
+  isClosingSummary(textLines) {
+    const titleIndex = textLines.findIndex(line => closingPeriod.test(line.text));
+    if (titleIndex < 0 || !textLines.slice(titleIndex + 1).some(line => closingHeadings.test(normalized(line.text)))) return false;
+    const [, from, to] = closingPeriod.exec(textLines[titleIndex].text);
+    requireLayout(numericDate(from) === this.period.start && numericDate(to) === this.period.end,
+      "The SBI Statement Summary period does not match the ledger.");
+    return true;
   }
 
   readRow([booking, value, description, reference, withdrawal, deposit, running], page, rowNumber) {

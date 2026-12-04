@@ -248,6 +248,47 @@ test("one SBI profile accepts transaction tables with and without a first-page a
   }
 });
 
+function sbiClosingSummary() {
+  return {
+    width: 638, height: 842, paths: [],
+    items: [
+      { x: 170, y: 42, text: "Statement Summary : 01-01-2026 To 31-01-2026" },
+      ...["Brought Forward (₹)", "Dr Count", "Cr Count", "Total Debits (₹)", "Total Credits (₹)", "Closing Balance (₹)"]
+        .map((text, index) => ({ x: 30 + index * 92, y: 85, text })),
+      ...["1,000.00CR", "2", "1", "100.00", "200.00", "1,100.00CR"]
+        .map((text, index) => ({ x: 35 + index * 92, y: 116, text }))
+    ].map(item => ({ ...item, width: 0 }))
+  };
+}
+
+function convertSbiWithClosingSummary(summary, extraPages = []) {
+  const pages = sbi.pages.map((page, index) => positioned(page, sbi, index + 1));
+  pages.push(summary, ...extraPages);
+  return readStatement({ profile: profiles.sbi, fingerprint: hash, pageCount: pages.length, getPage: number => pages[number - 1] });
+}
+
+test("SBI accepts a closing Statement Summary page without reading its totals as transactions", async () => {
+  const original = await convert(sbi, profiles.sbi);
+  const result = await convertSbiWithClosingSummary(sbiClosingSummary());
+  assert.equal(result.source.pageCount, 3);
+  assert.equal(validateStatementDocument(result).valid, true);
+  assert.deepEqual(result.statements, original.statements);
+});
+
+test("SBI requires a matching period and complete headings and rejects pages after the closing summary", async () => {
+  const summary = sbiClosingSummary();
+  summary.items[0].text = "Statement Summary : 01-01-2026 To 30-01-2026";
+  await assert.rejects(convertSbiWithClosingSummary(summary), /Page 3 · The SBI Statement Summary period does not match/);
+  const ambiguous = sbiClosingSummary();
+  ambiguous.items.splice(3, 1);
+  await assert.rejects(convertSbiWithClosingSummary(ambiguous), /Page 3 · The seven-column SBI Savings table could not be verified/);
+  const withDate = sbiClosingSummary();
+  withDate.items.push({ x: 28, y: 790, text: "31/01/2026", width: 38 });
+  await assert.rejects(convertSbiWithClosingSummary(withDate), /Page 3 · The seven-column SBI Savings table could not be verified/);
+  await assert.rejects(convertSbiWithClosingSummary(sbiClosingSummary(), [sbiClosingSummary()]),
+    /Page 4 · Unexpected content follows the SBI Statement Summary/);
+});
+
 test("SBI surfaces balance discrepancies without using them as checkpoints or daily balance evidence", async () => {
   const fixture = structuredClone(sbi);
   fixture.pages[0].segments[1].cells[6] = "948.51";
