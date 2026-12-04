@@ -64,6 +64,7 @@ let activeView = "dashboard";
 const defaultLedgerView = Object.freeze({ scope: "month", month: "", query: "", type: "all", account: "all",
   tag: "all", sort: "date", direction: "desc", page: 0 });
 let ledgerView = { ...defaultLedgerView };
+let transferCleanupPage = 0;
 let manageTagsOpen = false;
 let ledgerBulk = null;
 let lastLedgerBulk = null;
@@ -3490,6 +3491,11 @@ function bindTransactionFormFields(form) {
 
 function bindTransactionEvents() {
   bindLabelManager();
+  document.querySelectorAll("[data-transfer-cleanup-page]").forEach(button => button.addEventListener("click", () => {
+    transferCleanupPage = Number(button.dataset.transferCleanupPage);
+    render();
+    focusTransferCleanup();
+  }));
   document.querySelectorAll("[data-reconcile-transfer]").forEach(button => button.addEventListener("click", () => {
     const [debitId, creditId] = JSON.parse(button.dataset.reconcileTransfer);
     void commitTransferCleanup(debitId, creditId);
@@ -5155,6 +5161,7 @@ function clearVaultReviewState() {
   lastLabelEdit = null;
   manageTagsOpen = false;
   ledgerView = { ...defaultLedgerView };
+  transferCleanupPage = 0;
   ledgerBulk = null;
   lastLedgerBulk = null;
   reportRange = { mode: "month" };
@@ -5215,6 +5222,32 @@ function statementTransferToken(profile, row) {
   return id && `${id.rail}:${id.value}`;
 }
 
+function cleanupTransferToken(profile, row) {
+  const description = row.description || "";
+  const nativeId = window.ManimanStatement.narrationTransferId(profile, description);
+  const slot = /^\s*(?:TRANSFER\s+(?:TO|FROM)\s+)?(UPI|IMPS)\s*\/\s*(DR|CR)\s*\/\s*(\d{12})(?=\s*(?:\/|$))/i.exec(description);
+  // An empty result from a dedicated narration parser can indicate competing fields.
+  if (narrationTransferProfiles.has(profile) && !nativeId && !slot) return null;
+  const rail = nativeId?.rail || slot?.[1].toUpperCase() || statementTransferRail(row);
+  if (!rail) return null;
+  const ids = new Set(nativeId ? [nativeId.value] : []);
+  if (slot) {
+    if (slot[1].toUpperCase() !== rail || (slot[2].toUpperCase() === "DR" ? "debit" : "credit") !== row.direction) return null;
+    ids.add(slot[3]);
+  }
+  const labelled = /(?:^|[\s/|;])(?:UTR|RRN)(?:\s*[:=#]\s*|\s+)([A-Z0-9][A-Z0-9-]{5,39})(?=$|[\s/|;,])/gi;
+  for (const match of description.matchAll(labelled)) ids.add(match[1].toUpperCase());
+  for (const ref of row.references || []) {
+    if (/^(utr|rrn)$/i.test(ref.type)) ids.add(ref.value.trim().toUpperCase());
+  }
+  // A bank-local reference field, masked number or free-standing numeric text is not a shared transfer ID.
+  if (ids.size !== 1) return null;
+  const [value] = ids;
+  if (!/^[A-Z0-9][A-Z0-9-]{5,39}$/.test(value) || !/[0-9]/.test(value) || /^[0-]+$/.test(value)) return null;
+  if (/^(UPI|IMPS)$/.test(rail) && !/^\d{12}$/.test(value) && value !== nativeId?.value) return null;
+  return `${rail}:${value}`;
+}
+
 function statementTransferDate(row) {
   return row.postingDate || row.transactionDate;
 }
@@ -5231,7 +5264,7 @@ function statementAmountMatches(tx, row) {
       tx.amountMinor === row.amountMinor && tx.amount === row.amountMinor / factor);
 }
 
-function statementTransferEvidence(ledger) {
+function statementTransferEvidence(ledger, tokenFor = statementTransferToken) {
   const profiles = new Map((ledger.importBatches || []).map(batch => [batch.id, batch.source?.profile]));
   const transactions = new Map(ledger.transactions.map(tx => [tx.id, tx]));
   const tokens = new Map();
@@ -5239,7 +5272,7 @@ function statementTransferEvidence(ledger) {
   for (const observation of ledger.statementObservations || []) {
     const tx = transactions.get(observation.transactionId);
     if (!tx) continue;
-    const token = statementTransferToken(profiles.get(observation.importBatchId), observation.data);
+    const token = tokenFor(profiles.get(observation.importBatchId), observation.data);
     const item = { ...observation, tx, token };
     if (!byTransaction.has(tx.id)) byTransaction.set(tx.id, []);
     byTransaction.get(tx.id).push(item);
@@ -5251,7 +5284,7 @@ function statementTransferEvidence(ledger) {
 }
 
 function transferCleanupCandidates(ledger) {
-  const evidence = statementTransferEvidence(ledger);
+  const evidence = statementTransferEvidence(ledger, cleanupTransferToken);
   const candidates = [];
   for (const [token, rows] of evidence.tokens) {
     if (new Set(rows.map(item => item.tx.id)).size !== 2) continue;
@@ -5337,18 +5370,33 @@ function setReconciledTransferOrigin(transfer, batches, replacedIds, ownerBatch)
 
 function renderTransferCleanup() {
   const candidates = transferCleanupCandidates(state);
+  const pageSize = 20;
+  const pageCount = Math.max(1, Math.ceil(candidates.length / pageSize));
+  transferCleanupPage = Math.min(transferCleanupPage, pageCount - 1);
+  const start = transferCleanupPage * pageSize;
+  const visible = candidates.slice(start, start + pageSize);
   return `<details id="transferCleanup" class="card transaction-compose">
     <summary>Review duplicate transfers${candidates.length ? ` · ${candidates.length}` : ""}</summary>
-    <div class="stack">${candidates.length ? candidates.slice(0, 20).map(({ debit, credit, from, to, merged }) => `
+    ${pageCount > 1 ? `<nav class="row-actions ledger-pagination" aria-label="Duplicate transfer pages">
+      <button class="button ghost small" type="button" data-transfer-cleanup-page="${transferCleanupPage - 1}" ${transferCleanupPage === 0 ? "disabled" : ""}>Previous</button>
+      <span>Page ${transferCleanupPage + 1} of ${pageCount}</span>
+      <button class="button ghost small" type="button" data-transfer-cleanup-page="${transferCleanupPage + 1}" ${transferCleanupPage + 1 === pageCount ? "disabled" : ""}>Next</button>
+    </nav>` : ""}
+    <div class="stack">${visible.length ? visible.map(({ debit, credit, from, to, merged }) => `
       <div class="statement-batch">
         <div><strong>${escapeHtml(from.name)} → ${escapeHtml(to.name)} · ${formatMoney(merged.amount)}</strong><br>
           <span class="muted">Debit · ${formatDate(statementTransferDate(debit.data))} · ${escapeHtml(debit.tx.description)}</span><br>
           <span class="muted">Credit · ${formatDate(statementTransferDate(credit.data))} · ${escapeHtml(credit.tx.description)}</span><br>
           <span class="muted">Keep one transfer on ${formatDate(merged.date)} · ${escapeHtml(merged.description)}</span></div>
         <button class="button ghost small" type="button" data-reconcile-transfer="${escapeHtml(JSON.stringify([debit.tx.id, credit.tx.id]))}">Merge pair</button>
-      </div>`).join("") : '<p class="muted">No pairs with matching statement IDs and amounts are ready to merge.</p>'}
-    ${candidates.length > 20 ? '<p class="muted">Showing the first 20 pairs. Review more as you resolve these pairs.</p>' : ""}</div>
+      </div>`).join("") : '<p class="muted">No pairs with matching transfer IDs and amounts are ready to merge.</p>'}</div>
   </details>`;
+}
+
+function focusTransferCleanup() {
+  const panel = document.querySelector("#transferCleanup");
+  panel.open = true;
+  panel.querySelector("summary").focus();
 }
 
 async function commitTransferCleanup(debitId, creditId) {
@@ -5369,9 +5417,7 @@ async function commitTransferCleanup(debitId, creditId) {
   if (!vaultContextMatches(owner)) return;
   state = next;
   render();
-  const panel = document.querySelector("#transferCleanup");
-  panel.open = true;
-  panel.querySelector("summary").focus();
+  focusTransferCleanup();
   void syncEncryptedState();
   showToast("Transfer merged. Both statement rows were retained.");
 }
