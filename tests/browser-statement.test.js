@@ -204,3 +204,159 @@ test("ICICI reads italic lines and accepts rotated decoration only outside the t
   await assert.rejects(convert(icici, profiles.icici, number => loadPage(number, true)),
     /Page 1 · The ICICI table contains unsupported positioned text/);
 });
+
+const sbi = {
+  boundaries: [20, 75, 130, 280, 330, 410, 490, 575],
+  metadata: ["State Bank of India", "Account Number : 000000128741", "Currency : INR", "Statement From : 01-01-2026 to 31-01-2026"],
+  columns: ["Txn Date", "Value Date", "Description", "Ref No.", "Debit", "Credit", "Balance"],
+  footer: "Synthetic statement",
+  pages: [{
+    headers: true, tableTop: 235, tableBottom: 336, bodyRules: [282, 310],
+    segments: [
+      { top: 268, cells: ["", "", "Opening Balance", "-", "-", "-", "1,000.00"] },
+      { top: 292, cells: ["01/01/2026", "02/01/2026", "UPI ORDER 0123456789\nITEM 29.99", "000001", "51.50", "-", "948.50"] },
+      { top: 321, cells: ["03/01/2026", "02/01/2026", "TRANSFER FROM SYNTHETIC", "-", "-", "200.00", "1,148.50"] }
+    ]
+  }, {
+    headers: true, metadata: [], tableTop: 60, tableBottom: 108,
+    segments: [{ top: 92, cells: ["04/01/2026", "", "UPI STORE 2026", "-", "48.50", "-", "1,100.00"] }]
+  }]
+};
+
+test("one SBI profile accepts transaction tables with and without a first-page account summary", async () => {
+  const expected = [["debit", 5150, 94850, "2026-01-02"], ["credit", 20000, 114850, "2026-01-02"], ["debit", 4850, 110000, null]];
+  for (const style of ["no summary", "inline summary", "summary page"]) {
+    const fixture = structuredClone(sbi);
+    if (style === "inline summary") fixture.metadata.push("Account Summary", "Balance 999,999.99");
+    if (style === "summary page") {
+      fixture.pages[0].metadata = [];
+      fixture.pages.unshift({ metadata: [...sbi.metadata, "Account Summary"], segments: [] });
+    }
+    const result = await convert(fixture, profiles.sbi, number => {
+      const page = positioned(fixture.pages[number - 1], fixture, number);
+      if (style === "summary page" && number === 1) page.paths = [];
+      return page;
+    });
+    const [section] = result.statements;
+    assert.equal(validateStatementDocument(result).valid, true);
+    assert.equal(section.account.maskedIdentifier, "XXXX8741");
+    assert.equal(section.balances.opening.amountMinor, 100000);
+    assert.equal(section.balances.closing.amountMinor, 110000);
+    assert.deepEqual(section.transactions.map(row => [row.direction, row.amountMinor, row.runningBalanceMinor, row.valueDate]), expected);
+    assert.equal(section.transactions[0].description, "UPI ORDER 0123456789 ITEM 29.99");
+    assert.equal(section.transactions[0].references[0].value, "000001");
+  }
+});
+
+test("SBI surfaces balance discrepancies without using them as checkpoints or daily balance evidence", async () => {
+  const fixture = structuredClone(sbi);
+  fixture.pages[0].segments[1].cells[6] = "948.51";
+  const result = await convert(fixture, profiles.sbi);
+  const [section] = result.statements;
+  const validation = validateStatementDocument(result);
+  assert.equal(validation.valid, true);
+  assert.equal(section.balances, null);
+  assert.ok(section.transactions.every(row => row.runningBalanceMinor === null));
+  assert.equal(section.transactions[0].issues[0].code, "sbi_running_balance_mismatch");
+  assert.equal(section.transactions[1].issues[0].code, "sbi_running_balance_mismatch");
+  assert.equal(section.transactions[2].issues.length, 0);
+  assert.equal(section.extraction.issues[0].code, "sbi_unverified_balances");
+  assert.equal(validation.warnings.length, 3);
+
+  fixture.pages[0].segments[1].cells[5] = "1.00";
+  await assert.rejects(convert(fixture, profiles.sbi), /Page 1 · Row 2 · A movement has ambiguous/);
+  await assert.rejects(convert(sbi, profiles.sbi, number => ({ ...positioned(sbi.pages[number - 1], sbi, number), items: [] })),
+    /Page 1 · This SBI page has no selectable text/);
+});
+
+function hdfcCardPage({ rewards = false, number = 1, cardName = "Synthetic Starter Card", firstDate = "05/01/2026" } = {}) {
+  const width = 595, height = 842, items = [], paths = [];
+  const add = (x, y, text, width = 10) => items.push({ x, y, text, width });
+  const label = (x, y, text, width) => add(x, y, text, width);
+  const rule = y => paths.push({ left: 162, right: 580, top: y, bottom: y, fill: false });
+  add(35, 808, `Page ${number} of 2`);
+  add(35, 30, "HDFC Bank");
+  if (number === 2) {
+    add(40, 400, "Credit Card Terms and Conditions");
+    return { width, height, items, paths };
+  }
+  add(35, 60, cardName);
+  add(35, 105, "Card No. 000000XXXXXX8642");
+  add(35, 130, "Billing Period 01 Jan, 2026 - 31 Jan, 2026");
+  ["PREVIOUS STATEMENT DUES", "PAYMENTS/CREDITS RECEIVED", "PURCHASES/DEBIT", "FINANCE CHARGES", "TOTAL AMOUNT DUE"]
+    .forEach((text, index) => add(65 + index * 100, 220, text));
+  [[65, "C 1,000.00"], [165, "C 200.00"], [230, "+"], [265, "C 551.50"], [330, "+"], [365, "C 0.00"], [423, "="], [450, "C 1,351.50"]]
+    .forEach(([x, text]) => add(x, 250, text));
+  label(170, 580, "Domestic Transactions", 80);
+  label(170, 598, "DATE & TIME", 40);
+  label(250, 598, "TRANSACTION DESCRIPTION", 85);
+  if (rewards) label(463, 598, "REWARDS", 30);
+  label(530, 598, "AMOUNT", 28);
+  label(568, 598, "PI", 6);
+  for (const y of [604, 639, 657, 680, 698]) rule(y);
+  add(250, 614, "SYNTHETIC CARDHOLDER", 101);
+  add(170, 631, firstDate + "| 09:41", 55);
+  add(250, 627, "SHOP 000012341234 ORDER 20.15", 185);
+  add(250, 635, "WRAPPED DESCRIPTION", 90);
+  if (rewards) add(465, 631, "+ 900", 30);
+  add(530, 631, "C 550.00", 28);
+  add(170, 648, "07/01/2026| 09:41", 55);
+  add(250, 648, "PAYMENT REF 12345678", 120);
+  if (rewards) add(465, 648, "- 99", 25);
+  add(518, 648, "+ C 200.00", 40);
+  add(170, 670, "31/01/2026| 10:10", 55);
+  add(250, 670, "SYNTHETIC TAX", 80);
+  add(532, 670, "C 1.50", 26);
+  return { items, paths, width, height };
+}
+
+function convertCard(options, update = () => {}) {
+  return readStatement({ profile: profiles.hdfcCard, pageCount: 2, fingerprint: hash, getPage: number => {
+    const page = hdfcCardPage({ ...options, number });
+    update(page, number);
+    return page;
+  } });
+}
+
+test("one HDFC credit card profile reads card products with and without rewards columns", async () => {
+  for (const [rewards, cardName] of [[false, "Synthetic Cashback Card"], [true, "Synthetic Travel Card"]]) {
+    const result = await convertCard({ rewards, cardName });
+    const [section] = result.statements;
+    assert.equal(validateStatementDocument(result).valid, true);
+    assert.equal(section.sourceKind, "card_statement");
+    assert.equal(section.account.kind, "credit_card");
+    assert.equal(section.account.maskedIdentifier, "XXXX8642");
+    assert.equal(section.balances.signConvention, "positive_liability_balance");
+    assert.equal(section.balances.opening.amountMinor, 100000);
+    assert.equal(section.balances.closing.amountMinor, 135150);
+    assert.deepEqual(section.transactions.map(row => [row.direction, row.amountMinor, row.runningBalanceMinor]),
+      [["debit", 55000, null], ["credit", 20000, null], ["debit", 150, null]]);
+    assert.equal(section.transactions[0].description, "SHOP 000012341234 ORDER 20.15 WRAPPED DESCRIPTION");
+  }
+});
+
+test("HDFC credit card preserves an earlier purchase date without changing the billing period or inventing a posting date", async () => {
+  const result = await convertCard({ firstDate: "31/12/2025" });
+  const [section] = result.statements;
+  assert.equal(section.period.start, "2026-01-01");
+  assert.equal(section.observedTransactionRange.start, "2025-12-31");
+  assert.equal(section.transactions[0].postingDate, null);
+  assert.ok(validateStatementDocument(result).warnings.some(warning => warning.code === "outside_statement_period"));
+  await assert.rejects(convertCard({ firstDate: "01/02/2026" }), /after the billing period/);
+});
+
+test("HDFC credit card flags matching failure in printed totals and rejects an unsigned detached amount", async () => {
+  const result = await convertCard({ rewards: true }, page => {
+    const total = page.items.find(item => item.text === "C 1,351.50");
+    if (total) total.text = "C 1,351.51";
+  });
+  const [section] = result.statements;
+  assert.equal(section.transactions.length, 3);
+  assert.equal(section.balances, null);
+  assert.equal(section.extraction.issues[0].code, "hdfc_card_unverified_balances");
+  await assert.rejects(convertCard({}, page => {
+    const date = page.items.find(item => item.text === "31/01/2026| 10:10");
+    if (date) date.text = "broken booking date";
+  }), /amount lies outside a verified transaction row/);
+  await assert.rejects(convert(hdfc, profiles.hdfcCard), /credit card identity, billing period or table is missing/);
+});

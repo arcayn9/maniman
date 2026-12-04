@@ -1,7 +1,7 @@
 "use strict";
 
 const { LayoutError, requireLayout, namedDate, numericDate, minor, safeAmount, lines, cells, normalized,
-  pageText, rowRules, verticalRules, ruledTables, sameNumbers, movement } = require("./layouts.cjs");
+  pageText, rowY, fitsRow, rowRules, verticalRules, ruledTables, sameNumbers, movement } = require("./layouts.cjs");
 
 const headings = { date: "date", mode: "mode", particulars: "description", deposits: "credit", withdrawals: "debit", balance: "balance" };
 const savedHeading = "\\bStatement\\s+of\\s+Transactions\\s+in\\s+Savings?\\s+Account\\s+(?:(?:no\\.?|number)\\s*[:.]?\\s*)?"
@@ -12,18 +12,6 @@ const bank = /\bICICI\s+Bank\b|\b(?:icicibank\.com|icici\.bank\.in)\b/i;
 const contact = /^(?:www\.)?(?:icicibank\.com|icici\.bank\.in)\s+Dial\s+your\s+Bank\b/i;
 const legend = /^Legends?\s+for\s+transactions\s+in\s+your\s+Account\s+Statement$/i;
 const dateLabel = /^(?:\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4})$/;
-
-function rowY(item) {
-  return ((item.top ?? item.y) + (item.bottom ?? item.y)) / 2;
-}
-
-function fitsRow(item, top, bottom) {
-  if (item.top === undefined || item.bottom === undefined) return true;
-  const overlap = Math.min(item.bottom, bottom) - Math.max(item.top, top);
-  // Allow for small font descenders and rule thickness. Do not guess when a
-  // substantial part of a text run could belong to the adjacent row.
-  return overlap >= (item.bottom - item.top) * 0.75;
-}
 
 function fieldsFor(values) {
   const fields = values.map(label => headings[normalized(label)]);
