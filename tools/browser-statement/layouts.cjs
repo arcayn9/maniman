@@ -254,6 +254,7 @@ function statementDocument(result, profile, fingerprint, pageCount) {
     statements: [{ statementId: documentId + ":s1", sourceKind: accountKind === "credit_card" ? "card_statement" : "bank_statement",
       account: { kind: accountKind, maskedIdentifier, currency },
       period: { start, end, status: "extracted", evidence: { page: 1, text: "Statement Period: " + start + " to " + end } },
+      ...(result.cardBill && Object.values(result.cardBill).some(value => value !== null) ? { cardBill: result.cardBill } : {}),
       balances: opening === null && closing === null ? null : {
         signConvention: accountKind === "credit_card" ? "positive_liability_balance" : "positive_asset_balance",
         opening: opening === null ? null : { date: start, amountMinor: opening, position: "start" },

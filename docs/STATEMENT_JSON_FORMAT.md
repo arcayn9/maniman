@@ -65,7 +65,9 @@ Opening and closing balances, when supplied, contain a date, signed integer `amo
 | `positive_liability_balance` | Debit adds to amount owed; credit reduces it |
 | `unknown` | No automatic arithmetic certification |
 
-Opening-plus-movements must equal closing when the extraction is complete, no transaction rows were excluded, balances align with known statement boundaries, all effective posting/transaction dates fall within those boundaries, and sign semantics are known. A mismatch is an error. Incomplete or differently bounded evidence produces a review warning rather than a false certification. Arithmetic uses integer `BigInt` accumulation to avoid intermediate floating-point overflow.
+Opening plus movements must equal closing when the extraction is complete, no rows were excluded, the balance dates align with known statement boundaries, and the sign convention is known. The effective date of a bank transaction must fall within its statement period. For card statements, a purchase date may precede the billing cycle when the statement provides no posting date. A posting date must fall within the cycle for verification. A mismatch is an error and incomplete evidence produces a review warning. Arithmetic uses integer `BigInt` accumulation to avoid intermediate floating-point overflow.
+
+Credit-card sections may include a `cardBill` object with `totalDueMinor`, `minimumDueMinor` and `dueDate`. These fields come from the printed bill. Omit unavailable values or use `null`. The amounts use the account currency’s minor units. A minimum due is nonnegative. The due date uses YYYY-MM-DD. A printed total can be available even when the opening, movement and closing amounts do not reconcile. A credit balance checkpoint requires reconciled amounts and confirmation that the bill covers the full credit account.
 
 ## Validation API and limits
 

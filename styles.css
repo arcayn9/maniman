@@ -319,6 +319,15 @@ label.file-button:has(+ input:focus-visible) { outline: 3px solid var(--brand); 
 .account-row-name[aria-expanded="true"] .ui-icon { transform: rotate(180deg); }
 .account-detail { display: grid; gap: 14px; margin-bottom: 10px; padding: 12px 14px; border-radius: var(--radius-small); background: var(--surface-tint); }
 .account-detail .transaction-list { display: grid; gap: 8px; }
+.account-detail .transaction-tools { flex-wrap: wrap; }
+.credit-billing { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); gap: 18px 24px; }
+.credit-billing p { margin: 4px 0 0; }
+.credit-billing-current { font-size: 1.175rem; font-variant-numeric: tabular-nums; }
+.credit-billing dl { margin: 8px 0 0; }
+.credit-billing dl div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-top: 1px solid var(--line); }
+.credit-billing dt { color: var(--muted); }
+.credit-billing dd { margin: 0; text-align: end; font-weight: 600; font-variant-numeric: tabular-nums; }
+.credit-billing-details summary { width: fit-content; margin-top: 4px; padding-block: 10px; color: var(--brand); cursor: pointer; font-weight: 600; }
 .ledger-search-row { display: flex; align-items: center; gap: 8px; }
 .ledger-search-row input { flex: 1 1 auto; }
 .ledger-search-row input::-webkit-search-cancel-button { appearance: none; }
@@ -756,7 +765,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .ledger-select-row span { display: inline; }
   .row-actions { justify-content: flex-start; }
   .transaction-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
-  .account-detail .transaction-tools { grid-template-columns: auto minmax(0, 1fr); }
+  .account-detail .transaction-tools { display: flex; }
   .transaction-tool { padding-inline: 5px; gap: 4px; overflow-wrap: anywhere; font-size: .875rem; }
   .transaction-tool-link { grid-column: 1 / -1; }
   .transfer-review-pair { flex-wrap: wrap; gap: 8px; }

@@ -35,6 +35,39 @@ function identifySummary(items, text) {
   return candidates[0] || null;
 }
 
+function readBillFields(items, periodEnd) {
+  const panels = items.filter(item => /^minimum (?:amount )?due$/i.test(item.text)).flatMap(minimum =>
+    items.filter(item => /^(?:payment )?due date$/i.test(item.text) && Math.abs(item.y - minimum.y) <= 2 &&
+      item.x > minimum.x && item.x - minimum.x <= 100).map(date => ({ minimum, date })));
+  if (panels.length !== 1) return {};
+  const { minimum, date } = panels[0];
+  const fieldBelow = (label, right) => {
+    const field = lines(items.filter(item => item.y - label.y >= 8 && item.y - label.y <= 27 &&
+      item.x >= label.x - 2 && item.x < right));
+    return field.length === 1 ? field[0].text : "";
+  };
+  const parsed = summaryAmount.exec(fieldBelow(minimum, date.x - 2));
+  const printedDate = new RegExp("^" + datePart + "$", "i").exec(fieldBelow(date, date.x + 90));
+  const totalLabel = items.filter(item => /^total amount due$/i.test(item.text) &&
+    Math.abs(item.x - minimum.x) <= 4 && minimum.y - item.y >= 30 && minimum.y - item.y <= 100);
+  const printedTotal = totalLabel.length === 1 ? summaryAmount.exec(fieldBelow(totalLabel[0], totalLabel[0].x + 90)) : null;
+  let totalDueMinor = null, minimumDueMinor = null, dueDate = null;
+  try {
+    if (printedTotal) totalDueMinor = minor(printedTotal[1], "INR");
+    if (parsed) {
+      const value = minor(parsed[1], "INR");
+      if (value >= 0) minimumDueMinor = value;
+    }
+    if (printedDate) {
+      const value = namedDate([printedDate[2], printedDate[1], printedDate[3]].join(" "));
+      if (value >= periodEnd) dueDate = value;
+    }
+  } catch (error) {
+    if (!(error instanceof LayoutError)) throw error;
+  }
+  return { totalDueMinor, minimumDueMinor, dueDate };
+}
+
 function tableHeaders(page) {
   const headers = [];
   for (const section of page.items.filter(item => sectionLabel.test(item.text))) {
@@ -82,6 +115,7 @@ class HdfcCardReader {
       this.period = { start, end };
       this.account = card[1];
       this.summary = identifySummary(metadata, text);
+      this.billFields = readBillFields(metadata, end);
     }
     const anchors = page.items.filter(item => datePrefix.test(item.text));
     const parsed = new Set();
@@ -176,9 +210,13 @@ class HdfcCardReader {
     requireLayout(this.pageTotals.size === 1 && this.pageTotals.has(pageCount), "HDFC credit card printed page count does not match the PDF.");
     let opening = null, closing = null;
     const issues = [];
+    const { totalDueMinor: printedTotal = null, minimumDueMinor = null, dueDate = null } = this.billFields || {};
+    const summaryTotal = this.summary?.[4] ?? null;
+    const conflictingTotal = printedTotal !== null && summaryTotal !== null && printedTotal !== summaryTotal;
+    const totalDueMinor = conflictingTotal ? null : printedTotal ?? summaryTotal;
     if (this.summary) {
       const [prior, payments, purchases, finance, total] = this.summary;
-      if (payments === this.credits && safeAmount(purchases + finance) === this.debits
+      if (!conflictingTotal && payments === this.credits && safeAmount(purchases + finance) === this.debits
         && safeAmount(prior - this.credits + this.debits) === total) {
         opening = prior;
         closing = total;
@@ -186,8 +224,12 @@ class HdfcCardReader {
     }
     if (opening === null) issues.push({ code: "hdfc_card_unverified_balances", severity: "warning",
       message: "HDFC card totals could not be verified against the rows. Confirm the rows against your bill. Balance checkpoints are unavailable." });
+    const cardBill = {
+      totalDueMinor, dueDate,
+      minimumDueMinor: totalDueMinor !== null && minimumDueMinor > Math.max(0, totalDueMinor) ? null : minimumDueMinor
+    };
     return { ...this.period, account: this.account, institution: "HDFC Bank", accountKind: "credit_card", currency: "INR",
-      opening, closing, rows: this.rows, issues };
+      opening, closing, rows: this.rows, issues, cardBill };
   }
 }
 

@@ -449,6 +449,9 @@ function validateBackupState(value) {
       if (!record(section) || !id(section.statementId) || !token(section.accountId)) return fail(at);
       period(section.period, `${at}.period`);
       if (!record(section.account) || !record(section.extraction)) fail(at);
+      if (section.cardBill !== undefined && (section.account?.kind !== "credit_card" ||
+          !window.ManimanStatement.validCardBill(section.cardBill, section.originalPeriod?.end || section.period?.end))) fail(`${at}.cardBill`);
+      if (section.cardBalanceScope !== undefined && !["statement", "account"].includes(section.cardBalanceScope)) fail(`${at}.cardBalanceScope`);
     }, false);
   });
   if (!errors.length) errors.push(...currencyPolicyErrors(value));
@@ -966,6 +969,10 @@ function normalizeAccountCategories(categories) {
 
 function isBankAccount(account) {
   return account.kind ? ["savings", "current", "checking"].includes(account.kind) : account.categoryId === "acctcat_savings";
+}
+
+function isCreditAccount(account) {
+  return account?.kind === "credit_card" || (!account?.kind && account?.categoryId === "acctcat_credit");
 }
 
 function isBankAccountNumber(value) {
@@ -1990,10 +1997,11 @@ function renderAccountFields() {
       <input id="accountNumber" class="control" type="password" inputmode="numeric" autocomplete="off" maxlength="34">
     </label>
     <label class="field span-6">
-      <span class="field-label">Opening balance (optional)</span>
+      <span class="field-label" id="accountOpeningLabel">Opening balance (optional)</span>
       <input id="accountOpening" class="control" type="number" step="0.01" aria-describedby="openingBalanceHelp">
       <small id="openingBalanceHelp" class="muted">Leave blank if you don’t know the balance.</small>
     </label>
+    ${renderCreditBalanceDirection("accountOpeningDirection", true)}
     <label class="field span-6" data-opening-cutoff hidden>
       <span class="field-label">Balance date</span>
       <input id="accountOpeningDate" class="control" type="date" value="${todayIso()}" disabled>
@@ -2098,11 +2106,13 @@ function renderAccounts() {
 }
 
 function renderContextualCheckpointForm(accountId) {
+  const credit = isCreditAccount(findAccount(accountId));
   return `
       <form id="checkpointForm" class="form-grid" data-account-id="${escapeHtml(accountId)}">
+        ${credit ? renderCreditBalanceDirection("checkpointDirection") : ""}
         <label class="field span-3">
-          <span class="field-label">Balance</span>
-          <input id="checkpointBalance" class="control" type="number" step="0.01" required>
+          <span class="field-label">${credit ? "Amount" : "Balance"}</span>
+          <input id="checkpointBalance" class="control" type="number" step="0.01" ${credit ? 'min="0"' : ""} required>
         </label>
         <label class="field span-3">
           <span class="field-label">Date</span>
@@ -2123,6 +2133,16 @@ function renderContextualCheckpointForm(accountId) {
           <button class="button" type="submit">Save checkpoint</button>
         </div>
       </form>`;
+}
+
+function renderCreditBalanceDirection(id, hidden = false) {
+  return `<label class="field span-3" ${hidden ? "hidden" : ""}>
+    <span class="field-label">Balance type</span>
+    <select id="${id}" class="control" ${hidden ? "disabled" : ""}>
+      <option value="owed">Amount owed</option>
+      <option value="credit">Credit balance</option>
+    </select>
+  </label>`;
 }
 
 function calendarMonthBounds(month) {
@@ -2739,7 +2759,9 @@ function renderStats() {
         <div class="bar-list">
           ${state.accounts.some(account => accountBalance(account.id) === null)
             ? '<p class="muted">Accounts with unknown balances are excluded.</p>' : ""}
-          ${accountRows.map(renderAccountMixRow).join("")}
+          ${accountRows.assets.length ? `<div class="bar-list"><h3 class="card-title">Assets</h3>${accountRows.assets.map(renderAccountMixRow).join("")}</div>` : ""}
+          ${accountRows.liabilities.length ? `<div class="bar-list"><h3 class="card-title">Liabilities</h3>${accountRows.liabilities.map(renderAccountMixRow).join("")}</div>` : ""}
+          ${!accountRows.assets.length && !accountRows.liabilities.length ? emptyState("No recorded balances.") : ""}
         </div>
       </article>
 
@@ -4298,10 +4320,17 @@ function bindBudgetEvents() {
   });
 }
 
-function accountOpeningFields(rawBalance, date, position) {
+function readBalanceAmount(rawBalance, direction) {
+  if (rawBalance.trim() === "") return null;
+  const amount = Number(rawBalance);
+  if (!Number.isFinite(amount) || (direction && amount < 0)) return null;
+  return direction === "owed" && amount !== 0 ? -amount : amount;
+}
+
+function accountOpeningFields(rawBalance, date, position, direction) {
   if (rawBalance.trim() === "") return { openingBalance: null, openingBalanceDate: "", balanceCheckpoints: [] };
-  const balance = Number(rawBalance);
-  if (!Number.isFinite(balance) || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+  const balance = readBalanceAmount(rawBalance, direction);
+  if (balance === null || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
       !isValidDateParts(...date.split("-").map(Number)) || !["start", "end"].includes(position)) return null;
   return {
     openingBalance: balance, openingBalanceDate: date,
@@ -4322,10 +4351,17 @@ function bindAccountFields(form) {
   categoryInput.addEventListener("change", updateNumberField);
   updateNumberField();
   const openingInput = form.querySelector("#accountOpening");
+  const openingDirection = form.querySelector("#accountOpeningDirection");
+  const openingLabel = form.querySelector("#accountOpeningLabel");
   const dateInput = form.querySelector("#accountOpeningDate");
   const positionInput = form.querySelector("#accountOpeningPosition");
   const updateOpeningFields = () => {
     const known = openingInput.value.trim() !== "";
+    const credit = isCreditAccount({ categoryId: categoryInput.value });
+    openingLabel.textContent = credit ? "Amount (optional)" : "Opening balance (optional)";
+    openingInput.min = credit ? "0" : "";
+    openingDirection.disabled = !credit || !known;
+    openingDirection.closest("label").hidden = openingDirection.disabled;
     for (const field of [dateInput, positionInput]) {
       field.disabled = !known;
       field.required = known;
@@ -4333,13 +4369,15 @@ function bindAccountFields(form) {
     }
   };
   openingInput.addEventListener("input", updateOpeningFields);
+  categoryInput.addEventListener("change", updateOpeningFields);
   updateOpeningFields();
   bindSearchablePickers(form);
   return () => {
     const name = form.querySelector("#accountName").value.trim();
     if (!name) return { error: "Enter an account name." };
     const category = findAccountCategory(categoryInput.value);
-    const opening = accountOpeningFields(openingInput.value, dateInput.value, positionInput.value);
+    const credit = isCreditAccount({ categoryId: category?.id });
+    const opening = accountOpeningFields(openingInput.value, dateInput.value, positionInput.value, credit ? openingDirection.value : "");
     if (!opening) return { error: "Enter a valid balance, date and cutoff." };
     const bankAccountNumber = isBankAccount({ categoryId: category?.id }) ? numberInput.value.trim() : "";
     if (bankAccountNumber && !isBankAccountNumber(bankAccountNumber)) {
@@ -4348,6 +4386,7 @@ function bindAccountFields(form) {
     return { account: {
       id: uid("account"), name,
       ...(bankAccountNumber ? { bankAccountNumber } : {}),
+      ...(credit ? { kind: "credit_card" } : {}),
       categoryId: category?.id || state.accountCategories[0]?.id || "",
       ...opening,
       color: form.querySelector("#accountColor").value || category?.color || "#0f766e"
@@ -4370,9 +4409,10 @@ function bindAccountEvents() {
   document.querySelector("#checkpointForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const accountId = event.currentTarget.dataset.accountId;
-    const balance = Number(document.querySelector("#checkpointBalance").value);
+    const balance = readBalanceAmount(document.querySelector("#checkpointBalance").value,
+      document.querySelector("#checkpointDirection")?.value);
     const date = document.querySelector("#checkpointDate").value || todayIso();
-    if (!accountId || !Number.isFinite(balance)) {
+    if (!accountId || balance === null) {
       showToast("Choose an account and balance.");
       return;
     }
@@ -4448,7 +4488,7 @@ function bindAccountEvents() {
   }));
   document.querySelectorAll("[data-expand-account]").forEach(button => button.addEventListener("click", () => {
     const id = button.dataset.expandAccount;
-    accountDetail = selectedActivityAccountId === id && accountDetail ? "" : "activity";
+    accountDetail = selectedActivityAccountId === id && accountDetail ? "" : isCreditAccount(findAccount(id)) ? "billing" : "activity";
     selectedActivityAccountId = id;
     render();
     [...document.querySelectorAll("[data-expand-account]")].find(control => control.dataset.expandAccount === id)?.focus({ preventScroll: true });
@@ -4962,6 +5002,9 @@ function renderAccountGroup(category) {
 function renderAccountRow(account) {
   const category = findAccountCategory(account.categoryId);
   const checkpoint = latestBalanceCheckpoint(account.id);
+  const credit = isCreditAccount(account);
+  const summary = credit ? creditBalanceDetails(account, state, checkpoint) : null;
+  const balance = credit ? summary.balance : accountBalance(account.id);
   const canDeleteCheckpoint = checkpoint && checkpoint.source !== "account_created";
   const expanded = Boolean(accountDetail && selectedActivityAccountId === account.id);
   return `
@@ -4974,13 +5017,14 @@ function renderAccountRow(account) {
         </button>
         <div class="row-meta">
           <span>${escapeHtml(category?.name || "Account")}</span>
-          ${checkpoint ? `<span>${checkpointLabel(checkpoint)}</span>` : `<span>${account.openingBalance === null ? "No balance checkpoint" : "Opening " + formatMoney(account.openingBalance)}</span>`}
+          ${checkpoint ? `<span>${credit ? "Balance anchor " + formatDate(checkpoint.date) : checkpointLabel(checkpoint)}</span>`
+            : `<span>${account.openingBalance === null ? "No balance checkpoint" : "Opening " + (credit ? formatCreditBalance(account.openingBalance) : formatMoney(account.openingBalance))}</span>`}
           ${isBankAccount(account) && account.bankAccountNumber && !expanded ? `<span>Account ending in ${escapeHtml(account.bankAccountNumber.slice(-4))}</span>` : ""}
         </div>
 
       </div>
       <div class="row-actions">
-        <span class="amount">${formatAccountBalance(accountBalance(account.id))}</span>
+        <span class="amount ${credit && balance < 0 ? "expense" : ""}">${credit ? formatCreditBalance(balance) : formatAccountBalance(balance)}</span>
         ${metadataEditButton("accounts", account)}
         ${canDeleteCheckpoint ? `<button class="button ghost small icon" type="button" data-delete-checkpoint="${checkpoint.id}" data-checkpoint-account="${account.id}" aria-label="Remove balance checkpoint: ${escapeHtml(account.name)}" title="Remove balance checkpoint: ${escapeHtml(account.name)}">${actionIcon("circle-minus")}</button>` : ""}
         <button class="button ghost small icon is-danger" type="button" data-delete-account="${account.id}" aria-label="Delete account: ${escapeHtml(account.name)}" title="Delete account: ${escapeHtml(account.name)}">${actionIcon("trash")}</button>
@@ -4988,10 +5032,12 @@ function renderAccountRow(account) {
     </div>
     ${expanded ? `<section class="account-detail" aria-label="${escapeHtml(account.name)} details">
       <div class="transaction-tools" role="group" aria-label="Account details">
-        ${[["activity", "Activity"], ["checkpoints", "Balance checkpoints"]].map(([key, label]) =>
+        ${[["activity", "Activity"], ["checkpoints", "Balance checkpoints"], ...(credit ? [["billing", "Billing"]] : [])].map(([key, label]) =>
           `<button class="transaction-tool" type="button" data-account-detail="${key}" aria-pressed="${accountDetail === key}">${label}</button>`).join("")}
       </div>
-      ${accountDetail === "activity" ? `<div class="transaction-list">${renderAccountActivity(account.id)}</div>` : renderContextualCheckpointForm(account.id)}
+      ${accountDetail === "billing" && credit ? renderCreditBilling(account, checkpoint, summary)
+        : accountDetail === "checkpoints" ? renderContextualCheckpointForm(account.id)
+        : `<div class="transaction-list">${renderAccountActivity(account.id)}</div>`}
         ${isBankAccount(account) ? `<details class="format-help">
           <summary>${account.bankAccountNumber ? `Bank account ending in ${escapeHtml(account.bankAccountNumber.slice(-4))}` : "Add bank account number"}</summary>
           <form class="form-grid" data-bank-account-number="${escapeHtml(account.id)}">
@@ -5007,6 +5053,75 @@ function renderAccountRow(account) {
     </section>` : ""}
     </div>
   `;
+}
+
+function latestCreditBill(account, ledger) {
+  const drafts = [];
+  for (const batch of ledger.importBatches || []) {
+    for (const section of batch.statements || []) {
+      if (section.accountId !== account.id || section.account?.kind !== "credit_card") continue;
+      const end = section.originalPeriod?.end || section.period?.end;
+      if (!isCalendarDate(end)) continue;
+      // Older imports recorded the reconciled bill only as a signed checkpoint.
+      const legacy = batch.source?.profile === "hdfc-credit-card-billing-v1" && account.balanceCheckpoints?.find(checkpoint =>
+        checkpoint.date === end && checkpoint.statementOwned &&
+        (checkpoint.importBatchId === batch.id || checkpoint.statementBatchIds?.includes(batch.id)));
+      const bill = section.cardBill || (legacy ? {
+        totalDueMinor: Math.round(-legacy.balance * 10 ** window.ManimanStatement.currencyExponent(section.account.currency || account.currency || ledger.settings.currency))
+      } : null);
+      if (bill) drafts.push({ ...bill, end, batchId: batch.id, mask: section.account.maskedIdentifier,
+        accountScope: section.cardBalanceScope === "account" || Boolean(legacy) });
+    }
+  }
+  const latest = drafts.sort((left, right) => right.end.localeCompare(left.end) ||
+    Number(right.accountScope) - Number(left.accountScope))[0];
+  if (!latest) return null;
+  const peers = drafts.filter(bill => bill !== latest && bill.end === latest.end && bill.accountScope === latest.accountScope);
+  const conflict = peers.some(bill => ["totalDueMinor", "minimumDueMinor", "dueDate"].some(key =>
+    bill[key] != null && latest[key] != null && bill[key] !== latest[key]));
+  return { ...latest, conflict };
+}
+
+function renderCreditBilling(account, checkpoint, summary) {
+  const bill = latestCreditBill(account, state);
+  const formatMinor = value => value == null ? "Unavailable" :
+    formatMoney(value / 10 ** window.ManimanStatement.currencyExponent(account.currency || state.settings.currency));
+  const payments = bill && !bill.conflict ? creditActivityAfterCheckpoint(account, state, {
+    date: bill.end, position: "end", importBatchId: bill.batchId
+  }, summary.evidence).movements.filter(({ tx, amount }) => tx.type === "transfer" && amount > 0)
+    .reduce((sum, item) => sum + item.amount, 0) : null;
+  const charges = summary.movements.filter(item => item.amount < 0).reduce((sum, item) => sum - item.amount, 0);
+  const credits = summary.movements.filter(item => item.amount > 0).reduce((sum, item) => sum + item.amount, 0);
+  return `<div class="credit-billing">
+    <section aria-label="Recorded outstanding">
+      <h3 class="card-title">Recorded outstanding</h3>
+      <p class="credit-billing-current"><strong>${formatCreditBalance(summary.balance)}</strong></p>
+      <p class="muted">${checkpoint ? escapeHtml(balanceSourceLabel(checkpoint) + " · " + formatDate(checkpoint.date))
+        : summary.balance === null ? "Add a balance checkpoint or review a card bill." : "Opening balance and recorded activity."}</p>
+      ${summary.unverified ? '<p class="muted">Some movements use ledger dates while their billing dates are unverified.</p>' : ""}
+      ${summary.conflicts ? '<p class="statement-warning">Some movements have conflicting dates. Review their statement evidence before including them.</p>' : ""}
+      ${summary.balance === null ? "" : `<details class="credit-billing-details">
+        <summary>How outstanding was calculated</summary>
+        <dl>
+          <div><dt>Balance at anchor</dt><dd>${formatCreditBalance(checkpoint?.balance ?? account.openingBalance ?? 0)}</dd></div>
+          <div><dt>Charges since anchor</dt><dd>${formatMoney(charges)}</dd></div>
+          <div><dt>Payments and other credits</dt><dd>${formatMoney(credits)}</dd></div>
+        </dl>
+      </details>`}
+    </section>
+    <section aria-label="Last confirmed bill">
+      <h3 class="card-title">Last confirmed bill</h3>
+      ${!bill ? '<p class="muted">Import a card statement to see its bill details.</p>' :
+        bill.conflict ? `<p class="statement-warning">Bills for ${formatDate(bill.end)} disagree. Review the statements for this account.</p>` : `
+        <p class="muted">${formatDate(bill.end)}${bill.mask ? " · " + escapeHtml(bill.mask) : ""}</p>
+        <dl>
+          <div><dt>Statement total</dt><dd>${formatMinor(bill.totalDueMinor)}</dd></div>
+          <div><dt>Minimum due on bill</dt><dd>${formatMinor(bill.minimumDueMinor)}</dd></div>
+          <div><dt>Payment due date</dt><dd>${bill.dueDate ? formatDate(bill.dueDate) : "Unavailable"}</dd></div>
+          <div><dt>Payments recorded since bill</dt><dd>${formatMoney(payments)}</dd></div>
+        </dl>`}
+    </section>
+  </div>`;
 }
 
 function buildDailyBalanceHistory(ledger, account, month) {
@@ -5240,6 +5355,8 @@ function renderDailyBalanceEvidence(day, formatBalance) {
 function renderAccountActivity(accountId) {
   const account = findAccount(accountId) || state.accounts[0];
   if (!account) return emptyState("No account selected.");
+  const credit = isCreditAccount(account);
+  const refundCategory = state.transactionCategories.find(category => category.id === "cat_refund")?.name || "Refund";
   const movements = sortedTransactions(state.transactions)
     .map((tx) => movementForAccount(tx, account.id))
     .filter(Boolean)
@@ -5252,7 +5369,7 @@ function renderAccountActivity(accountId) {
         <p class="transaction-title">${escapeHtml(movement.description)}</p>
         <div class="transaction-meta">
           <span>${formatDate(movement.date)}</span>
-          <span>${escapeHtml(movement.kind)}</span>
+          <span>${escapeHtml(credit && movement.type === "income" && movement.category === refundCategory ? "Refund" : movement.kind)}</span>
           ${(movement.tags || []).map((tag) => `<span class="tag-chip">${escapeHtml(tag)}</span>`).join("")}
         </div>
       </div>
@@ -5586,12 +5703,19 @@ if (typeof window.addEventListener === "function") window.addEventListener("mani
 
 function statementMatchCandidates(row, accountId, currentState) {
   const exponent = window.ManimanStatement.currencyExponent(row.currency);
-  return currentState.transactions.filter((tx) =>
-    (tx.accountId === accountId || tx.toAccountId === accountId)
-    && tx.date === row.transactionDate
-    && Math.round(tx.amount * (10 ** exponent)) === row.amountMinor
-    && (!tx.currency || tx.currency === row.currency)
-  );
+  const amounts = currentState.transactions.filter(tx => (tx.accountId === accountId || tx.toAccountId === accountId)
+    && Math.round(tx.amount * (10 ** exponent)) === row.amountMinor && (!tx.currency || tx.currency === row.currency));
+  const cardIds = new Set(currentState.accounts.filter(isCreditAccount).map(account => account.id));
+  if (!cardIds.size) return amounts.filter(tx => tx.date === row.transactionDate);
+  const observed = new Set((currentState.statementObservations || []).filter(item => item.accountId === accountId)
+    .map(item => item.transactionId));
+  return amounts.filter(tx => tx.date === row.transactionDate || (
+    tx.type === "transfer" && cardIds.has(tx.toAccountId) && !cardIds.has(tx.accountId) && !observed.has(tx.id)
+    && (row.direction === "credit"
+      ? tx.toAccountId === accountId && /\b(?:payment(?: received| ref)?|autopay|auto debit)\b/i.test(row.description)
+      : tx.accountId === accountId)
+    && nearbyTransferDates(statementTransferDate(row), tx.date)
+  ));
 }
 
 function statementTransferRail(row) {
@@ -6185,9 +6309,23 @@ function renderStatementTransferGroups(pending) {
   </section>`;
 }
 
+function isCreditStatement(section) {
+  return section.sourceKind === "card_statement" && section.account?.kind === "credit_card";
+}
+
+function creditBillFromStatement(section) {
+  if (!isCreditStatement(section)) return null;
+  const { totalDueMinor, minimumDueMinor, dueDate } = section.cardBill || {};
+  const verifiedTotal = section.balances?.signConvention === "positive_liability_balance"
+    && window.ManimanStatement.verifiedCardClosing(section) ? section.balances.closing.amountMinor : null;
+  const bill = { totalDueMinor: totalDueMinor ?? verifiedTotal, minimumDueMinor: minimumDueMinor ?? null, dueDate: dueDate ?? null };
+  return Object.values(bill).some(value => value !== null) ? bill : null;
+}
+
 function statementClosingCheckpoint(section, currency) {
   const closing = section.balances?.closing;
   if (!closing || !["positive_asset_balance", "positive_liability_balance", "signed_balance"].includes(section.balances.signConvention)) return null;
+  if (isCreditStatement(section) && !window.ManimanStatement.verifiedCardClosing(section)) return null;
   const factor = 10 ** window.ManimanStatement.currencyExponent(currency);
   return {
     date: closing.date, position: closing.position,
@@ -6216,14 +6354,24 @@ function renderStatementBalanceChoice(section, config, index) {
   const current = activeBalanceCheckpoint(account);
   const currency = section.account.currency || section.transactions[0]?.currency;
   const compatible = currency === state.settings.currency && (!account?.currency || account.currency === currency);
-  const proposal = compatible ? statementClosingCheckpoint(section, currency) : null;
+  const card = isCreditStatement(section);
+  const sameKind = card === isCreditAccount(account || { kind: config.newAccountKind });
+  const proposal = compatible && sameKind ? statementClosingCheckpoint(section, currency) : null;
   const decision = proposal && statementCheckpointDecision(account, proposal);
   const canUse = decision === "available" || (decision === "matching" && current.statementOwned);
+  const bill = card && compatible ? creditBillFromStatement(section) : null;
+  const billFields = bill ? [
+    bill.totalDueMinor == null ? "" : "Total " + formatMoney(bill.totalDueMinor / 10 ** window.ManimanStatement.currencyExponent(currency)),
+    bill.dueDate ? "Due " + formatDate(bill.dueDate) : ""
+  ].filter(Boolean) : [];
   return `<div class="balance-review">
     <p><strong>Current balance anchor</strong> · ${current ? escapeHtml(balanceSourceLabel(current) + " · " + checkpointLabel(current))
       : account && account.openingBalance !== null ? "Opening balance · " + formatMoney(account.openingBalance) : "None"}</p>
-    ${proposal ? `<p><strong>Statement closing balance</strong> · ${escapeHtml(checkpointLabel(proposal))}</p>
-      ${canUse ? `<label class="statement-review-check"><input type="checkbox" data-statement-checkpoint="${index}" ${config.useClosingBalance ? "checked" : ""}> ${decision === "matching" ? "Confirm this statement supports the current checkpoint" : "Use this closing balance as a checkpoint"}</label>`
+    ${billFields.length ? `<p><strong>Printed bill</strong> · ${escapeHtml(billFields.join(" · "))}</p>` : ""}
+    ${proposal ? `<p><strong>Statement closing balance</strong> · ${card ? escapeHtml(formatDate(proposal.date) + " · " + formatCreditBalance(proposal.balance)) : escapeHtml(checkpointLabel(proposal))}</p>
+      ${canUse ? `<label class="statement-review-check"><input type="checkbox" data-statement-checkpoint="${index}" ${config.useClosingBalance ? "checked" : ""}> ${card
+        ? "This bill covers the full credit account balance. Use it as a checkpoint."
+        : decision === "matching" ? "Confirm this statement supports the current checkpoint" : "Use this closing balance as a checkpoint"}</label>`
         : `<p class="muted">${decision === "matching" ? "Matches the current checkpoint." : "The current checkpoint takes precedence over this closing balance."}</p>`}`
       : '<p class="muted">No closing balance with a verified currency and sign is available.</p>'}
   </div>`;
@@ -6240,13 +6388,15 @@ function renderStatementBalanceProjection(pending) {
   });
   const projection = hasChoices ? buildStatementImportPlan(pending.document, state, { ...pending, reviewed: true }, { balancesOnly: true }) : null;
   if (!projection?.valid) return '<p class="muted">Confirm accounts, dates and transaction treatments to preview balances.</p>';
+  if (!projection.batch.statements) return '<p class="muted">This statement is already in the ledger.</p>';
   const ids = new Set(projection.batch.statements.map(section => section.accountId));
   for (const account of projection.nextState.accounts) {
     if (accountBalance(account.id, state) !== accountBalance(account.id, projection.nextState)) ids.add(account.id);
   }
   return `<ul>${Array.from(ids, id => {
     const account = projection.nextState.accounts.find(item => item.id === id);
-    return `<li><strong>${escapeHtml(account.name)}</strong> · ${formatAccountBalance(accountBalance(id, projection.nextState))}</li>`;
+    const balance = accountBalance(id, projection.nextState);
+    return `<li><strong>${escapeHtml(account.name)}</strong> · ${isCreditAccount(account) ? formatCreditBalance(balance) : formatAccountBalance(balance)}</li>`;
   }).join("")}</ul>`;
 }
 
@@ -6627,6 +6777,7 @@ function renderStatementImportPreview() {
       .flat().map(item => [item.key, item.tx]) : []);
   const rows = pageRows.map(({ row, rowIndex, sectionIndex }, index) => {
     const config = pending.sections[sectionIndex];
+    const card = isCreditStatement(input.statements[sectionIndex]);
     const choice = config.rows[rowIndex];
     const existingObservation = (state.statementObservations || []).find((item) => item.id === statementObservationIdentity(input, input.statements[sectionIndex], row));
     const rowKey = `${sectionIndex}:${rowIndex}`;
@@ -6681,9 +6832,9 @@ function renderStatementImportPreview() {
         data-statement-description="${rowKey}">${escapeHtml(reviewedStatementDescription(row, choice))}</textarea>`;
     return `<tr role="row" data-statement-index="${start + index}"><td role="cell" class="statement-date">${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td role="cell" class="statement-description"><span class="mobile-only field-label">Transaction description</span>${description}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${renderOriginalStatementDescription(rowKey)}${narration}</td>
       <td role="cell" class="statement-movement">${escapeHtml(formatStatementMovement(row))}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
-      <td role="cell" class="statement-treatment"><span class="mobile-only field-label">Treatment</span>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
+      <td role="cell" class="statement-treatment"><span class="mobile-only field-label">Treatment</span>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${card && type === "income" ? "Card credit or refund" : titleCase(type)}</option>`).join("")}</select>
         ${category}${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
-        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}`}</td></tr>`;
+        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}${tx.date !== row.transactionDate ? " · " + formatDate(tx.date) : ""}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
     ${header}
@@ -7052,6 +7203,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
   const transferDrafts = new Map((configuration.transferAccountDrafts || []).map(draft => [draft.account.id, draft]));
   let addedCoverage = 0;
   let addedCheckpoint = false;
+  let updatedBill = false;
   const currentCurrency = currentState.settings.currency;
   const categoriesById = new Map((currentState.transactionCategories || []).map(category => [category.id, category]));
   const tagsById = new Map((currentState.tags || []).map(tag => [tag.id, tag]));
@@ -7082,11 +7234,30 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
       }
     }
     if (!account) return errors.push(`Account ${sectionIndex + 1}: select or create an account.`);
+    if (isCreditStatement(section) && !isCreditAccount(account)) return errors.push(`Account ${sectionIndex + 1}: select a credit account for the card statement.`);
     if (account.currency && account.currency !== currency) errors.push(`Account ${sectionIndex + 1}: the selected account has a different currency.`);
     const sectionObservationStart = batch.observationIds.length;
-    const alreadyCovered = (currentState.importBatches || []).some((item) => item.kind === "statement" && item.documentId === batch.documentId && item.statements.some((previous) => previous.statementId === section.statementId && previous.accountId === account.id && previous.period.start === config.periodStart && previous.period.end === config.periodEnd));
+    const alreadyCovered = next.importBatches.filter(item => item.kind === "statement" && item.documentId === batch.documentId)
+      .flatMap(item => item.statements).find(previous => previous.statementId === section.statementId && previous.accountId === account.id &&
+        previous.period.start === config.periodStart && previous.period.end === config.periodEnd);
     if (!alreadyCovered) addedCoverage += 1;
     const coverage = { statementId: section.statementId, accountId: account.id, account: section.account, period: { start: config.periodStart, end: config.periodEnd, status: "user_confirmed" }, originalPeriod: section.period, observedTransactionRange: section.observedTransactionRange, extraction: section.extraction };
+    const bill = creditBillFromStatement(section);
+    if (bill) {
+      coverage.cardBill = bill;
+      if (alreadyCovered) {
+        for (const [key, value] of Object.entries(bill)) {
+          const previous = alreadyCovered.cardBill?.[key];
+          if (value === null || previous === value) continue;
+          if (previous != null) errors.push(`Account ${sectionIndex + 1}: the bill details differ from the prior import. Review the source statement.`);
+          else {
+            (alreadyCovered.cardBill ||= {})[key] = value;
+            updatedBill = true;
+          }
+        }
+      }
+    }
+    if (isCreditStatement(section)) coverage.cardBalanceScope = "statement";
     batch.statements.push(coverage);
     const mappingKey = statementSourceMappingKey(institution, section.account);
     if (mappingKey) {
@@ -7191,6 +7362,10 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
     });
     const useClosingBalance = config.useClosingBalance ?? (configuration.options?.createCheckpoint === true);
     if (useClosingBalance && section.balances?.closing && currency === currentCurrency) {
+      if (isCreditAccount(account) !== isCreditStatement(section)) {
+        errors.push(`Account ${sectionIndex + 1}: select an account matching the balance type before applying a checkpoint.`);
+        return;
+      }
       const proposal = statementClosingCheckpoint(section, currency);
       if (!proposal) {
         errors.push(`Account ${sectionIndex + 1}: closing-balance sign is unknown. Disable balance checkpoints or correct the converter output.`);
@@ -7198,6 +7373,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
       }
       const decision = statementCheckpointDecision(account, proposal);
       if (decision === "available") {
+        if (isCreditStatement(section)) coverage.cardBalanceScope = "account";
         const checkpoint = { ...proposal, id: uid("checkpoint"), note: "Reviewed statement closing balance",
           importBatchId: batch.id, statementOwned: true, statementBatchIds: [batch.id] };
         (account.balanceCheckpoints ||= []).push(checkpoint);
@@ -7206,6 +7382,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
       } else if (decision === "matching" && (!alreadyCovered || batch.observationIds.length > sectionObservationStart)) {
         const checkpoint = activeBalanceCheckpoint(account);
         if (checkpoint.statementOwned) {
+          if (isCreditStatement(section)) coverage.cardBalanceScope = "account";
           (checkpoint.statementBatchIds ||= []).push(batch.id);
           batch.checkpointIds.push(checkpoint.id);
         }
@@ -7218,9 +7395,10 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
     batch.transactionSnapshots[id] = statementTransactionSnapshot(transaction);
     transaction.statementOrigin = { importBatchId: batch.id, snapshot: batch.transactionSnapshots[id] };
   });
-  const noChanges = batch.observationIds.length === 0 && addedCoverage === 0 && !addedCheckpoint;
-  if (!noChanges) next.importBatches.push(batch);
-  return { valid: true, nextState: noChanges ? currentState : next, batch, noChanges, errors: [] };
+  const addedBatch = batch.observationIds.length > 0 || addedCoverage > 0 || addedCheckpoint;
+  const noChanges = !addedBatch && !updatedBill;
+  if (addedBatch) next.importBatches.push(batch);
+  return { valid: true, nextState: noChanges ? currentState : next, batch, noChanges, billDetailsOnly: updatedBill && !addedBatch, errors: [] };
 }
 
 function statementTransactionSnapshot(transaction) {
@@ -7440,7 +7618,8 @@ async function commitPendingStatementImport() {
     render();
     document.querySelector('[data-statement-tab="history"]')?.focus({ preventScroll: true });
     syncEncryptedState();
-    showToast(`${plan.batch.createdTransactionIds.length} transactions saved; ${plan.batch.linkedCount} existing transactions linked; ${plan.batch.skippedCount} source rows already present.`);
+    showToast(plan.billDetailsOnly ? "Bill details updated from the statement." :
+      `${plan.batch.createdTransactionIds.length} transactions saved. ${plan.batch.linkedCount} existing transactions linked. ${plan.batch.skippedCount} source rows already present.`);
   } catch (error) {
     if (pendingStatementImport === pending) { pending.error = "Encrypted save failed. The current ledger is unchanged; retry after checking vault storage."; render(); }
   } finally { setVaultOperationBusy(false); }
@@ -7630,7 +7809,7 @@ function transactionFromObject(row, options = {}) {
 function statementCheckpointFromRows(rows, options = {}) {
   if (options.createCheckpoint === false) return null;
   const account = findAccount(options.defaultAccountId) || state.accounts[0];
-  if (!account) return null;
+  if (!account || isCreditAccount(account)) return null;
 
   return rows.reduce((latest, row) => {
     const balance = numberFromRow(row, STATEMENT_FIELD_ALIASES.balance);
@@ -7915,21 +8094,103 @@ function totalAccountsByKind(kind) {
   return combinedAccountBalance(state.accounts.filter(account => findAccountCategory(account.categoryId)?.kind === kind));
 }
 
+function accountMovementAmount(tx, accountId) {
+  if (tx.type === "transfer") {
+    if (tx.accountId === accountId) return -tx.amount;
+    if (tx.toAccountId === accountId) return tx.amount;
+    return 0;
+  }
+  if (tx.accountId !== accountId) return 0;
+  return tx.type === "income" ? tx.amount : -tx.amount;
+}
+
+function creditStatementEvidence(ledger, accountId) {
+  const statements = new Map();
+  for (const batch of ledger.importBatches || []) {
+    for (const section of batch.statements || []) {
+      const period = section.originalPeriod || section.period;
+      if (section.accountId === accountId && section.account?.kind === "credit_card" &&
+          period?.status !== "unknown" && isCalendarDate(period?.start) && isCalendarDate(period?.end) && period.start <= period.end) {
+        statements.set(JSON.stringify([batch.id, section.statementId]), period);
+      }
+    }
+  }
+  const evidence = new Map();
+  for (const observation of ledger.statementObservations || []) {
+    if (observation.accountId !== accountId) continue;
+    const period = statements.get(JSON.stringify([observation.importBatchId, observation.statementId]));
+    const postingDate = observation.data?.postingDate;
+    if (!period && !isCalendarDate(postingDate)) continue;
+    if (!evidence.has(observation.transactionId)) evidence.set(observation.transactionId, []);
+    evidence.get(observation.transactionId).push({ period, postingDate, batchId: observation.importBatchId });
+  }
+  return evidence;
+}
+
+function creditMovementTiming(checkpoint, entries, checkpointSources) {
+  let before = false, after = false, included = false;
+  for (const entry of entries) {
+    if (entry.period?.end === checkpoint.date && checkpoint.position === "end" && checkpointSources.has(entry.batchId)) {
+      included = true;
+    } else if (entry.period) {
+      if (transactionAppliesAfterCheckpoint({ date: entry.period.start }, checkpoint)) after = true;
+      else if (!transactionAppliesAfterCheckpoint({ date: entry.period.end }, checkpoint)) before = true;
+    }
+    if (isCalendarDate(entry.postingDate)) {
+      if (transactionAppliesAfterCheckpoint({ date: entry.postingDate }, checkpoint)) after = true;
+      else before = true;
+    }
+  }
+  if (after && (before || included)) return "conflict";
+  if (before || included) return "before";
+  if (after) return "after";
+  return "unverified";
+}
+
+function creditActivityAfterCheckpoint(account, ledger, checkpoint, evidence) {
+  let unverified = 0, conflicts = 0;
+  const movements = [];
+  const sources = new Set(checkpoint?.statementBatchIds || []);
+  if (checkpoint?.importBatchId) sources.add(checkpoint.importBatchId);
+  for (const tx of ledger.transactions) {
+    const amount = accountMovementAmount(tx, account.id);
+    if (!amount) continue;
+    if (checkpoint) {
+      const timing = creditMovementTiming(checkpoint, evidence.get(tx.id) || [], sources);
+      if (timing === "before") continue;
+      if (timing === "conflict") {
+        conflicts += 1;
+        continue;
+      }
+      if (timing === "unverified") {
+        const laterInLedger = transactionAppliesAfterCheckpoint(tx, checkpoint);
+        // Flag movements near an unresolved cutoff even when their purchase date
+        // would keep them outside the balance. Preserve the manual date fallback.
+        if (laterInLedger || evidence.has(tx.id) || tx.date === checkpoint.date) unverified += 1;
+        if (!laterInLedger) continue;
+      }
+    }
+    movements.push({ tx, amount });
+  }
+  return { movements, unverified, conflicts };
+}
+
+function creditBalanceDetails(account, ledger, checkpoint = activeBalanceCheckpoint(account)) {
+  const evidence = creditStatementEvidence(ledger, account.id);
+  const activity = creditActivityAfterCheckpoint(account, ledger, checkpoint, evidence);
+  const opening = checkpoint?.balance ?? account.openingBalance;
+  const balance = opening === null ? null : activity.movements.reduce((sum, item) => sum + item.amount, Number(opening || 0));
+  return { balance, evidence, ...activity };
+}
+
 function accountBalance(accountId, ledger = state) {
   const account = ledger.accounts.find(item => item.id === accountId);
   const checkpoint = activeBalanceCheckpoint(account);
   if (!account || (!checkpoint && account.openingBalance === null)) return null;
+  if (isCreditAccount(account)) return creditBalanceDetails(account, ledger, checkpoint).balance;
   const opening = checkpoint ? checkpoint.balance : Number(account.openingBalance || 0);
-  return ledger.transactions.reduce((sum, tx) => {
-    if (checkpoint && !transactionAppliesAfterCheckpoint(tx, checkpoint)) return sum;
-    if (tx.type === "transfer") {
-      if (tx.accountId === accountId) return sum - tx.amount;
-      if (tx.toAccountId === accountId) return sum + tx.amount;
-      return sum;
-    }
-    if (tx.accountId !== accountId) return sum;
-    return sum + (tx.type === "income" ? tx.amount : -tx.amount);
-  }, opening);
+  return ledger.transactions.reduce((sum, tx) =>
+    !checkpoint || transactionAppliesAfterCheckpoint(tx, checkpoint) ? sum + accountMovementAmount(tx, accountId) : sum, opening);
 }
 
 function activeBalanceCheckpoint(account) {
@@ -7943,6 +8204,12 @@ function latestBalanceCheckpoint(accountId) {
 
 function formatAccountBalance(balance) {
   return balance === null ? "Balance unknown" : formatMoney(balance);
+}
+
+function formatCreditBalance(balance) {
+  if (balance === null) return "Balance unknown";
+  if (balance === 0) return "Settled · " + formatMoney(0);
+  return formatMoney(Math.abs(balance)) + (balance < 0 ? " owed" : " in credit");
 }
 
 function transactionAppliesAfterCheckpoint(tx, checkpoint) {
@@ -7988,14 +8255,23 @@ function averageTrendValue(rows, key) {
 }
 
 function accountCategoryTotals() {
-  const rows = state.accountCategories.map((category) => {
-    const amount = state.accounts
-      .filter((account) => account.categoryId === category.id)
-      .reduce((sum, account) => sum + Math.abs(accountBalance(account.id)), 0);
-    return { name: category.name, amount, color: category.color };
-  }).filter((row) => row.amount > 0);
-  const totalAmount = rows.reduce((sum, row) => sum + row.amount, 0) || 1;
-  return rows.map((row) => ({ ...row, percent: (row.amount / totalAmount) * 100 }));
+  const assets = new Map(), liabilities = new Map();
+  for (const account of state.accounts) {
+    const balance = accountBalance(account.id);
+    if (!balance) continue;
+    const category = findAccountCategory(account.categoryId);
+    const group = balance > 0 ? assets : liabilities;
+    const name = isCreditAccount(account) ? (balance > 0 ? "Card credit balances" : "Credit card debt") : category?.name || "Other accounts";
+    const row = group.get(name) || { name, amount: 0, color: category?.color || "#53647b" };
+    row.amount += Math.abs(balance);
+    group.set(name, row);
+  }
+  const shares = group => {
+    const rows = [...group.values()];
+    const total = rows.reduce((sum, row) => sum + row.amount, 0);
+    return rows.map(row => ({ ...row, percent: row.amount / total * 100 }));
+  };
+  return { assets: shares(assets), liabilities: shares(liabilities) };
 }
 
 function upcomingBills(month) {
