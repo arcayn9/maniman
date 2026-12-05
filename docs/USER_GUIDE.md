@@ -239,8 +239,10 @@ Understand recorded activity and recognize incomplete coverage.
 1. Choose a reporting month in Period and open Overview. Read recorded spending, recorded income and their difference, Net cash flow; own-account transfers are excluded.
 2. Inspect Spending by category, Trend and Recent activity. The trend spans six months; recent activity can include dates outside the selected reporting month.
 3. Read Statement coverage for confirmed statement periods intersecting this month. No coverage entry is a prompt to check missing statements, not proof of zero spending.
-4. Open Insights → Transaction report. Choose a date range and select Apply range. Choose All accounts or an individual account. Toggle Incoming and Outgoing to focus on either direction.
+4. Open Insights from Workspace or the phone’s bottom navigation. In Transaction report, Selected month and All recorded history apply immediately. For Custom dates, enter both dates and select Apply dates. Choose the account and directions to include.
 5. Select a total, timeline period, category or tag to view its entries. Use the page controls to move through longer results. Check Daily closing balance separately using Period and its own account selector.
+
+Report dates shows the applied range above the controls. Changing a custom date field leaves the report on its previous range until you apply the dates.
 
 All accounts excludes own-account transfers from the Transaction report. When you select one account, a transfer counts as outgoing for the sender or incoming for the receiver.
 
@@ -254,7 +256,7 @@ Keep the figures and confirmed coverage from a specific point in time.
 
 1. Open Insights → Transaction report, apply the date range, and select the account and directions you want to save.
 2. Open Save report, enter a name, and select Save version 1. The encrypted vault stores its totals, breakdowns, entry details and confirmed statement coverage.
-3. Open Saved reports and choose a report and version. Select a chart entry or total to see the captured rows. Expand Statement coverage at time of save to see the confirmed periods.
+3. Open Saved reports and choose a report and version. Read its captured Report dates and select a chart entry or total to see the captured rows. Expand Statement coverage at time of save to see the confirmed periods.
 4. If the latest version is out of date, select Save new version to include ledger, rule or calculation changes. Earlier versions stay available in the Version menu.
 5. Select Delete report and confirm when you want to remove all versions of the selected report.
 
