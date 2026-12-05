@@ -596,6 +596,63 @@ test("transaction reporting uses inclusive calendar ranges and reconciles every 
   assert.doesNotMatch(app.call("renderStats"), /travel transactions/);
 });
 
+test("report presets apply immediately and invalid custom dates keep the applied report", () => {
+  const app = harness();
+  const ledger = JSON.parse(JSON.stringify(app.getState()));
+  ledger.transactions = [transaction("prior", { date: "2026-09-29" }), transaction("current")];
+  app.setState(ledger);
+  const mode = app.element("mode", { value: "month" });
+  const start = app.element("start", { value: "2026-10-01", focus() { this.focused = true; } });
+  const end = app.element("end", { value: "2026-10-31" });
+  const apply = app.element("apply");
+  const form = app.element("#reportRangeForm", {
+    elements: { mode, start, end },
+    querySelectorAll: () => [apply],
+    querySelector: () => apply
+  });
+  const dates = app.element("#reportEffectiveDates");
+  const error = app.element("#reportDateError", { hidden: true });
+  const results = app.element("#reportResults", { querySelector: () => null });
+  for (const selector of ["#reportAccount", "#saveReportForm"]) app.element(selector);
+  app.call("bindTransactionReport");
+
+  mode.value = "history";
+  mode.handlers.change();
+  assert.equal(app.evaluate("reportRange.mode"), "history");
+  assert.match(dates.innerHTML, /datetime="2026-09-29".*datetime="2026-10-05"/);
+  assert.equal(apply.hidden, true);
+  const history = results.innerHTML;
+
+  mode.value = "custom";
+  mode.handlers.change();
+  assert.equal(apply.hidden, false);
+  assert.equal(results.innerHTML, history);
+  end.value = "2026-09-30";
+  form.handlers.submit({ preventDefault() {} });
+  assert.equal(error.hidden, false);
+  assert.equal(start.attributes["aria-invalid"], "true");
+  assert.equal(start.focused, true);
+  assert.equal(results.innerHTML, history);
+  assert.equal(app.evaluate("reportRange.mode"), "history");
+
+  start.value = "2026-09-29";
+  start.handlers.input();
+  form.handlers.submit({ preventDefault() {} });
+  assert.equal(error.hidden, true);
+  assert.match(dates.innerHTML, /datetime="2026-09-29".*datetime="2026-09-30"/);
+  assert.equal(app.evaluate("currentTransactionReport(state.settings.selectedMonth).count"), 1);
+  assert.equal(app.getState().settings.selectedMonth, "2026-10");
+
+  mode.value = "month";
+  mode.handlers.change();
+  assert.match(dates.innerHTML, /datetime="2026-10-01".*datetime="2026-10-31"/);
+  assert.equal(apply.disabled, true);
+  app.evaluate("state.transactions = [];");
+  mode.value = "history";
+  mode.handlers.change();
+  assert.match(dates.innerHTML, /No recorded dates/);
+});
+
 test("transaction charts keep transactions behind a selection and paginate drill-down", () => {
   const app = harness();
   const value = JSON.parse(JSON.stringify(app.getState()));

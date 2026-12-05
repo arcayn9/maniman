@@ -2309,8 +2309,8 @@ function renderReportPages(page, pageSize, count) {
     </div>`;
 }
 
-function currentTransactionReport(month) {
-  return buildTransactionReport(state.transactions, month, reportRange, {
+function currentTransactionReport(month, range = reportRange) {
+  return buildTransactionReport(state.transactions, month, range, {
     ...reportFilters, accountId: findAccount(reportFilters.accountId)?.id || ""
   });
 }
@@ -2383,19 +2383,24 @@ function restoreSavedReport(report, version) {
 function renderTransactionReport(month) {
   const defaults = calendarMonthBounds(month);
   const report = currentTransactionReport(month);
+  const customDates = reportRange.mode === "custom";
   return `<article class="card stack" aria-labelledby="transactionReportTitle">
-    <h2 class="card-title" id="transactionReportTitle">Transaction report</h2>
+    <header class="report-header">
+      <h2 class="card-title" id="transactionReportTitle">Transaction report</h2>
+      <p id="reportEffectiveDates" class="muted report-dates report-range-caption">${renderReportDates(report)}</p>
+    </header>
     <form id="reportRangeForm" class="workspace-filter-form" novalidate>
       <label class="field"><span class="field-label">Date range</span><select class="control" name="mode">
         <option value="month">Selected month</option>
-        <option value="custom" ${reportRange.mode === "custom" ? "selected" : ""}>Custom dates</option>
         <option value="history" ${reportRange.mode === "history" ? "selected" : ""}>All recorded history</option>
+        <option value="custom" ${customDates ? "selected" : ""}>Custom dates</option>
       </select></label>
-      <label class="field" data-report-date ${reportRange.mode === "custom" ? "" : "hidden"}><span class="field-label">Start date</span>
-        <input class="control" type="date" name="start" value="${escapeHtml(reportRange.start ?? defaults.start)}"></label>
-      <label class="field" data-report-date ${reportRange.mode === "custom" ? "" : "hidden"}><span class="field-label">End date</span>
-        <input class="control" type="date" name="end" value="${escapeHtml(reportRange.end ?? defaults.end)}"></label>
-      <button class="button" type="submit">Apply range</button>
+      <label class="field" data-report-custom ${customDates ? "" : "hidden"}><span class="field-label">Start date</span>
+        <input class="control" type="date" name="start" value="${escapeHtml(reportRange.start ?? defaults.start)}" aria-describedby="reportDateError" ${customDates ? "" : "disabled"}></label>
+      <label class="field" data-report-custom ${customDates ? "" : "hidden"}><span class="field-label">End date</span>
+        <input class="control" type="date" name="end" value="${escapeHtml(reportRange.end ?? defaults.end)}" aria-describedby="reportDateError" ${customDates ? "" : "disabled"}></label>
+      <button class="button" type="submit" data-report-custom ${customDates ? "" : "hidden disabled"}>Apply dates</button>
+      <p id="reportDateError" class="statement-error report-date-error" role="alert" hidden></p>
     </form>
     <div class="workspace-filter-form">
       <label class="field"><span class="field-label">Account</span><select class="control" id="reportAccount">
@@ -2421,12 +2426,18 @@ function renderTransactionReport(month) {
   </article>`;
 }
 
+function renderReportDates({ start, end }) {
+  return `<strong>Report dates</strong> <span>${start && end
+    ? `<time datetime="${escapeHtml(start)}">${formatDate(start)}</time>${start === end
+      ? "" : ` – <time datetime="${escapeHtml(end)}">${formatDate(end)}</time>`}`
+    : "No recorded dates"}</span>`;
+}
+
 function renderReportResults(report, detail = reportDetail, renderDetails = renderReportDetails) {
   if (report.error) return `<p class="statement-error" role="alert">${escapeHtml(report.error)}</p>`;
   if (!report.directions.length) return emptyState("Turn on Incoming or Outgoing to show transactions.");
   const selection = transactionReportSelection(report, detail);
   return `
-    ${report.start ? `<p class="muted report-dates">${formatDate(report.start)} – ${formatDate(report.end)}</p>` : ""}
     <div class="report-summary">${report.headlines.map(item => `<div>
       <h3 class="card-title">${escapeHtml(item.label)}</h3>
       <strong class="amount ${item.id}">${formatMoney(item.amount)}</strong>
@@ -2442,15 +2453,21 @@ function renderReportResults(report, detail = reportDetail, renderDetails = rend
 
 function bindTransactionReport() {
   const form = document.querySelector("#reportRangeForm");
+  const dates = document.querySelector("#reportEffectiveDates");
+  const dateError = document.querySelector("#reportDateError");
   const results = document.querySelector("#reportResults");
+  const { mode, start, end } = form.elements;
+  const customControls = form.querySelectorAll("[data-report-custom]");
+  const applyDates = form.querySelector("button[type=submit]");
   const refresh = (report = currentTransactionReport(state.settings.selectedMonth)) => {
     results.innerHTML = renderReportResults(report);
     bindResults();
     bindTransactionRowActions(results);
   };
-  const reset = () => {
+  const reset = (report = currentTransactionReport(state.settings.selectedMonth)) => {
     reportDetail = null;
-    refresh();
+    dates.innerHTML = renderReportDates(report);
+    refresh(report);
   };
   const bindResults = () => {
     results.querySelectorAll("[data-report-group]").forEach(button => button.addEventListener("click", () => {
@@ -2472,14 +2489,39 @@ function bindTransactionReport() {
       [...results.querySelectorAll("[data-report-group]")].find(button => button.dataset.reportGroup === id)?.focus();
     });
   };
-  form.elements.mode.addEventListener("change", () => {
-    form.querySelectorAll("[data-report-date]").forEach(field => { field.hidden = form.elements.mode.value !== "custom"; });
+  const clearDateError = () => {
+    dateError.hidden = true;
+    dateError.textContent = "";
+    start.removeAttribute("aria-invalid");
+    end.removeAttribute("aria-invalid");
+  };
+  mode.addEventListener("change", () => {
+    clearDateError();
+    const custom = mode.value === "custom";
+    customControls.forEach(control => { control.hidden = !custom; });
+    start.disabled = end.disabled = applyDates.disabled = !custom;
+    if (custom) return;
+    reportRange = { mode: mode.value };
+    reset();
   });
+  start.addEventListener("input", clearDateError);
+  end.addEventListener("input", clearDateError);
   form.addEventListener("submit", event => {
     event.preventDefault();
-    const mode = form.elements.mode.value;
-    reportRange = mode === "custom" ? { mode, start: form.elements.start.value, end: form.elements.end.value } : { mode };
-    reset();
+    if (mode.value !== "custom") return;
+    clearDateError();
+    const range = { mode: "custom", start: start.value, end: end.value };
+    const report = currentTransactionReport(state.settings.selectedMonth, range);
+    if (report.error) {
+      const invalid = isCalendarDate(range.start) && !isCalendarDate(range.end) ? end : start;
+      invalid.setAttribute("aria-invalid", "true");
+      dateError.hidden = false;
+      dateError.textContent = report.error;
+      invalid.focus();
+      return;
+    }
+    reportRange = range;
+    reset(report);
   });
   document.querySelector("#reportAccount").addEventListener("change", event => {
     reportFilters.accountId = event.target.value;
@@ -2553,6 +2595,7 @@ function renderSavedReports() {
       <p id="savedReportStatus" class="muted report-dates" role="status">${index === selected.versions.length - 1
         ? "Checking for changes…" : "Earlier version. Figures reflect the ledger at the time of saving."}</p>
       <p class="muted report-dates">${escapeHtml(version.account)}</p>
+      <p class="muted report-dates report-range-caption">${renderReportDates(version)}</p>
       <details>
         <summary>Statement coverage at time of save</summary>
         ${version.coverage.length ? `<ul class="saved-report-coverage">${version.coverage.map(period =>

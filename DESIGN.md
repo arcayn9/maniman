@@ -19,17 +19,17 @@ System sans-serif, tabular monetary amounts, 6–8px corners, restrained borders
 
 ## Layout and interaction
 
-- Desktop: 220px sidebar, grouped workspace/planning navigation, topbar period picker and primary Import statement action. Vault operations are in a separate menu.
+- Desktop: 220px sidebar, grouped Workspace and Planning navigation, topbar period picker and primary Import statement action. Insights sits under Workspace. Vault operations are in a separate menu.
 - Overview: recorded spending, income and net cash flow; import/review prompt; category and trend panels; confirmed statement coverage. Quick entry stays collapsed until requested.
 - Transactions: searchable ledger with period, type, account and tag filters, actions to clear the search or reset filters, Date and Amount sorting, 50-row pages and an editor directly above the selected entry. Statements groups local uploads and review under Import and import management under History. Deletion uses a warning, explicit retention choices and projected balances.
 - Accounts: balances are visible on arrival. Expand a row for activity and balance checkpoints, or use the named actions to add accounts, manage account types and record transfers.
 - Settings: Preferences, Categories & tags, and Vault & sync each have a dedicated section. Account, category, and tag pickers in transaction and statement workflows support search and keyboard selection. Tag creation appears in the picker where users can apply a tag.
-- Mobile at 720px and below: four-item bottom navigation, More menu for secondary views, 16px form controls, 44px touch targets and ledger records that reflow without losing table semantics. Statement review presents one row per card with the date, description, amount, and treatment in view together.
+- Mobile at 720px and below: five bottom navigation items including Insights, App menu for secondary views, 16px form controls, 44px touch targets and ledger records that reflow without losing table semantics. Statement review presents one row per card with the date, description, amount, and treatment in view together.
 - Vault: branded setup/unlock/recovery dialog, background inertness, contained keyboard focus, field-linked errors, selectable recovery key and password-manager support.
 
 ## Reporting honesty
 
-The global Period filters monthly reports and the default ledger view. All history in Transactions shows every recorded date. Statement coverage displays only confirmed periods intersecting the selected month. Insights → Transaction report has its own date, account and direction filters. All accounts excludes own-account transfers. An individual account shows the incoming or outgoing side of each transfer. Daily closing balance follows Period and uses its own account selector. Saved reports show the captured range, figures and coverage for the selected version. The latest version displays its freshness and offers a new version when inputs change. No baseline, priority or card-influence figures appear until their underlying features exist.
+The global Period filters monthly reports and the default ledger view. All history in Transactions shows every recorded date. Statement coverage displays only confirmed periods intersecting the selected month. Insights → Transaction report has its own date, account and direction filters. Selected month and All recorded history apply immediately. Custom dates apply after validation, and Report dates shows the effective range. All accounts excludes own-account transfers. An individual account shows the incoming or outgoing side of each transfer. Daily closing balance follows Period and uses its own account selector. Saved reports show the captured range, figures and coverage for the selected version. The latest version displays its freshness and offers a new version when inputs change. No baseline, priority or card-influence figures appear until their underlying features exist.
 
 ## Checks
 
@@ -51,4 +51,4 @@ Common actions use locally embedded Lucide SVGs: pencil, trash, plus, save, canc
 
 ## In-app User’s Guide
 
-User’s Guide is available from the desktop sidebar and mobile App menu. Its numbered walkthroughs describe implemented features and explicit limits. Search and five topic groups operate entirely in the browser; matching topics expand without injecting search input into HTML. Context buttons open the relevant app screens. The guide ships in the offline app shell. `docs/USER_GUIDE.md` is generated from the same catalog and checked for drift by tests.
+User’s Guide is available from the desktop sidebar and mobile App menu. Its numbered walkthroughs describe implemented features and explicit limits. Search and five topic groups filter headings and summaries. A topic expands when its heading or index link is selected. Context buttons open the relevant app screens. The guide ships in the offline app shell. `docs/USER_GUIDE.md` is generated from the same catalog and checked for drift by tests.
