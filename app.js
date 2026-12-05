@@ -83,6 +83,8 @@ let secureServerRevision = 0;
 let secureRemoteConflict = false;
 let secureInactivityTimer = null;
 let pendingStatementImport = null;
+let statementTab = "import";
+const statementPhoneQuery = "(max-width: 720px)";
 let pendingPdfConversion = null;
 let secureAuthEpoch = 0;
 let secureServerSyncQueue = Promise.resolve();
@@ -156,10 +158,17 @@ async function init() {
   document.querySelectorAll(".topbar [data-jump-view]").forEach((button) => {
     button.addEventListener("click", () => {
       activeView = button.dataset.jumpView;
+      if (activeView === "imports") statementTab = "import";
       state.settings.lastView = activeView;
       rememberDeviceView();
       render();
     });
+  });
+
+  window.matchMedia?.(statementPhoneQuery)?.addEventListener("change", () => {
+    if (activeView === "imports" && statementTab === "import" && pendingStatementImport) {
+      renderStatementReviewKeepingFocus(document.activeElement);
+    }
   });
 
   dom.monthPicker.addEventListener("change", (event) => {
@@ -1164,7 +1173,7 @@ function render() {
     else item.removeAttribute("aria-current");
   });
   const screenTitle = document.querySelector("#screenTitle");
-  if (screenTitle) screenTitle.textContent = ({ dashboard: "Overview", transactions: "Transactions", imports: "Imports & review", accounts: "Accounts", budgets: "Budgets", stats: "Insights", goals: "Goals", bills: "Bills", settings: "Settings", guide: "User’s Guide" })[activeView] || "Overview";
+  if (screenTitle) screenTitle.textContent = ({ dashboard: "Overview", transactions: "Transactions", imports: "Statements", accounts: "Accounts", budgets: "Budgets", stats: "Insights", goals: "Goals", bills: "Bills", settings: "Settings", guide: "User’s Guide" })[activeView] || "Overview";
   document.querySelectorAll(".mobile-more-nav[open], .topbar-menu[open]").forEach((menu) => menu.removeAttribute("open"));
   updateStorageBadge();
 
@@ -1222,7 +1231,7 @@ function renderDashboard() {
     </section>
     <div class="workspace-review-banner">
       <div><strong>${pendingStatementImport ? "Statement ready for review" : "Keep your picture up to date"}</strong><p>${pendingStatementImport ? "Confirm account, period and transaction treatment before saving." : "Import statements, check overlaps and confirm how each payment is recorded."}</p></div>
-      <button class="button ghost" type="button" data-jump-view="imports">${pendingStatementImport ? "Continue review" : "Open imports"}</button>
+      <button class="button ghost" type="button" data-jump-view="imports" data-statement-destination="import">${pendingStatementImport ? "Continue review" : "Open Statements"}</button>
     </div>
     <details class="workspace-quick-entry card">
       <summary>Quick entry <span class="muted">Log a payment in your own words</span></summary>
@@ -1397,9 +1406,12 @@ function renderTransactions() {
       <article class="card ledger-card">
         <div class="stack compact-stack">
           <h2 id="ledgerHeading" class="card-title" tabindex="-1">Ledger</h2>
-          <div class="filter-row">
+          <div class="ledger-search-row">
             <input id="txSearch" class="control" type="search" placeholder="Search transactions" aria-label="Search transactions"
               value="${escapeHtml(ledgerView.query)}">
+            <button id="clearLedgerSearch" class="button ghost" type="button" ${ledgerView.query ? "" : "hidden"}>Clear search</button>
+          </div>
+          <div class="filter-row">
             <select id="txLedgerPeriod" class="control" aria-label="Ledger period">
               <option value="month" ${ledgerView.scope === "month" ? "selected" : ""}>${escapeHtml(monthLabel(state.settings.selectedMonth))}</option>
               <option value="all" ${ledgerView.scope === "all" ? "selected" : ""}>All history</option>
@@ -1423,6 +1435,7 @@ function renderTransactions() {
                 `<option value="${value}" ${value === `${ledgerView.sort}-${ledgerView.direction}` ? "selected" : ""}>${label}</option>`).join("")}
             </select>
           </div>
+          <div id="ledgerActiveFilters">${renderLedgerFilterSummary()}</div>
           <p class="muted ledger-count" id="ledgerResultCount" role="status">${ledgerResultCount(result)}</p>
           <div id="ledgerBulkPanel">${renderLedgerBulkPanel(result)}</div>
           <div id="transactionList" data-transaction-context="ledger">${renderLedgerResults(result)}</div>
@@ -1511,12 +1524,35 @@ function ledgerResultCount(result) {
 }
 
 function renderLedgerResults(result) {
+  if (!result.rows.length) {
+    if (!state.transactions.length) return emptyState("No transactions yet. Add one or import a statement to begin.");
+    if (ledgerView.query || activeLedgerFilters().length) return emptyState("No transactions match your filters.");
+    return emptyState("No transactions in this period.");
+  }
   return `<div class="ledger-table-wrap">${renderLedgerTable(result.rows, result.accountId, ledgerView, ledgerBulk?.selected)}</div>
     ${result.count > LEDGER_PAGE_SIZE ? `<nav class="row-actions ledger-pagination" aria-label="Ledger pages">
       <button class="button ghost small" type="button" data-ledger-page="-1" ${result.page === 0 ? "disabled" : ""}>Previous</button>
       <span>Page ${result.page + 1} of ${Math.ceil(result.count / LEDGER_PAGE_SIZE)}</span>
       <button class="button ghost small" type="button" data-ledger-page="1" ${result.start + result.rows.length >= result.count ? "disabled" : ""}>Next</button>
     </nav>` : ""}`;
+}
+
+function activeLedgerFilters() {
+  return [
+    ["scope", ledgerView.scope === "all" ? "All history" : ""],
+    ["type", ledgerView.type !== "all" ? titleCase(ledgerView.type) : ""],
+    ["account", findAccount(ledgerView.account)?.name],
+    ["tag", ledgerView.tag === "none" ? "No tags" : ledgerView.tag.startsWith("tag:") ? ledgerView.tag.slice(4) : ""]
+  ].filter(([, label]) => label);
+}
+
+function renderLedgerFilterSummary() {
+  const filters = activeLedgerFilters();
+  if (!filters.length) return "";
+  return `<div class="row-actions ledger-active-filters" role="group" aria-label="Active transaction filters">
+    ${filters.map(([field, label]) => `<button type="button" class="button ghost small" data-clear-ledger-filter="${field}" aria-label="Clear filter: ${escapeHtml(label)}">${escapeHtml(label)} ${actionIcon("x")}</button>`).join("")}
+    <button type="button" class="button ghost small" data-reset-ledger-filters>Reset filters</button>
+  </div>`;
 }
 
 function matchesLedgerTag(tx, filter) {
@@ -1712,14 +1748,31 @@ function renderManualTransferMerge() {
 
 function renderImports() {
   const browser = Boolean(window.ManimanBrowserPdf);
-  return `
-    ${pageHeader("Imports & review", "Bring your statements together, one confirmed transaction at a time.", "")}
-    ${browser ? "" : '<div class="imports-intro card"><ol class="import-steps"><li><strong>1. Convert PDF</strong><span>PDF → statement JSON</span></li><li><strong>2. Review</strong><span>Accounts, dates and overlaps</span></li><li><strong>3. Save</strong><span>Into your encrypted ledger</span></li></ol><p class="muted">Statement JSON opens a review before saving. Legacy CSV and text imports use the selected default account and import directly.</p></div>'}
-    <div class="stack">
+  const tabs = `<div class="transaction-tools statement-tabs" role="group" aria-label="Statements">
+    ${[["import", "Import"], ["history", "History"]].map(([key, label]) =>
+      `<button class="transaction-tool" type="button" data-statement-tab="${key}" aria-controls="statementPanel" aria-pressed="${statementTab === key}">${label}</button>`).join("")}
+  </div>`;
+  const heading = `${pageHeader("Statements", "Import, review and manage bank statements.", "")}${tabs}`;
+  if (statementTab === "history") return `${heading}
+    <section id="statementPanel" class="stack section-gap-small" aria-label="Statement history">
+      ${pendingStatementImport ? `<div class="workspace-review-banner"><strong>Statement ready for review</strong>
+        <button class="button" type="button" data-continue-statement>Continue review</button></div>` : ""}
+      ${renderStatementImportHistory()}
+      <dialog id="statementRemovalDialog" class="statement-removal-dialog" aria-labelledby="statementRemovalTitle"></dialog>
+    </section>`;
+  if (pendingStatementImport) return `${heading}<section id="statementPanel" class="section-gap-small" aria-label="Statement review">${renderStatementImportPreview()}</section>`;
+  return `${heading}
+    <section id="statementPanel" class="stack section-gap-small" aria-label="Import statements">
       ${renderPdfConversion()}
       <article class="card">
+        <div class="card-header"><h2 class="card-title">Import statement JSON</h2></div>
+        <p class="muted">${browser ? "Review the transactions and account mappings before saving." : "Convert a PDF with the local converter and choose its statement JSON to review before saving."}</p>
+        <label class="button ghost file-button" for="statementJsonFile">Choose statement JSON</label>
+        <input id="statementJsonFile" class="sr-only" type="file" accept=".json,application/json">
+      </article>
+      <article class="card">
         <div class="card-header">
-          <h2 class="card-title">Upload statement JSON</h2>
+          <h2 class="card-title">Import CSV, text or transaction JSON</h2>
           <span class="chip">Local processing</span>
         </div>
         <div class="form-grid">
@@ -1737,8 +1790,8 @@ function renderImports() {
             </select>
           </label>
           <div class="import-dropzone span-12">
-            <strong>Choose a converted statement</strong>
-            <p class="muted">${browser ? "Statement JSON opens a review. CSV and text files import to the default account." : "For offline conversion, use the local PDF converter and import its JSON here."}</p>
+            <strong>Choose a transaction file</strong>
+            <p class="muted">These entries import directly using the default account.</p>
             <label class="button file-button" for="bulkFile">Choose JSON, CSV or text file</label>
             <input id="bulkFile" class="sr-only" type="file" accept=".txt,.csv,.json,text/plain,text/csv,application/json">
           </div>
@@ -1750,10 +1803,7 @@ function renderImports() {
         </div>
       </article>
 
-      ${renderStatementImportPreview()}
-      ${renderStatementImportHistory()}
-
-    </div>`;
+    </section>`;
 }
 
 function renderPdfConversion() {
@@ -1792,7 +1842,7 @@ function renderStatementCoverage(month) {
     byAccount.get(section.accountId).push(section);
   });
   const rows = [...byAccount].map(([id, periods]) => `<div class="statement-batch"><div><strong>${escapeHtml(findAccount(id)?.name || "Account")}</strong><p class="muted">${periods.map((period) => `${escapeHtml(period.start)} – ${escapeHtml(period.end)}`).join("<br>")}</p></div></div>`).join("");
-  return `<article class="card workspace-coverage"><div class="card-header"><h2 class="card-title">Statement coverage</h2><button class="button ghost small" data-jump-view="imports" type="button">Manage</button></div>${rows || emptyState("No confirmed statement coverage for this month.")}<p class="muted">Confirmed statement periods only. Recorded activity alone does not prove complete coverage.</p></article>`;
+  return `<article class="card workspace-coverage"><div class="card-header"><h2 class="card-title">Statement coverage</h2><button class="button ghost small" data-jump-view="imports" data-statement-destination="history" type="button">Manage</button></div>${rows || emptyState("No confirmed statement coverage for this month.")}<p class="muted">Confirmed statement periods only. Recorded activity alone does not prove complete coverage.</p></article>`;
 }
 
 function confirmedReportCoverage(ledger, { start, end, accountId }) {
@@ -2831,12 +2881,8 @@ function renderSettings() {
           <input id="settingsImportFile" class="sr-only" type="file" accept="application/json,.json">
           <button id="freshStartBtn" class="button ghost" type="button">Start fresh</button>
           <button id="demoResetBtn" class="button ghost" type="button">Restore starter data</button>
-          <details id="manageImportedStatements" class="format-help"><summary>Imported statements</summary>
-            ${renderStatementImportHistory({ manage: true })}
-          </details>
         </div>
       </article>
-      <dialog id="statementRemovalDialog" class="statement-removal-dialog" aria-labelledby="statementRemovalTitle"></dialog>
 
       <article class="card">
         <div class="card-header">
@@ -2962,6 +3008,7 @@ function bindViewEvents() {
   dom.viewRoot.querySelectorAll("[data-jump-view]").forEach((button) => {
     button.addEventListener("click", () => {
       activeView = button.dataset.jumpView;
+      if (button.dataset.statementDestination) statementTab = button.dataset.statementDestination;
       state.settings.lastView = activeView;
       rememberDeviceView();
       render();
@@ -3607,6 +3654,8 @@ function bindTransactionEvents() {
   const list = document.querySelector("#transactionList");
   const count = document.querySelector("#ledgerResultCount");
   const bulk = document.querySelector("#ledgerBulkPanel");
+  const activeFilters = document.querySelector("#ledgerActiveFilters");
+  const clearSearch = document.querySelector("#clearLedgerSearch");
   let result = currentLedgerResult();
   const refreshBulk = focus => {
     if (!bulk) return;
@@ -3617,6 +3666,8 @@ function bindTransactionEvents() {
     result = currentLedgerResult();
     list.innerHTML = renderLedgerResults(result);
     count.innerHTML = ledgerResultCount(result);
+    if (activeFilters) activeFilters.innerHTML = renderLedgerFilterSummary();
+    if (clearSearch) clearSearch.hidden = !ledgerView.query;
     sort.value = `${ledgerView.sort}-${ledgerView.direction}`;
     bindTransactionRowActions(list);
     refreshBulk();
@@ -3627,6 +3678,21 @@ function bindTransactionEvents() {
     refresh();
   };
   search.addEventListener("input", filter);
+  clearSearch?.addEventListener("click", () => {
+    search.value = "";
+    filter();
+    search.focus();
+  });
+  activeFilters?.addEventListener("click", event => {
+    const clear = event.target.closest("[data-clear-ledger-filter]");
+    const reset = event.target.closest("[data-reset-ledger-filters]");
+    if (!clear && !reset) return;
+    const controls = { scope: period, type, account, tag };
+    const fields = reset ? Object.keys(controls) : [clear.dataset.clearLedgerFilter];
+    for (const field of fields) controls[field].value = defaultLedgerView[field];
+    filter();
+    search.focus();
+  });
   for (const select of [period, type, account, tag]) select.addEventListener("change", filter);
   sort.addEventListener("change", () => {
     const [field, direction] = sort.value.split("-");
@@ -3961,36 +4027,57 @@ function bindPdfConversion() {
 
 function bindImportEvents() {
   bindPdfConversion();
+  document.querySelectorAll("[data-statement-tab]").forEach(button => button.addEventListener("click", () => {
+    statementTab = button.dataset.statementTab;
+    render();
+    document.querySelector(`[data-statement-tab="${statementTab}"]`)?.focus({ preventScroll: true });
+  }));
+  document.querySelector("[data-continue-statement]")?.addEventListener("click", () => {
+    statementTab = "import";
+    render();
+    document.querySelector("#statementReviewTitle")?.focus();
+  });
+  document.querySelectorAll("[data-delete-statement]").forEach(button => button.addEventListener("click", () => {
+    openStatementRemoval(button.dataset.deleteStatement);
+  }));
   const bulkText = document.querySelector("#bulkText");
   const bulkTextBtn = document.querySelector("#bulkTextBtn");
   const bulkFile = document.querySelector("#bulkFile");
+  const statementJsonFile = document.querySelector("#statementJsonFile");
   const bulkImportOptions = () => ({
     defaultAccountId: document.querySelector("#bulkAccount").value,
     createCheckpoint: document.querySelector("#bulkBalanceMode").value === "checkpoint"
   });
 
-  bulkTextBtn.addEventListener("click", () => {
+  bulkTextBtn?.addEventListener("click", () => {
     importTransactionText(bulkText.value, "", bulkImportOptions());
   });
 
-  bulkFile.addEventListener("change", (event) => {
-    const file = event.target.files?.[0];
+  const readImport = (input, statementOnly) => {
+    const file = input.files?.[0];
     if (!file) return;
     if (file.size > 20 * 1024 * 1024) {
       showToast("Import files must be 20 MB or smaller.");
-      event.target.value = "";
+      input.value = "";
       return;
     }
-    const options = bulkImportOptions();
+    const options = statementOnly ? { createCheckpoint: false } : bulkImportOptions();
     const owner = captureVaultContext();
     const reader = new FileReader();
     reader.onload = () => {
-      if (!vaultContextMatches(owner)) { event.target.value = ""; return; }
-      importTransactionText(String(reader.result || ""), file.name, options);
-      event.target.value = "";
+      input.value = "";
+      if (!vaultContextMatches(owner)) return;
+      const content = String(reader.result || "");
+      if (!statementOnly) return importTransactionText(content, file.name, options);
+      let statement;
+      try { statement = JSON.parse(content); } catch (_) { /* The same message covers unreadable and unsupported files. */ }
+      if (!isStatementEnvelope(statement)) return showToast("Choose a statement JSON file from the converter.");
+      stageStatementImport(statement, options);
     };
     reader.readAsText(file);
-  });
+  };
+  bulkFile?.addEventListener("change", event => readImport(event.target, false));
+  statementJsonFile?.addEventListener("change", event => readImport(event.target, true));
 
   bindStatementImportEvents();
 }
@@ -4344,9 +4431,6 @@ function bindSettingsEvents() {
   document.querySelector("#settingsExportBtn").addEventListener("click", exportData);
   document.querySelector("#settingsImportFile").addEventListener("change", importData);
   bindCloudSettingsEvents();
-  document.querySelectorAll("[data-delete-statement]").forEach(button => button.addEventListener("click", () => {
-    openStatementRemoval(button.dataset.deleteStatement);
-  }));
 
   document.querySelector("#freshStartBtn").addEventListener("click", () => {
     if (!confirmDestructiveAction("Start fresh?", "This replaces the current vault data with an empty ledger. Export an encrypted backup first if you want to keep it.")) return;
@@ -5244,7 +5328,7 @@ function stageStatementImport(value, options = {}) {
         rows: section.transactions.map(() => ({ type: "", toAccountId: "", linkTransactionId: "" }))
       };
     }) : [],
-    page: 0,
+    reviewIndex: 0,
     transferAccountDrafts: [],
     transferAccountEditor: null,
     smartGrouping: false,
@@ -5252,6 +5336,7 @@ function stageStatementImport(value, options = {}) {
     error: ""
   };
   activeView = "imports";
+  statementTab = "import";
   render();
   document.querySelector("#statementImportPreview")?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
@@ -5268,6 +5353,7 @@ function confirmedStatementMappingAccount(currentState, key) {
 
 function clearVaultReviewState() {
   clearStatementImport();
+  statementTab = "import";
   labelReview = null;
   lastLabelEdit = null;
   activeTransactionTool = "";
@@ -6277,6 +6363,10 @@ function renderStatementSmartGroups(pending) {
   </section>`;
 }
 
+function statementReviewPageSize() {
+  return window.matchMedia?.(statementPhoneQuery)?.matches ? 1 : 30;
+}
+
 function renderStatementImportPreview() {
   const pending = pendingStatementImport;
   if (!pending) return "";
@@ -6286,7 +6376,7 @@ function renderStatementImportPreview() {
   const title = pending.options?.fromPdf ? "Review statement PDF" : "Review statement JSON";
   const reimport = validation.valid && crossConverterReimport(input, state);
   const close = reimport ? "Close statement review" : "Discard statement preview";
-  const header = `<div class="card-header"><h2 class="card-title">${title}</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="${close}" title="${close}">${actionIcon("x")}</button></div>`;
+  const header = `<div class="card-header"><h2 class="card-title" id="statementReviewTitle" tabindex="-1">${title}</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="${close}" title="${close}">${actionIcon("x")}</button></div>`;
   if (reimport) {
     const error = reimport.error || errors[0];
     return `<article id="statementImportPreview" class="card statement-preview">${header}
@@ -6313,14 +6403,16 @@ function renderStatementImportPreview() {
     </fieldset>`;
   }).join("") : "";
   const flattened = validation.valid ? input.statements.flatMap((section, sectionIndex) => section.transactions.map((row, rowIndex) => ({ row, rowIndex, sectionIndex }))) : [];
-  const pageSize = 30;
-  const pageRows = flattened.slice(pending.page * pageSize, (pending.page + 1) * pageSize);
+  const pageSize = statementReviewPageSize();
+  const start = Math.floor(Math.min(pending.reviewIndex || 0, Math.max(0, flattened.length - 1)) / pageSize) * pageSize;
+  const end = Math.min(start + pageSize, flattened.length);
+  const pageRows = flattened.slice(start, end);
   const profile = input.source?.profile;
   const usesNarrationId = narrationTransferProfiles.has(profile);
   const verified = new Map(validation.valid && usesNarrationId ?
     statementBulkTransferGroups(input, pending.sections, state, { includeReviewed: true })
       .flat().map(item => [item.key, item.tx]) : []);
-  const rows = pageRows.map(({ row, rowIndex, sectionIndex }) => {
+  const rows = pageRows.map(({ row, rowIndex, sectionIndex }, index) => {
     const config = pending.sections[sectionIndex];
     const choice = config.rows[rowIndex];
     const existingObservation = (state.statementObservations || []).find((item) => item.id === statementObservationIdentity(input, input.statements[sectionIndex], row));
@@ -6362,7 +6454,7 @@ function renderStatementImportPreview() {
         ${escapeHtml(tag?.name || "Unavailable tag")} · Staged tag</label>`;
     }).join("");
     const category = !choice.linkTransactionId && ["expense", "income"].includes(choice.type) ?
-      `<select class="control" aria-label="Transaction category" data-statement-row="${rowKey}" data-statement-field="categoryId">
+      `<span class="mobile-only field-label">Category</span><select class="control" aria-label="Transaction category" data-statement-row="${rowKey}" data-statement-field="categoryId">
         ${statementCategoryChoices(choice.type, choice.categoryId)}</select>` : "";
     const isTransfer = choice.type === "transfer" || verifiedMatch && choice.linkTransactionId === verifiedMatch.id ||
       candidates.some(tx => tx.id === choice.linkTransactionId && tx.type === "transfer") ||
@@ -6374,9 +6466,9 @@ function renderStatementImportPreview() {
     const description = linked ? escapeHtml(linked.description) : existingObservation ? "Transaction unavailable" :
       `<textarea class="control statement-edit-description" rows="2" maxlength="16000" aria-label="Transaction description, statement row ${rowIndex + 1}"
         data-statement-description="${rowKey}">${escapeHtml(reviewedStatementDescription(row, choice))}</textarea>`;
-    return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${description}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${renderOriginalStatementDescription(rowKey)}${narration}</td>
-      <td>${escapeHtml(formatStatementMovement(row))}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
-      <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
+    return `<tr role="row" data-statement-index="${start + index}"><td role="cell" class="statement-date">${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td role="cell" class="statement-description"><span class="mobile-only field-label">Transaction description</span>${description}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${renderOriginalStatementDescription(rowKey)}${narration}</td>
+      <td role="cell" class="statement-movement">${escapeHtml(formatStatementMovement(row))}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
+      <td role="cell" class="statement-treatment"><span class="mobile-only field-label">Treatment</span>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
         ${category}${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
         ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}`}</td></tr>`;
   }).join("");
@@ -6395,26 +6487,32 @@ function renderStatementImportPreview() {
       <div ${pending.transferAccountEditor ? "inert" : ""}>
       ${errors.length ? "" : renderStatementTransferGroups(pending)}
       ${errors.length ? "" : renderStatementSmartGroups(pending)}
-      <div class="statement-table-scroll"><table class="statement-table"><thead><tr><th>Date</th><th>Transaction description</th><th>Movement</th><th>Confirmed treatment</th></tr></thead><tbody>${rows || `<tr><td colspan="4">No transaction rows.</td></tr>`}</tbody></table></div>
-      <div class="row-actions"><button id="statementPrevPage" class="button ghost small icon" aria-label="Previous page" title="Previous page" type="button" ${pending.page === 0 ? "disabled" : ""}>${actionIcon("chevron-left")}</button><span>Rows ${flattened.length ? pending.page * pageSize + 1 : 0}–${Math.min((pending.page + 1) * pageSize, flattened.length)} of ${flattened.length}</span><button id="statementNextPage" class="button ghost small icon" aria-label="Next page" title="Next page" type="button" ${(pending.page + 1) * pageSize >= flattened.length ? "disabled" : ""}>${actionIcon("chevron-right")}</button></div>
+      <div class="statement-table-scroll statement-review-scroll"><table class="statement-table statement-review-table" role="table" aria-label="Statement transactions"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Date</th><th scope="col" role="columnheader">Transaction description</th><th scope="col" role="columnheader">Movement</th><th scope="col" role="columnheader">Confirmed treatment</th></tr></thead><tbody role="rowgroup">${rows || `<tr role="row"><td role="cell" colspan="4">No transaction rows.</td></tr>`}</tbody></table></div>
+      <nav class="row-actions statement-row-navigation" aria-label="Statement review navigation">
+        <span id="statementRowRange" tabindex="-1">${pageSize === 1 && flattened.length ? `Row ${start + 1} of ${flattened.length}` : `Rows ${flattened.length ? start + 1 : 0}–${end} of ${flattened.length}`}</span>
+        <button id="statementPrevPage" class="button ghost small" type="button" aria-describedby="statementRowRange" data-review-index="${Math.max(0, start - pageSize)}" ${start === 0 ? "disabled" : ""}>${pageSize === 1 ? "Previous row" : "Previous page"}</button>
+        <button id="statementNextPage" class="button ghost small" type="button" aria-describedby="statementRowRange" data-review-index="${end}" ${end >= flattened.length ? "disabled" : ""}>${pageSize === 1 ? "Next row" : "Next page"}</button>
+      </nav>
 <div><strong>Projected balances after import</strong><div id="statementBalanceProjection" aria-live="polite">${renderStatementBalanceProjection(pending)}</div></div>
       <label class="statement-review-check"><input id="statementReviewed" type="checkbox" ${pending.reviewed ? "checked" : ""}> I reviewed the transactions, categories, tags, account mappings, dates and extraction warnings.</label>
       <button id="statementCommitBtn" class="button" type="button" ${locked || errors.length ? "disabled" : ""}>Save reviewed statement to encrypted vault</button></div>` : ""}
   </article>`;
 }
 
-function renderStatementImportHistory({ manage = false } = {}) {
+function renderStatementImportHistory() {
   const batches = (state.importBatches || []).filter(batch => batch.kind === "statement").reverse();
-  if (!batches.length) return manage ? '<p class="muted">No statement imports yet.</p>' : "";
-  const rows = (manage ? batches : batches.slice(0, 5)).map(batch => `<div class="statement-batch">
+  const rows = batches.map(batch => `<div class="statement-batch">
     <div><strong>${escapeHtml(batch.institution)}</strong><br>
       ${batch.statements.map(section => `<span class="muted">${escapeHtml(findAccount(section.accountId)?.name || "Account")}
         · ${escapeHtml(section.period.start)} – ${escapeHtml(section.period.end)}</span><br>`).join("")}
       <span class="muted">${escapeHtml(batch.createdAt.slice(0, 10))} · ${batch.observationIds.length} source rows</span></div>
-    ${manage ? `<button type="button" class="button ghost small statement-delete-trigger" data-delete-statement="${escapeHtml(batch.id)}"
-      aria-label="Delete statement import from ${escapeHtml(batch.institution)} on ${escapeHtml(batch.createdAt.slice(0, 10))}">Delete import</button>` : ""}
+    <details class="statement-batch-actions">
+      <summary class="button ghost small" aria-label="Manage ${escapeHtml(batch.institution)} import from ${escapeHtml(batch.createdAt.slice(0, 10))}">Manage import</summary>
+      <button type="button" class="button ghost small statement-delete-trigger" data-delete-statement="${escapeHtml(batch.id)}"
+        aria-label="Delete statement import from ${escapeHtml(batch.institution)} on ${escapeHtml(batch.createdAt.slice(0, 10))}">Delete import</button>
+    </details>
   </div>`).join("");
-  return manage ? rows : `<article class="card"><h2 class="card-title">Recent statement imports</h2>${rows}</article>`;
+  return `<article class="card"><h2 class="card-title">Import history</h2>${rows || '<p class="muted">No statement imports yet.</p>'}</article>`;
 }
 
 function invalidateStatementReview(pending) {
@@ -6469,15 +6567,36 @@ function bindStatementTransferAccountEditor(pending) {
   });
 }
 
+function renderStatementReviewKeepingFocus(control) {
+  const row = control?.closest?.("[data-statement-index]");
+  if (row) pendingStatementImport.reviewIndex = Number(row.dataset.statementIndex);
+  const { statementAccount, statementRow, statementField, statementDescription } = control?.dataset || {};
+  render();
+  const replacement = statementAccount !== undefined ? document.querySelector(`[data-statement-account="${statementAccount}"]`) :
+    statementRow ? document.querySelector(`[data-statement-row="${statementRow}"][data-statement-field="${statementField}"]`) :
+    statementDescription ? document.querySelector(`[data-statement-description="${statementDescription}"]`) :
+    control?.id && document.getElementById(control.id);
+  if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
+  else if (row) document.querySelector("#statementRowRange")?.focus({ preventScroll: true });
+}
+
 function bindStatementImportEvents() {
   const pending = pendingStatementImport;
   if (pending) bindStatementTransferAccountEditor(pending);
+  document.querySelector(".statement-review-table")?.addEventListener("focusin", event => {
+    const row = event.target.closest("[data-statement-index]");
+    if (row) pending.reviewIndex = Number(row.dataset.statementIndex);
+  });
   document.querySelectorAll("#statementImportPreview [data-original-statement-description]").forEach(disclosure => {
     const [section, row] = disclosure.dataset.originalStatementDescription.split(":").map(Number);
     const data = pending?.document.statements[section]?.transactions[row];
     if (data) bindOriginalStatementDescription(disclosure, [{ data }]);
   });
-  document.querySelector("#statementCancelBtn")?.addEventListener("click", () => { clearStatementImport(); render(); });
+  document.querySelector("#statementCancelBtn")?.addEventListener("click", () => {
+    clearStatementImport();
+    render();
+    document.querySelector('[data-statement-tab="import"]')?.focus({ preventScroll: true });
+  });
   document.querySelector("#statementInstitution")?.addEventListener("input", (event) => { if (pending) {
       pending.institutionName = event.target.value;
       invalidateStatementReview(pending);
@@ -6489,7 +6608,7 @@ function bindStatementImportEvents() {
     section.useClosingBalance = false;
     section.rows.forEach(row => { row.toAccountId = ""; row.linkTransactionId = ""; row.bankTransferLink = ""; row.keepSeparate = false; });
     pending.reviewed = false;
-    render();
+    renderStatementReviewKeepingFocus(input);
   }));
   document.querySelectorAll("[data-statement-section]").forEach((input) => input.addEventListener("change", (event) => {
     const property = input.dataset.statementProperty;
@@ -6517,7 +6636,7 @@ function bindStatementImportEvents() {
     if (field !== "keepSeparate") row.keepSeparate = false;
     pending.reviewed = false;
     pending.error = "";
-    render();
+    renderStatementReviewKeepingFocus(input);
   }));
   document.querySelectorAll("[data-statement-description]").forEach(input => input.addEventListener("input", () => {
     const [section, row] = input.dataset.statementDescription.split(":").map(Number);
@@ -6603,8 +6722,13 @@ function bindStatementImportEvents() {
       render();
     });
   });
-  document.querySelector("#statementPrevPage")?.addEventListener("click", () => { pending.page -= 1; render(); });
-  document.querySelector("#statementNextPage")?.addEventListener("click", () => { pending.page += 1; render(); });
+  document.querySelectorAll("[data-review-index]").forEach(button => button.addEventListener("click", () => {
+    pending.reviewIndex = Number(button.dataset.reviewIndex);
+    render();
+    const replacement = document.getElementById(button.id);
+    (replacement && !replacement.disabled ? replacement : document.querySelector("#statementRowRange"))?.focus({ preventScroll: true });
+    if (statementReviewPageSize() === 1) document.querySelector(".statement-review-scroll")?.scrollIntoView({ block: "nearest" });
+  }));
   document.querySelector("#statementReviewed")?.addEventListener("change", (event) => { pending.reviewed = event.target.checked; });
   document.querySelectorAll("[data-statement-checkpoint]").forEach(input => input.addEventListener("change", () => {
     pending.sections[Number(input.dataset.statementCheckpoint)].useClosingBalance = input.checked;
@@ -6961,7 +7085,7 @@ function openStatementRemoval(batchId) {
   const ledger = state;
   const owner = captureVaultContext();
   const batch = ledger.importBatches.find(item => item.kind === "statement" && item.id === batchId);
-  if (!batch || dialog.open) return;
+  if (!batch || !dialog || dialog.open) return;
   const batchIds = new Set(ledger.importBatches.filter(item => item.kind === "statement").map(item => item.id));
   const checkpoints = ledger.accounts.flatMap(account => account.balanceCheckpoints.filter(checkpoint =>
     checkpoint.statementOwned && (batch.checkpointIds.includes(checkpoint.id) || checkpoint.statementBatchIds?.includes(batchId)) &&
@@ -7047,9 +7171,7 @@ function openStatementRemoval(batchId) {
     state = next;
     dialog.close();
     render();
-    const controls = document.querySelector("#manageImportedStatements");
-    controls.open = true;
-    controls.querySelector("summary").focus();
+    document.querySelector('[data-statement-tab="history"]')?.focus({ preventScroll: true });
     void syncEncryptedState();
     showToast("Statement import deleted. Accounts retained.");
   });
@@ -7091,7 +7213,7 @@ async function commitPendingStatementImport() {
   if (!pending || !window.ManimanSecureStorage?.isUnlocked()) return showToast("Unlock the encrypted vault before importing statements.");
   const plan = buildStatementImportPlan(pending.document, state, pending);
   if (!plan.valid) { pending.error = plan.errors.slice(0, 8).join(" "); render(); return; }
-  if (plan.noChanges) { clearStatementImport(); render(); showToast("Every source row was already imported. The ledger is unchanged."); return; }
+  if (plan.noChanges) { clearStatementImport(); statementTab = "history"; render(); showToast("Every source row was already imported. The ledger is unchanged."); return; }
   const button = document.querySelector("#statementCommitBtn");
   if (button) button.disabled = true;
   setVaultOperationBusy(true);
@@ -7100,7 +7222,9 @@ async function commitPendingStatementImport() {
     if (pendingStatementImport !== pending || !window.ManimanSecureStorage.isUnlocked()) return;
     state = plan.nextState;
     clearStatementImport();
+    statementTab = "history";
     render();
+    document.querySelector('[data-statement-tab="history"]')?.focus({ preventScroll: true });
     syncEncryptedState();
     showToast(`${plan.batch.createdTransactionIds.length} transactions saved; ${plan.batch.linkedCount} existing transactions linked; ${plan.batch.skippedCount} source rows already present.`);
   } catch (error) {

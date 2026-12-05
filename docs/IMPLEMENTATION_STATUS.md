@@ -27,7 +27,7 @@ The isolated `.venv-converter` is installed for local PDF tests. `requirements-c
 
 ## Finance Workspace UI — 2026-11-21
 
-The user selected option 1, Finance Workspace (UI/UX Pro Max). The live app now has grouped blue navigation, summary-first overview, a responsive ledger, dedicated Imports & review screen and branded accessible vault dialogs. [DESIGN.md](../DESIGN.md) records the accepted system. Coverage shows confirmed statement periods only; baseline, priorities and card-influence remain roadmap features.
+The user selected option 1, Finance Workspace (UI/UX Pro Max). The app has grouped blue navigation, summary-first overview, a responsive ledger, a dedicated Statements screen and branded accessible vault dialogs. [DESIGN.md](../DESIGN.md) records the accepted system. Coverage shows confirmed statement periods only; baseline, priorities and card-influence remain roadmap features.
 
 Current Node suite: **78/78 passed**. UI regression coverage adds imports routing/persistence, upload options and owner guards, confirmed coverage, ledger escaping and combined filtering. The isolated visual preview uses synthetic data and disables saving. Desktop and 375px rendering were inspected; physical-device, vault visual, live-cloud and financial-data validation remain release gates.
 
@@ -61,7 +61,7 @@ Current Node suite: **78/78 passed**. UI regression coverage adds imports routin
 npm start
 ```
 
-Open `http://127.0.0.1:4173`, create/unlock the vault and complete recovery-key verification. Follow the [local converter guide](LOCAL_STATEMENT_CONVERTER.md) for the separate PDF step, then select statement JSON through Imports & review. The app runs only while its local server is running. The separate synthetic UI preview, when running, is on port 4174 and does not save changes.
+Open `http://127.0.0.1:4173`, create/unlock the vault and complete recovery-key verification. Follow the [local converter guide](LOCAL_STATEMENT_CONVERTER.md) for the separate PDF step, then select **Statements → Import → Choose statement JSON**. The app runs only while its local server is running. The separate synthetic UI preview, when running, is on port 4174 and does not save changes.
 
 ## UI refinement — 2026-11-21
 

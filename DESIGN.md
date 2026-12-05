@@ -21,8 +21,8 @@ System sans-serif, tabular monetary amounts, 6–8px corners, restrained borders
 
 - Desktop: 220px sidebar, grouped workspace/planning navigation, topbar period picker and primary Import statement action. Vault operations are in a separate menu.
 - Overview: recorded spending, income and net cash flow; import/review prompt; category and trend panels; confirmed statement coverage. Quick entry stays collapsed until requested.
-- Transactions: searchable ledger with period, type, account and tag filters, Date and Amount sorting, 50-row pages and an editor directly above the selected entry. Imports & review: local conversion guidance, upload, account/period/treatment review and read-only import history. Settings → Data handles statement deletion with a warning, explicit retention choices and projected balances.
-- Mobile at 720px and below: four-item bottom navigation, More menu for secondary views, 16px form controls, 44px touch targets and ledger records that reflow without losing table semantics. Statement evidence tables retain contained horizontal scrolling.
+- Transactions: searchable ledger with period, type, account and tag filters, actions to clear the search or reset filters, Date and Amount sorting, 50-row pages and an editor directly above the selected entry. Statements groups local uploads and review under Import and import management under History. Deletion uses a warning, explicit retention choices and projected balances.
+- Mobile at 720px and below: four-item bottom navigation, More menu for secondary views, 16px form controls, 44px touch targets and ledger records that reflow without losing table semantics. Statement review presents one row per card with the date, description, amount, and treatment in view together.
 - Vault: branded setup/unlock/recovery dialog, background inertness, contained keyboard focus, field-linked errors, selectable recovery key and password-manager support.
 
 ## Reporting honesty
