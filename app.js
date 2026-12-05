@@ -1310,7 +1310,7 @@ function renderDashboard() {
   `;
 }
 
-function renderTransactionForm(editing = null) {
+function renderTransactionForm(editing = null, observations = []) {
   const selectedType = editing?.type || "expense";
   const category = editing?.category || defaultCategory(selectedType);
   const existingCategory = selectedType !== "transfer" && editing && !transactionCategories(selectedType).some(item => item.name === category) ?
@@ -1351,10 +1351,13 @@ function renderTransactionForm(editing = null) {
           ${existingCategory}${categoryOptions(selectedType, category)}
         </select>
       </label>
-      <label class="field span-8">
-        <span class="field-label">Description</span>
-        <input name="txDescription" class="control" type="text" value="${editing ? escapeHtml(editing.description) : ""}" placeholder="Coffee, rent, salary, SIP" required>
-      </label>
+      <div class="span-8">
+        <label class="field">
+          <span class="field-label">Description</span>
+          <input name="txDescription" class="control" type="text" value="${editing ? escapeHtml(editing.description) : ""}" placeholder="Coffee, rent, salary, SIP" required>
+        </label>
+        ${observations.length ? renderOriginalStatementDescription() : ""}
+      </div>
       <label class="field span-4">
         <span class="field-label">Tags</span>
         <input name="txTags" class="control" type="text" value="${editing ? escapeHtml((editing.tags || []).join(", ")) : ""}" placeholder="${editing ? "Leave empty to remove all tags" : "Auto if empty"}">
@@ -1370,7 +1373,8 @@ function renderTransactionForm(editing = null) {
         <button class="button icon" type="submit" aria-label="${editing ? "Save changes" : "Add transaction"}" title="${editing ? "Save changes" : "Add transaction"}">${actionIcon(editing ? "save" : "plus")}</button>
       </div>
     </form>
-    ${editing ? renderSavedNarrationDetails(editing.id) : ""}`;
+    ${observations.map(observation => renderNarrationDetails(observation.narrationDetails,
+      { location: observation.data.sourceLocation })).join("")}`;
 }
 
 function renderTransactions() {
@@ -3016,13 +3020,16 @@ function openInlineTransactionEditor(button) {
   const table = row.tagName === "TR";
   const editor = document.createElement(table ? "tr" : "div");
   editor.dataset.inlineTransactionEditor = "";
+  const observations = (state.statementObservations || []).filter(observation => observation.transactionId === id);
   const panel = `<section class="inline-transaction-editor" aria-label="Edit transaction">
-    <h3 class="card-title">Edit transaction</h3>${renderTransactionForm(transaction)}</section>`;
+    <h3 class="card-title">Edit transaction</h3>${renderTransactionForm(transaction, observations)}</section>`;
   editor.innerHTML = table ? `<td colspan="${row.cells.length}">${panel}</td>` : panel;
   row.before(editor);
   button.setAttribute("aria-expanded", "true");
   const form = editor.querySelector("form");
   bindTransactionFormFields(form);
+  const original = form.querySelector("[data-original-statement-description]");
+  if (original) bindOriginalStatementDescription(original, observations);
   const accounts = new Map();
   const create = form.querySelector("[data-create-inline-account]");
   let accountForm = null;
@@ -6007,10 +6014,33 @@ function renderNarrationDetails(details, { rowKey = "", location = null } = {}) 
   </details>`;
 }
 
-function renderSavedNarrationDetails(transactionId) {
-  return (state.statementObservations || []).filter(observation =>
-    observation.transactionId === transactionId && observation.narrationDetails?.length
-  ).map(observation => renderNarrationDetails(observation.narrationDetails, { location: observation.data.sourceLocation })).join("");
+function renderOriginalStatementDescription(rowKey = "") {
+  return `<details class="narration-details original-statement-description" data-original-statement-description="${rowKey}">
+    <summary>Original statement description</summary>
+    <div class="original-statement-description-body"></div>
+  </details>`;
+}
+
+function bindOriginalStatementDescription(disclosure, observations) {
+  const body = disclosure.querySelector(".original-statement-description-body");
+  disclosure.addEventListener("toggle", () => {
+    body.replaceChildren();
+    if (!disclosure.open) return;
+    for (const { data, accountId } of observations) {
+      if (observations.length > 1) {
+        const { page, row } = data.sourceLocation || {};
+        const location = row ? `Page ${page}, row ${row}` : `Page ${page}`;
+        const label = document.createElement("p");
+        label.className = "muted";
+        label.textContent = [findAccount(accountId)?.name, titleCase(data.direction), page && location].filter(Boolean).join(" · ");
+        body.append(label);
+      }
+      const text = document.createElement("p");
+      text.className = "original-statement-description-text";
+      text.textContent = data.description;
+      body.append(text);
+    }
+  });
 }
 
 function reviewedStatementDescription(row, choice) {
@@ -6344,7 +6374,7 @@ function renderStatementImportPreview() {
     const description = linked ? escapeHtml(linked.description) : existingObservation ? "Transaction unavailable" :
       `<textarea class="control statement-edit-description" rows="2" maxlength="16000" aria-label="Transaction description, statement row ${rowIndex + 1}"
         data-statement-description="${rowKey}">${escapeHtml(reviewedStatementDescription(row, choice))}</textarea>`;
-    return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${description}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${narration}</td>
+    return `<tr><td>${escapeHtml(row.transactionDate)}<br><span class="muted">Account ${sectionIndex + 1}</span></td><td class="statement-description">${description}<br><span class="muted">PDF page ${row.sourceLocation?.page || "?"}, row ${row.sourceLocation?.row || "?"}</span>${renderOriginalStatementDescription(rowKey)}${narration}</td>
       <td>${escapeHtml(formatStatementMovement(row))}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
       <td>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${titleCase(type)}</option>`).join("")}</select>
         ${category}${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
@@ -6442,6 +6472,11 @@ function bindStatementTransferAccountEditor(pending) {
 function bindStatementImportEvents() {
   const pending = pendingStatementImport;
   if (pending) bindStatementTransferAccountEditor(pending);
+  document.querySelectorAll("#statementImportPreview [data-original-statement-description]").forEach(disclosure => {
+    const [section, row] = disclosure.dataset.originalStatementDescription.split(":").map(Number);
+    const data = pending?.document.statements[section]?.transactions[row];
+    if (data) bindOriginalStatementDescription(disclosure, [{ data }]);
+  });
   document.querySelector("#statementCancelBtn")?.addEventListener("click", () => { clearStatementImport(); render(); });
   document.querySelector("#statementInstitution")?.addEventListener("input", (event) => { if (pending) {
       pending.institutionName = event.target.value;

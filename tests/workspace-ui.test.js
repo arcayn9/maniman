@@ -27,7 +27,11 @@ function harness() {
   };
   const context = vm.createContext({
     console, crypto: webcrypto, TextEncoder,
-    document: { addEventListener() {}, querySelector: (selector) => nodes.get(selector) || null, querySelectorAll: (selector) => groups.get(selector) || [] },
+    document: {
+      addEventListener() {}, querySelector: (selector) => nodes.get(selector) || null,
+      querySelectorAll: (selector) => groups.get(selector) || [],
+      createElement: (tagName) => ({ tagName, textContent: "" })
+    },
     setTimeout() {}, clearTimeout() {},
     FileReader: class FileReader { constructor() { readers.push(this); } readAsText(file) { this.result = file.contents; } }
   });
@@ -94,24 +98,67 @@ test("Imports is a valid persisted route and survives backup normalization", () 
   assert.equal(restored.settings.lastView, "imports");
 });
 
-test("statement review renders only the editable description and keeps original narration in evidence", () => {
+function originalDescriptionDisclosure(app, rowKey = "") {
+  const body = {
+    children: [],
+    append(child) { this.children.push(child); },
+    replaceChildren() { this.children = []; }
+  };
+  const disclosure = app.element(`original-description-${rowKey}`, {
+    open: false, dataset: { originalStatementDescription: rowKey },
+    querySelector: (selector) => selector === ".original-statement-description-body" ? body : null
+  });
+  return { body, disclosure };
+}
+
+test("statement review reveals exact source text on demand without editing its draft", () => {
   const app = harness();
   const input = JSON.parse(JSON.stringify(statement));
   input.source.profile = "hdfc-bank-columns-v1";
-  input.statements[0].transactions[0].description = "IMPS-000123456789-PRIVATE SYNTHETIC ORIGINAL";
+  const source = input.statements[0].transactions[0];
+  source.description = "IMPS-000123456789-PRIVATE SYNTHETIC ORIGINAL\n<b>Statement text</b>";
   app.evaluate("render = () => {}");
   app.call("stageStatementImport", input, {});
   app.evaluate(`pendingStatementImport.sections[0].accountId = "main";
     pendingStatementImport.sections[0].rows[0].description = "My transaction description";`);
   const html = app.call("renderStatementImportPreview");
   assert.match(html, /data-statement-description="0:0">My transaction description<\/textarea>/);
+  assert.match(html, /data-original-statement-description="0:0"/);
   assert.doesNotMatch(html, /PRIVATE SYNTHETIC ORIGINAL/);
-  const ledger = app.getState();
-  const source = input.statements[0].transactions[0];
-  ledger.statementObservations = [{ transactionId: "tx", data: source,
-    narrationDetails: app.context.ManimanStatement.extractNarrationDetails(input.source.profile, source.description) }];
-  assert.doesNotMatch(app.call("renderSavedNarrationDetails", "tx"), /PRIVATE SYNTHETIC ORIGINAL/);
-  assert.equal(ledger.statementObservations[0].data.description, source.description);
+  const { body, disclosure } = originalDescriptionDisclosure(app, "0:0");
+  app.groups.set("#statementImportPreview [data-original-statement-description]", [disclosure]);
+  app.call("bindStatementImportEvents");
+  assert.deepEqual(body.children, []);
+  disclosure.open = true;
+  disclosure.handlers.toggle();
+  assert.deepEqual(body.children.map(child => [child.tagName, child.textContent]), [["p", source.description]]);
+  assert.equal(app.evaluate("pendingStatementImport.sections[0].rows[0].description"), "My transaction description");
+  disclosure.open = false;
+  disclosure.handlers.toggle();
+  assert.deepEqual(body.children, []);
+  assert.equal(app.evaluate("pendingStatementImport.document.statements[0].transactions[0].description"), source.description);
+});
+
+test("saved transfers can reveal both linked originals without requiring extracted narration details", () => {
+  const app = harness();
+  const entry = transaction("tx", { type: "transfer", toAccountId: "other", description: "My transfer description" });
+  const sources = [
+    { accountId: "main", data: { description: "SYNTHETIC ORIGINAL DEBIT", direction: "debit", sourceLocation: { page: 1, row: 2 } } },
+    { accountId: "other", data: { description: "SYNTHETIC ORIGINAL CREDIT", direction: "credit", sourceLocation: { page: 2, row: 4 } } }
+  ];
+  const editor = app.call("renderTransactionForm", entry, sources);
+  assert.match(editor, /Original statement description/);
+  assert.match(editor, /value="My transfer description"/);
+  assert.doesNotMatch(editor, /SYNTHETIC ORIGINAL/);
+  assert.doesNotMatch(app.call("renderTransactionForm", transaction("manual")), /Original statement description/);
+  const { body, disclosure } = originalDescriptionDisclosure(app);
+  app.context.bindOriginalStatementDescription(disclosure, sources);
+  disclosure.open = true;
+  disclosure.handlers.toggle();
+  assert.deepEqual(body.children.map(child => child.textContent), [
+    "Main account · Debit · Page 1, row 2", sources[0].data.description,
+    "Other account · Credit · Page 2, row 4", sources[1].data.description
+  ]);
 });
 
 test("statement deletion is available only in Settings and older batches are reachable", () => {
