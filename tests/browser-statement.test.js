@@ -483,3 +483,47 @@ test("HDFC credit card leaves ambiguous or invalid optional bill details unavail
   });
   assert.deepEqual(result.statements[0].cardBill, { totalDueMinor: 135150, minimumDueMinor: null, dueDate: null });
 });
+
+function creditLimitPage(page, number) {
+  if (number !== 1) return;
+  page.items.push(
+    { x: 65, y: 274, text: "TOTAL CREDIT LIMIT", width: 60 },
+    { x: 71, y: 282, text: "(INCLUDING CASH)", width: 48 },
+    { x: 77, y: 302, text: "C", width: 4 },
+    { x: 81, y: 302, text: "1,50,000", width: 28 },
+    { x: 183, y: 279, text: "AVAILABLE CREDIT LIMIT", width: 73 },
+    { x: 203, y: 302, text: "C", width: 4 },
+    { x: 207, y: 302, text: "1,45,201.75", width: 40 }
+  );
+}
+
+test("HDFC reads each labelled credit limit in the bill header independently of transaction amounts", async () => {
+  const extracted = await convertCard({}, creditLimitPage);
+  assert.equal(validateStatementDocument(extracted).valid, true);
+  assert.equal(extracted.statements[0].cardBill.creditLimitMinor, 15000000);
+  assert.equal(extracted.statements[0].cardBill.availableCreditMinor, 14520175);
+
+  const partial = await convertCard({}, (page, number) => {
+    creditLimitPage(page, number);
+    if (number !== 1) return;
+    page.items.push({ x: 87, y: 305, text: "C 999", width: 21 });
+    page.items.find(item => item.text === "1,45,201.75").text = "-25.00";
+  });
+  assert.equal(validateStatementDocument(partial).valid, true);
+  assert.equal(partial.statements[0].cardBill.creditLimitMinor, undefined);
+  assert.equal(partial.statements[0].cardBill.availableCreditMinor, -2500);
+});
+
+test("card limit fields require safe minor units, a currency and a statement closing date", async () => {
+  const extracted = await convertCard({}, creditLimitPage);
+  for (const alter of [
+    section => { section.cardBill.creditLimitMinor = -1; },
+    section => { section.cardBill.availableCreditMinor = 9007199254740992; },
+    section => { section.account.currency = null; },
+    section => { section.period.end = null; }
+  ]) {
+    const changed = structuredClone(extracted);
+    alter(changed.statements[0]);
+    assert.equal(validateStatementDocument(changed).valid, false);
+  }
+});

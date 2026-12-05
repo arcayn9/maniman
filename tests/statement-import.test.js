@@ -1613,6 +1613,90 @@ test("re-reviewing a saved HDFC PDF adds the exact checkpoint to its original im
   assert.equal(app.call("accountBalance", "hdfc", undone), null);
 });
 
+test("repeat HDFC review adds confirmed limit fields to the original import and restores them from an encrypted backup", async () => {
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage.js");
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[1], { kind: "credit_card", institution: "HDFC Bank", openingBalance: null,
+    cards: [{ id: "synthetic-card-one", nickname: "Travel card", lastFour: "1234", retired: false },
+      { id: "synthetic-card-two", nickname: "Everyday card", lastFour: "5678", retired: false }] });
+  const { document, review } = syntheticCreditBill("synthetic-credit-limits", "2026-10-01", "2026-10-31", 1100000, 1200000,
+    [["2026-10-14", "debit", 100000, "October purchase"]]);
+  Object.assign(document.source, { documentFingerprint: "sha256:" + "c".repeat(64), converter: "maniman-browser-pdf" });
+  document.institution.name = review.institutionName = "HDFC Bank";
+  const [choice] = review.sections;
+  choice.useClosingBalance = false;
+  const first = app.call("buildStatementImportPlan", document, initial, review);
+  assert.equal(first.valid, true, first.errors.join(" "));
+  const [section] = document.statements;
+  section.cardBill.availableCreditMinor = 13800000;
+  const unconfirmed = app.call("buildStatementImportPlan", document, first.nextState, review);
+  assert.equal(unconfirmed.statementDetailsOnly, true);
+  assert.equal(app.call("latestConfirmedCreditField", unconfirmed.nextState.accounts[1], unconfirmed.nextState, "availableCreditMinor"), null);
+
+  choice.useCardLimits = true;
+  const partial = app.call("buildStatementImportPlan", document, unconfirmed.nextState, review);
+  assert.deepEqual(partial.nextState.importBatches[0].statements[0].confirmedCardLimits, ["availableCreditMinor"]);
+  assert.equal(partial.nextState.accounts[1].creditLimit, undefined);
+  section.cardBill.creditLimitMinor = 15000000;
+  const completed = app.call("buildStatementImportPlan", document, partial.nextState, review);
+  assert.equal(completed.valid, true, completed.errors.join(" "));
+  assert.equal(completed.statementDetailsOnly, true);
+  assert.equal(completed.nextState.importBatches.length, 1);
+  assert.equal(completed.nextState.importBatches[0].id, first.batch.id);
+  assert.deepEqual(completed.nextState.transactions, first.nextState.transactions);
+  assert.deepEqual(completed.nextState.statementObservations, first.nextState.statementObservations);
+  assert.deepEqual(completed.nextState.accounts[1].creditLimit, { amountMinor: 15000000, statementDate: "2026-10-31" });
+  assert.equal(completed.nextState.accounts[1].cards.length, 2);
+  assert.equal(app.call("accountBalance", "hdfc", completed.nextState), null);
+  assert.equal(app.call("buildStatementImportPlan", document, completed.nextState, review).noChanges, true);
+
+  const passphrase = "synthetic credit limit verification";
+  const encrypted = await createEnvelope(passphrase, completed.nextState);
+  const restored = await unlockEnvelope(encrypted.envelope, passphrase);
+  const prepared = app.call("prepareBackupState", restored.state);
+  assert.deepEqual(prepared.accounts[1].creditLimit, completed.nextState.accounts[1].creditLimit);
+  assert.deepEqual(app.call("latestConfirmedCreditField", prepared.accounts[1], prepared, "availableCreditMinor"),
+    { amountMinor: 13800000, date: "2026-10-31", conflict: false });
+  const undone = app.call("undoStatementImportBatch", prepared, first.batch.id);
+  assert.equal(undone.accounts[1].creditLimit.amountMinor, 15000000);
+  assert.equal(app.call("latestConfirmedCreditField", undone.accounts[1], undone, "availableCreditMinor"), null);
+});
+
+test("manual credit limits survive older and partial bills while issuer figures remain account-specific", () => {
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[0], { kind: "credit_card", creditLimit: { amountMinor: 2500000 } });
+  Object.assign(initial.accounts[1], { kind: "credit_card", institution: "HDFC Bank" });
+  const manual = app.call("buildCreditLimitEdit", initial.accounts[1], "150000.25", "INR");
+  assert.deepEqual(manual.account.creditLimit, { amountMinor: 15000025 });
+  assert.ok(app.call("buildCreditLimitEdit", manual.account, "1.234", "INR").error);
+  assert.ok(app.call("buildCreditLimitEdit", manual.account, "-1", "INR").error);
+  assert.equal(app.call("buildCreditLimitEdit", manual.account, "", "INR").account.creditLimit, undefined);
+  const fils = app.call("buildCreditLimitEdit", manual.account, "123.456", "KWD");
+  assert.equal(fils.account.creditLimit.amountMinor, 123456);
+  assert.match(app.call("formatCardMinor", 123456, "KWD"), /123\.456/);
+  initial.accounts[1] = manual.account;
+  const november = syntheticCreditBill("synthetic-november-limit", "2026-11-01", "2026-11-30", 1100000, 1200000,
+    [["2026-11-14", "debit", 100000, "November purchase"]]);
+  november.document.statements[0].cardBill.availableCreditMinor = 0;
+  Object.assign(november.review.sections[0], { useCardLimits: true, useClosingBalance: false });
+  const first = app.call("buildStatementImportPlan", november.document, initial, november.review);
+  assert.equal(first.valid, true, first.errors.join(" "));
+
+  const october = syntheticCreditBill("synthetic-october-limit", "2026-10-01", "2026-10-31", 1100000, 1200000,
+    [["2026-10-14", "debit", 100000, "October purchase"]]);
+  Object.assign(october.document.statements[0].cardBill, { creditLimitMinor: 12000000, availableCreditMinor: 10800000 });
+  Object.assign(october.review.sections[0], { useCardLimits: true, useClosingBalance: false });
+  const earlier = app.call("buildStatementImportPlan", october.document, first.nextState, october.review);
+  assert.equal(earlier.valid, true, earlier.errors.join(" "));
+  assert.deepEqual(earlier.nextState.accounts[1].creditLimit, manual.account.creditLimit);
+  assert.equal(earlier.nextState.accounts[0].creditLimit.amountMinor, 2500000);
+  assert.equal(app.call("latestConfirmedCreditField", earlier.nextState.accounts[0], earlier.nextState, "availableCreditMinor"), null);
+  assert.deepEqual(app.call("latestConfirmedCreditField", earlier.nextState.accounts[1], earlier.nextState, "availableCreditMinor"),
+    { amountMinor: 0, date: "2026-11-30", conflict: false });
+});
+
 test("same-ending cards on different credit accounts require selection and retired cards still match", () => {
   const app = harness();
   const initial = state();
