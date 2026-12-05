@@ -293,6 +293,30 @@ label.file-button:has(+ input:focus-visible) { outline: 3px solid var(--brand); 
 .toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
 .filter-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
 .filter-row .control { flex: 1 1 130px; width: auto; min-width: 0; max-width: 250px; }
+.search-picker { position: relative; display: block; min-width: 0; }
+.filter-row > .search-picker { flex: 1 1 130px; max-width: 250px; }
+.search-picker .search-picker-input { width: 100%; max-width: none; padding-inline-end: 32px; }
+.search-picker-chevron { position: absolute; inset-inline-end: 10px; top: 12px; pointer-events: none; color: var(--muted); }
+.search-picker-chevron .ui-icon { width: 16px; height: 16px; }
+.search-picker-menu {
+  position: absolute; z-index: 8; inset-inline: 0; top: calc(100% + 4px); max-height: min(250px, 42vh);
+  overflow: auto; overscroll-behavior: contain; border: 1px solid var(--line-strong);
+  border-radius: var(--radius-small); background: var(--surface); color: var(--ink);
+}
+.search-picker-menu [role="option"], .search-picker-empty { display: block; padding: 10px 12px; overflow-wrap: anywhere; }
+.search-picker-menu [role="option"] { cursor: pointer; }
+.search-picker-menu [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--surface-tint); }
+.search-picker-menu .search-picker-create { border-top: 1px solid var(--line); color: var(--brand); font-weight: 600; }
+.account-tools { justify-content: flex-start; }
+.account-entry { min-width: 0; }
+.account-entry + .account-entry { border-top: 1px solid var(--line); }
+.account-row-name { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 0;
+  border: 0; background: transparent; color: var(--ink); font-weight: 650; text-align: start; overflow-wrap: anywhere; }
+.account-row-name:hover { color: var(--brand); }
+.account-row-name .ui-icon { width: 15px; height: 15px; flex: none; }
+.account-row-name[aria-expanded="true"] .ui-icon { transform: rotate(180deg); }
+.account-detail { display: grid; gap: 14px; margin-bottom: 10px; padding: 12px 14px; border-radius: var(--radius-small); background: var(--surface-tint); }
+.account-detail .transaction-list { display: grid; gap: 8px; }
 .ledger-search-row { display: flex; align-items: center; gap: 8px; }
 .ledger-search-row input { flex: 1 1 auto; }
 .ledger-search-row input::-webkit-search-cancel-button { appearance: none; }
@@ -717,6 +741,8 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .balance-chart-swipe { display: inline; }
   .filter-row { width: 100%; }
   .filter-row .control { max-width: none; }
+  .filter-row > .search-picker { max-width: none; }
+  .search-picker-menu [role="option"] { min-height: 44px; }
   .ledger-search-row { flex-wrap: wrap; }
   .ledger-search-row input { flex-basis: 180px; }
   .filter-row .ledger-mobile-sort, .ledger-sort-label { display: block; }
@@ -724,6 +750,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .ledger-select-row span { display: inline; }
   .row-actions { justify-content: flex-start; }
   .transaction-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
+  .account-detail .transaction-tools { grid-template-columns: auto minmax(0, 1fr); }
   .transaction-tool { padding-inline: 5px; gap: 4px; overflow-wrap: anywhere; font-size: .875rem; }
   .transaction-tool-link { grid-column: 1 / -1; }
   .transfer-review-pair { flex-wrap: wrap; gap: 8px; }

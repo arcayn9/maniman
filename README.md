@@ -74,7 +74,7 @@ No cloud account is required for local use. The local server stores encrypted sn
 
 ## Bulk Transaction Imports
 
-Open **Statements → Import** to import multiple entries at once. For ordinary text, CSV or transaction-list JSON, choose the default account first. Use **Choose statement JSON** to open the account and period review for converter output. Restore whole-vault backups in **Settings → Data**.
+Open **Statements → Import** to import multiple entries at once. For ordinary text, CSV or transaction-list JSON, choose the default account first. Use **Choose statement JSON** to open the account and period review for converter output. Restore whole-vault backups in **Settings → Vault & sync → Restore backup**.
 
 For bank statements with a running balance column, keep `Statement balance` set to `Use latest balance as checkpoint`. Maniman will import the transactions and save the latest statement balance as a trusted checkpoint for that account.
 
@@ -148,7 +148,7 @@ Balances are now calculated from the latest trusted checkpoint when one exists:
 latest checkpoint balance + transactions after that checkpoint
 ```
 
-This prevents older imported transactions from accidentally changing today's real balance. New accounts create a starting checkpoint from the opening balance and date. You can also add a manual checkpoint from `Accounts -> Balance checkpoint`.
+This prevents older imported transactions from accidentally changing today's real balance. New accounts create a starting checkpoint from the opening balance and date. You can also add a manual checkpoint by opening its account row and choosing **Balance checkpoints**.
 
 ## Cloudflare hosting
 

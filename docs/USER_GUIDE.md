@@ -57,7 +57,7 @@ Record one transaction with an explicit type, account and category.
 2. Choose Expense, Income or Transfer. Enter a positive amount and the actual transaction date.
 3. Choose the account. For a transfer, choose different From and To accounts; otherwise choose the transaction category.
 4. Enter a description. Optionally add comma-separated tags and a note. Blank tags allow keyword-based automatic tags.
-5. Select the plus icon to add the transaction. Check the ledger and the relevant month's Overview.
+5. Select Add transaction. Check the ledger and the relevant month's Overview.
 
 Use Transfer for movement between your own accounts, including card repayments and transfers into an investment account you track. A third-party refund or borrowed money is not automatically the same economic event as salary; review its type and category yourself.
 
@@ -86,16 +86,16 @@ Find transactions by month, search terms and filters.
 1. Open Transactions and choose a month in Period, or choose All history in the ledger. Search by description, category, note or tag.
 2. Combine the type, account and tag filters. Choose No tags to find untagged transactions. Selecting an account includes both sides of its transfers.
 3. Sort using the Date or Amount header, or the sort menu on a phone. Use the page controls to see more matches.
-4. Select the pencil to open the editor directly above the entry. Select the disk to save or Cancel to close it. The same editor opens in Overview and Insights.
+4. Select the pencil to open the editor directly above the entry. Select Save changes or Cancel to close it. The same editor opens in Overview and Insights.
 5. Select the trash icon, read the warning and confirm to remove an individual entry.
 
 Clear search removes your search text and keeps the selected filters. Reset filters returns to the selected month and clears the type, account and tag filters while keeping your search and sort.
 
-Filter the ledger and choose Bulk edit to change categories, apply tags, or convert expenses and income to transfers. Search tags by name or create one from the search field. For transfer conversions, the chosen account receives expenses and sends income. Preview the selected rows before applying. Undo last bulk edit preserves later individual changes.
+Filter the ledger and choose Bulk edit to change categories, apply tags, or convert expenses and income to transfers. Use the Add tag picker to search tags or create a new one. For transfer conversions, the chosen account receives expenses and sends income. Preview the selected rows before applying. Undo last bulk edit preserves later individual changes.
 
 When editing an existing transfer, use Create account under To account to add a receiver. Maniman saves the new account with your edited transaction.
 
-Open Manage tags to create or edit a tag, preview matching transactions, and add or remove the tag on selected rows. Clear search resets the preview and selection while keeping your chosen tag. Use Undo last bulk tag edit to reverse the most recent tag change. Clearing Tags in the transaction editor removes all tags from that entry.
+Open Manage tags and use Choose or create a tag. Preview matching transactions and add or remove the tag on selected rows. Clear search resets the preview and selection while keeping your chosen tag. Use Undo last bulk tag edit to reverse the most recent tag change. Clearing Tags in the transaction editor removes all tags from that entry.
 
 ## Convert a PDF statement locally
 
@@ -181,28 +181,28 @@ date,description,amount,type,account,category
 2026-11-02,Coffee,-120,expense,Main account,Food
 ```
 
-This path imports directly without the staged statement review. Ambiguous bank-CSV dates are day/month/year; debit/credit columns become expense/income and need manual exceptions. Basic duplicate detection may skip identical entries; use reviewed statement JSON when equal-looking genuine payments need distinct evidence. Files are limited to 20 MB. Whole-vault backup files belong in Settings → Import JSON.
+This path imports directly without the staged statement review. Ambiguous bank-CSV dates are day/month/year; debit/credit columns become expense/income and need manual exceptions. Basic duplicate detection may skip identical entries; use reviewed statement JSON when equal-looking genuine payments need distinct evidence. Files are limited to 20 MB. Whole-vault backup files belong in Settings → Vault & sync → Restore backup.
 
 ## Add bank, card, cash, wallet and asset accounts
 
 Add the accounts you track and enter a balance when you know it.
 
 1. Open Accounts → Add account and enter a recognizable name such as ICICI Savings, HDFC Card, Cash or Pluxee.
-2. Choose the matching account category. Savings, card, cash and wallet categories are payment accounts; investment categories are assets.
+2. Choose the matching account type. Savings, card, cash and wallet categories are payment accounts; investment categories are assets.
 3. Leave Opening balance blank if unknown, or enter the value, date and whether it is before or after that day’s transactions. Enter zero only for a known zero balance.
-4. Choose a color and select the plus icon. In Balances, use the pencil to edit an account’s name, category or color. Use Balance checkpoint for balance changes.
+4. Choose a color and select Add account. In Balances, use the pencil to edit an account. Open its row and select Balance checkpoints to record a known balance.
 5. To remove an unused account, select its trash icon. At least one account must remain; accounts referenced by transactions or bills cannot be deleted until those references are moved or removed.
 
 Use a negative opening balance for an amount you owe on a credit card; purchases make it more negative and repayments increase it toward zero. For an eligible bank account, you can enter a bank account number when adding the account or update it from the account row. The vault stores the full number encrypted and displays the last four digits. Enter bank account numbers only. During statement review, a full number can suggest the other account. A matched masked ending can suggest an account for individual review. Transfer groups let you confirm selected links together when the opposite entry has the same date, amount, currency and reference. A confirmed link records both sides together. The sending account shows Transfer Debit and the receiving account shows Transfer Credit. An alias/funding-relationship management screen is a future feature, so use recognizable names today.
 
-## Create or edit an account category
+## Create or edit an account type
 
 Group additional account types as payment accounts or assets.
 
-1. Open Accounts → Add account category.
+1. Open Accounts → Account types.
 2. Enter a unique category name, such as PPF or an additional wallet type.
 3. Choose Payment or Asset and a color.
-4. Select the plus icon, then choose the new category when adding an account. Open Edit account categories to update a category already in use.
+4. Select Add account type, then choose it when adding an account. Open Edit account types to update one already in use.
 
 An account category groups balances. A transaction category describes what a payment was for; create those separately in Settings.
 
@@ -213,7 +213,7 @@ Keep self-transfers and credit-card repayments out of income/spending totals.
 1. Create both owned accounts in Accounts before recording the transfer.
 2. Open Transfer funds, choose different From and To accounts, and enter a positive amount and the actual date.
 3. Enter a description and select Record transfer. For a credit-card repayment, From is the bank account and To is the credit-card account.
-4. Check Account activity on both accounts. The source decreases and the destination increases, while income and spending exclude the transfer.
+4. Open each account row and check Activity. The source decreases and the destination increases, while income and spending exclude the transfer.
 5. If both sides appear in statements, link their evidence to the same transfer during reviewed import instead of creating a separate expense and income.
 
 An ATM withdrawal into a Cash account and movement into your tracked investment account can be transfers. Transfers do not represent investment performance. Money sent to another person is not automatically an owned-account transfer.
@@ -223,9 +223,9 @@ An ATM withdrawal into a Cash account and movement into your tracked investment 
 Anchor balances without letting older history change a newer known balance.
 
 1. Compare the account's activity against a balance you trust, such as a statement closing balance. Check for missing transactions or duplicates first.
-2. Open Accounts → Balance checkpoint and choose the account, balance and date.
-3. Choose Before this date for a start-of-day balance or After this date for an end-of-day balance. Add a note explaining the source.
-4. Select the disk icon. The latest checkpoint anchors the balance; later relevant transactions are applied after that anchor.
+2. Open the account row in Accounts, select Balance checkpoints, and enter the balance and date.
+3. Choose From start of this date for a start-of-day balance or After this date for an end-of-day balance. Add a note explaining the source.
+4. Select Save checkpoint. The latest checkpoint anchors the balance; later relevant transactions are applied after that anchor.
 5. To remove the latest removable checkpoint, use the minus-circle action beside the account. Account-creation starting checkpoints do not show that removal action.
 
 A checkpoint sets a balance anchor; it does not create income or spending. Imported historical transactions still appear in reports. A start-of-day checkpoint includes movements on that date in the calculated balance. An end-of-day checkpoint only adds later movements. A statement cannot replace a newer or conflicting current checkpoint. Confirm credit-card sign conventions before using statement checkpoints.
@@ -300,9 +300,9 @@ This is a manually configured bill schedule, not automatic recurrence detection 
 
 Customize payment grouping and reusable keyword tags.
 
-1. Open Settings → Transaction categories. Choose Expense or Income, enter a unique category name, optional comma-separated keywords and a color, then select plus.
+1. Open Settings → Categories & tags, then open Add category. Choose Expense or Income, enter a unique name, optional keywords and a color, then select Add category.
 2. Choose your category when adding or editing a transaction. Quick text entry can suggest categories from recognized keywords.
-3. Open Settings → Tags. Enter a tag name, comma-separated automatic keywords and a color, then select plus.
+3. In Settings → Categories & tags, open Add tag. Enter a name, optional automatic keywords and a color, then select Add tag.
 4. Leave a manual entry's Tags field blank for automatic keyword tags, or enter an explicit comma-separated list. Edit existing transactions to apply any desired changes.
 5. Use Edit transaction categories or Edit tags in Settings to update saved definitions. Rename changes linked entries and category references. Default and in-use transaction categories keep their current type.
 
@@ -337,7 +337,7 @@ There is no implemented in-app passphrase-change or recovery-key-rotation screen
 Migrate a supported legacy backup into encrypted storage.
 
 1. Export an encrypted backup of your current vault first.
-2. Open Settings → Import JSON, or Restore backup / import JSON in the Vault/App menu, and choose the older app-state JSON file.
+2. Open Settings → Vault & sync → Restore backup, or Restore backup / import JSON in the Vault/App menu, and choose the older app-state JSON file.
 3. Read the replacement confirmation. A whole-app backup replaces current state; it is different from adding statement rows.
 4. Confirm only when you intend that replacement. Unsupported or inconsistent single-currency backups are rejected before replacement.
 5. Verify balances, categories and recent entries, then export a new encrypted backup. Retain the old file until verification is complete.
@@ -348,10 +348,10 @@ Selecting versioned statement JSON here routes to statement review instead. Olde
 
 Use configured hosting while keeping vault credentials separate.
 
-1. On a configured host, sign in before vault unlock, or choose Create a new account. Enter an account password of at least 6 characters for registration. Follow confirmation if required; Resend confirmation email is available on the sign-in screen and in Settings → Cloud sync.
+1. On a configured host, sign in before vault unlock, or choose Create a new account. Enter an account password of at least 6 characters for registration. Follow confirmation if required; Resend confirmation email is available on the sign-in screen and in Settings → Vault & sync → Cloud sync.
 2. Unlock the account vault with its vault passphrase or recovery key. On your phone and laptop, use the same account and the same vault secret. Account password and vault passphrase serve different purposes.
 3. If your account has no encrypted vault yet, create one or explicitly choose the existing local-only vault on this browser. For older cloud records, the local vault’s key can protect those records without merging the two datasets. The original local copy is retained.
-4. Use Settings → Cloud sync → Sync now and check the reported status before changing devices. If the cloud copy has all your changes, open Resolve cloud conflict on the other device, enter the cloud vault passphrase or recovery key, and confirm Use cloud copy on this device. Export previous device copy retrieves the encrypted backup of the replaced vault.
+4. Use Settings → Vault & sync → Cloud sync → Sync now and check the reported status before changing devices. If the cloud copy has all your changes, open Resolve cloud conflict on the other device, enter the cloud vault passphrase or recovery key, and confirm Use cloud copy on this device. Export previous device copy retrieves the encrypted backup of the replaced vault.
 5. Local-only use remains available without an account. Choose Change account on the vault screen to return to cloud sign-in, or sign in through Settings after unlocking. Use Sign out to leave the cloud account.
 
 Registration acceptance is not proof of email delivery. If account credentials are rejected, use the account password, not the vault passphrase. A stale session returns to sign-in without deleting encrypted data. If cloud reads fail on a new device, reconnect and use Retry opening workspace rather than creating a competing vault.
@@ -363,7 +363,7 @@ Only encrypted financial snapshots sync. Account identity, authentication tokens
 Understand these replacement actions before confirming.
 
 1. Export and verify an encrypted backup of any records you want to keep.
-2. Open Settings → Data. Choose Start fresh for blank transactions, budgets, bills and goals, or Restore starter data for synthetic example records.
+2. Open Settings → Vault & sync. Choose Start fresh for blank transactions, budgets, bills and goals, or Restore starter data for synthetic example records.
 3. Read the replacement confirmation and continue only if this is the intended vault.
 4. Check Overview and Accounts afterward. If sync is active, the replacement is an ordinary state change and can be sent to the active server/cloud account.
 
