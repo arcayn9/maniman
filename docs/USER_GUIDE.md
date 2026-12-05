@@ -208,6 +208,8 @@ Keep one balance for cards that share a bill.
 
 The saved card record uses the nickname and ending in the encrypted vault. Retired cards remain available for historical statements. When several cards match the same ending, confirm the account and card. Deleting an import removes its statement evidence and retains the saved account and cards.
 
+In Cards & billing, choose Set credit limit or Edit credit limit. Cards on the account share this limit. During HDFC statement review, confirm that the reported credit figures cover the full account. A newer verified total can update the saved limit, and issuer-reported available credit appears with its statement date. Choose the same PDF again to add verified credit figures to an earlier import.
+
 ## Create or edit an account type
 
 Group additional account types as payment accounts or assets.

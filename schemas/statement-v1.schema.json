@@ -116,7 +116,9 @@
       "properties": {
         "totalDueMinor": { "anyOf": [{ "$ref": "#/$defs/minorUnits" }, { "type": "null" }] },
         "minimumDueMinor": { "anyOf": [{ "$ref": "#/$defs/minorUnits", "minimum": 0 }, { "type": "null" }] },
-        "dueDate": { "$ref": "#/$defs/nullableDate" }
+        "dueDate": { "$ref": "#/$defs/nullableDate" },
+        "creditLimitMinor": { "anyOf": [{ "$ref": "#/$defs/minorUnits", "minimum": 0 }, { "type": "null" }] },
+        "availableCreditMinor": { "anyOf": [{ "$ref": "#/$defs/minorUnits" }, { "type": "null" }] }
       }
     },
     "excludedRow": {

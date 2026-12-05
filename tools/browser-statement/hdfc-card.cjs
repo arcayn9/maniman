@@ -69,6 +69,22 @@ function readBillFields(items, periodEnd) {
   return { totalDueMinor, minimumDueMinor, dueDate };
 }
 
+function readCreditLimit(items, labelText) {
+  const labels = items.filter(item => item.text.toUpperCase() === labelText);
+  if (labels.length !== 1) return null;
+  const [label] = labels;
+  const values = lines(items.filter(item => item.y - label.y >= 16 && item.y - label.y <= 32
+    && item.x >= label.x - 2 && item.x + item.width <= label.x + label.width + 12));
+  const parsed = values.length === 1 && /^(?:C|₹|INR|Rs\.?)\s*([+-]?\d[\d,]*(?:\.\d{2})?)$/i.exec(values[0].text);
+  if (!parsed) return null;
+  try {
+    return minor(parsed[1], "INR");
+  } catch (error) {
+    if (!(error instanceof LayoutError)) throw error;
+    return null;
+  }
+}
+
 function tableHeaders(page) {
   const headers = [];
   for (const section of page.items.filter(item => sectionLabel.test(item.text))) {
@@ -117,6 +133,8 @@ class HdfcCardReader {
       this.account = card[1];
       this.summary = identifySummary(metadata, text);
       this.billFields = readBillFields(metadata, end);
+      this.creditLimitMinor = readCreditLimit(metadata, "TOTAL CREDIT LIMIT");
+      this.availableCreditMinor = readCreditLimit(metadata, "AVAILABLE CREDIT LIMIT");
     }
     const anchors = page.items.filter(item => datePrefix.test(item.text));
     const parsed = new Set();
@@ -241,7 +259,9 @@ class HdfcCardReader {
       message: balanceIssue });
     const cardBill = {
       totalDueMinor, dueDate,
-      minimumDueMinor: totalDueMinor !== null && minimumDueMinor > Math.max(0, totalDueMinor) ? null : minimumDueMinor
+      minimumDueMinor: totalDueMinor !== null && minimumDueMinor > Math.max(0, totalDueMinor) ? null : minimumDueMinor,
+      ...(this.creditLimitMinor != null && this.creditLimitMinor >= 0 ? { creditLimitMinor: this.creditLimitMinor } : {}),
+      ...(this.availableCreditMinor != null ? { availableCreditMinor: this.availableCreditMinor } : {})
     };
     return { ...this.period, account: this.account, institution: "HDFC Bank", accountKind: "credit_card", currency: "INR",
       opening, closing, rounding, rows: this.rows, issues, cardBill };

@@ -69,6 +69,8 @@ Opening plus movements must equal closing when the extraction is complete, no ro
 
 Credit-card sections may include a `cardBill` object with `totalDueMinor`, `minimumDueMinor` and `dueDate`. These fields come from the printed bill. Omit unavailable values or use `null`. The amounts use the account currency’s minor units. A minimum due is nonnegative. The due date uses YYYY-MM-DD. A printed total can be available even when the opening, movement and closing amounts do not reconcile. A credit balance checkpoint requires reconciled amounts and confirmation that the bill covers the full credit account.
 
+The HDFC credit card reader can also provide `cardBill.creditLimitMinor` and `cardBill.availableCreditMinor` from the respective printed labels. These use the section’s currency and statement period end as the reporting date. The total limit is nonnegative and available credit is signed. Omit fields that are missing or ambiguous. The user confirms whether the reported figures cover the full credit account during review.
+
 The selectable-text HDFC credit card profile can include `balances.rounding: "nearest_rupee"` on a positive-liability INR statement. The reader requires the two printed amounts due to agree and verifies extracted credits and debits against their respective printed totals. The exact closing liability must reconcile to the paise, and its unique nearest whole rupee must equal the printed `cardBill.totalDueMinor`. Half-rupee ties require review. `balances.closing.amountMinor` contains the exact closing liability used for an approved checkpoint.
 
 ## Validation API and limits

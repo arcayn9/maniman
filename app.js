@@ -221,7 +221,7 @@ function setDisplayCurrency(currency) {
   try { window.ManimanStatement.currencyExponent(currency); }
   catch (_) { showToast("Choose a supported vault currency."); return false; }
   const previous = state.settings.currency;
-  const hasMoney = state.transactions.length || state.accounts.some((account) => Number(account.openingBalance || 0) !== 0 || (account.balanceCheckpoints || []).length)
+  const hasMoney = state.transactions.length || state.accounts.some((account) => Number(account.openingBalance || 0) !== 0 || (account.balanceCheckpoints || []).length || account.creditLimit)
     || state.budgets.length || state.goals.length || state.bills.length || (state.statementObservations || []).length || (state.importBatches || []).length
     || (state.savedReports || []).length;
   if (currency !== previous && hasMoney) {
@@ -309,6 +309,7 @@ function validateBackupState(value) {
     colors(account, path);
     list(account.balanceCheckpoints, `${path}.balanceCheckpoints`, checkpoint);
     if (account.cards !== undefined && !isCreditAccount(account)) fail(`${path}.cards`);
+    if (account.creditLimit !== undefined && (!isCreditAccount(account) || !validSavedCreditLimit(account.creditLimit))) fail(`${path}.creditLimit`);
     list(account.cards, `${path}.cards`, (card, at) => {
       if (!record(card) || !token(card.id) || cardIds.has(card.id) || !validCreditCardDetails(card) ||
           typeof card.retired !== "boolean") return fail(at);
@@ -460,6 +461,12 @@ function validateBackupState(value) {
       if (section.cardBill !== undefined && (section.account?.kind !== "credit_card" ||
           !window.ManimanStatement.validCardBill(section.cardBill, section.originalPeriod?.end || section.period?.end))) fail(`${at}.cardBill`);
       if (section.cardBalanceScope !== undefined && !["statement", "account"].includes(section.cardBalanceScope)) fail(`${at}.cardBalanceScope`);
+      const confirmedLimits = section.confirmedCardLimits;
+      if (confirmedLimits !== undefined && (!Array.isArray(confirmedLimits) || !confirmedLimits.length ||
+          new Set(confirmedLimits).size !== confirmedLimits.length ||
+          !confirmedLimits.every(field => ["creditLimitMinor", "availableCreditMinor"].includes(field) && section.cardBill?.[field] != null) ||
+          section.account?.kind !== "credit_card" || !date(section.originalPeriod?.end) ||
+          section.account.currency !== (value.settings?.currency || "USD"))) fail(`${at}.confirmedCardLimits`);
     }, false);
   });
   if (!errors.length) errors.push(...currencyPolicyErrors(value));
@@ -992,6 +999,11 @@ function validCreditCardDetails({ nickname, lastFour }) {
     typeof lastFour === "string" && /^[0-9]{4}$/.test(lastFour);
 }
 
+function validSavedCreditLimit(limit) {
+  return limit && Number.isSafeInteger(limit.amountMinor) && limit.amountMinor >= 0
+    && (limit.statementDate === undefined || isCalendarDate(limit.statementDate));
+}
+
 function creditCardLabel(card) {
   return `${card.nickname} · Ending in ${card.lastFour}${card.retired ? " · Retired" : ""}`;
 }
@@ -1031,6 +1043,10 @@ function normalizeAccounts(accounts, accountCategories) {
     if (isCreditAccount(normalizedAccount) && Array.isArray(account.cards)) {
       normalizedAccount.cards = account.cards.filter(card => card && validCreditCardDetails(card))
         .map(({ id, nickname, lastFour, retired }) => ({ id: id || uid("card"), nickname: nickname.trim(), lastFour, retired: retired === true }));
+    }
+    if (isCreditAccount(normalizedAccount) && validSavedCreditLimit(account.creditLimit)) {
+      normalizedAccount.creditLimit = { amountMinor: account.creditLimit.amountMinor };
+      if (account.creditLimit.statementDate) normalizedAccount.creditLimit.statementDate = account.creditLimit.statementDate;
     }
     return normalizedAccount;
   });
@@ -3543,6 +3559,7 @@ function buildMetadataEdit(ledger, collection, id, values) {
     const account = { ...existing, name, color, categoryId: values.categoryId };
     if (!ledger.accountCategories.some(item => item.id === account.categoryId)) return { error: "Choose an account category." };
     if (account.bankAccountNumber && !isBankAccount(account)) return { error: "Choose a bank category to retain the saved account number." };
+    if (account.creditLimit && !isCreditAccount(account)) return { error: "Choose a credit account category to retain the saved limit." };
     return { next: { ...ledger, accounts: ledger.accounts.map(item => item.id === id ? account : item) } };
   }
   if (collection === "accountCategories") {
@@ -4621,6 +4638,35 @@ function bindCreditCardEditors() {
       if (state === next) document.querySelector("[data-credit-cards-heading]")?.focus({ preventScroll: true });
     });
   });
+  document.querySelector("[data-credit-limit-form]")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const account = findAccount(form.dataset.creditAccount);
+    if (!isCreditAccount(account)) return showToast("Select a credit account.");
+    const result = buildCreditLimitEdit(account, form.elements.creditLimit.value, account.currency || state.settings.currency);
+    if (result.error) return showToast(result.error);
+    if (!result.account.creditLimit && account.creditLimit &&
+        !confirmDestructiveAction("Clear credit limit?", "This removes the saved limit for this credit account.")) return;
+    const next = { ...state, accounts: state.accounts.map(item => item.id === account.id ? result.account : item) };
+    await saveAccountChange(next, result.account.creditLimit ? "Credit limit saved." : "Credit limit cleared.");
+    if (state === next) document.querySelector("[data-credit-limit-editor] summary")?.focus({ preventScroll: true });
+  });
+}
+
+function buildCreditLimitEdit(account, raw, currency) {
+  const updated = { ...account };
+  const input = raw.trim();
+  if (!input) {
+    delete updated.creditLimit;
+    return { account: updated };
+  }
+  const digits = window.ManimanStatement.currencyExponent(currency);
+  const amount = /^(\d+)(?:\.(\d+))?$/.exec(input);
+  if (!amount || (amount[2]?.length || 0) > digits) return { error: "Enter a nonnegative amount in " + currency + " with valid decimal places." };
+  const amountMinor = Number(amount[1] + (amount[2] || "").padEnd(digits, "0"));
+  if (!Number.isSafeInteger(amountMinor)) return { error: "The credit limit exceeds the supported range." };
+  if (account.creditLimit?.amountMinor !== amountMinor) updated.creditLimit = { amountMinor };
+  return { account: updated };
 }
 
 function saveAccountChange(next, message) {
@@ -5167,10 +5213,62 @@ function latestCreditBill(account, ledger) {
   return { ...latest, conflict };
 }
 
+function hasCardLimits(bill) {
+  return bill?.creditLimitMinor != null || bill?.availableCreditMinor != null;
+}
+
+function latestConfirmedCreditField(account, ledger, field) {
+  if (!account) return null;
+  const currency = account.currency || ledger.settings.currency;
+  let latest = null;
+  for (const batch of ledger.importBatches || []) {
+    for (const section of batch.statements || []) {
+      const date = section.originalPeriod?.end;
+      const amountMinor = section.cardBill?.[field];
+      if (section.accountId !== account.id || !section.confirmedCardLimits?.includes(field) || section.account.currency !== currency
+          || !isCalendarDate(date) || amountMinor == null) continue;
+      if (!latest || date > latest.date) latest = { date, amountMinor, conflict: false };
+      else if (date === latest.date && amountMinor !== latest.amountMinor) latest.conflict = true;
+    }
+  }
+  return latest;
+}
+
+function canAdoptStatementCreditLimit(account, ledger, bill, date) {
+  return bill.creditLimitMinor != null && isCalendarDate(date)
+    && date > (account?.creditLimit?.statementDate || "")
+    && date > (latestConfirmedCreditField(account, ledger, "creditLimitMinor")?.date || "")
+    && (!account?.creditLimit || date >= (latestCreditBill(account, ledger)?.end || ""));
+}
+
+function formatCardMinor(amountMinor, currency) {
+  const factor = 10 ** window.ManimanStatement.currencyExponent(currency);
+  return new Intl.NumberFormat(currency === "INR" ? "en-IN" : undefined, { style: "currency", currency })
+    .format(amountMinor / factor);
+}
+
+function renderCreditLimitEditor(account, currency) {
+  const savedMinor = account.creditLimit?.amountMinor;
+  const digits = window.ManimanStatement.currencyExponent(currency);
+  const amount = savedMinor == null ? "" : String(savedMinor).padStart(digits + 1, "0");
+  const input = amount && digits ? amount.slice(0, -digits) + "." + amount.slice(-digits) : amount;
+  return `<details class="format-help" data-credit-limit-editor>
+    <summary>${savedMinor == null ? "Set credit limit" : "Edit credit limit"}</summary>
+    <form class="form-grid credit-card-editor" data-credit-limit-form data-credit-account="${escapeHtml(account.id)}">
+      <label class="field span-12"><span class="field-label">Credit limit (${escapeHtml(currency)})</span>
+        <input class="control" name="creditLimit" inputmode="decimal" maxlength="24" aria-describedby="credit-limit-help" value="${input}">
+      </label>
+      <p class="muted span-12" id="credit-limit-help">Shared by cards on this account. Leave blank to clear.</p>
+      <div class="row-actions span-12"><button class="button" type="submit">Save credit limit</button></div>
+    </form>
+  </details>`;
+}
+
 function renderCreditBilling(account, checkpoint, summary) {
   const bill = latestCreditBill(account, state);
-  const formatMinor = value => value == null ? "Unavailable" :
-    formatMoney(value / 10 ** window.ManimanStatement.currencyExponent(account.currency || state.settings.currency));
+  const currency = account.currency || state.settings.currency;
+  const available = latestConfirmedCreditField(account, state, "availableCreditMinor");
+  const formatMinor = value => value == null ? "Unavailable" : formatCardMinor(value, currency);
   const payments = bill && !bill.conflict ? creditActivityAfterCheckpoint(account, state, {
     date: bill.end, position: "end", importBatchId: bill.batchId
   }, summary.evidence).movements.filter(({ tx, amount }) => tx.type === "transfer" && amount > 0)
@@ -5193,6 +5291,12 @@ function renderCreditBilling(account, checkpoint, summary) {
           <div><dt>Payments and other credits</dt><dd>${formatMoney(credits)}</dd></div>
         </dl>
       </details>`}
+      <dl>
+        <div><dt>Credit limit</dt><dd>${account.creditLimit ? formatMinor(account.creditLimit.amountMinor) : "Unset"}</dd></div>
+        <div><dt>Available credit</dt><dd>${available && !available.conflict ? formatMinor(available.amountMinor) : "Unavailable"}
+          ${available ? `<br><small class="muted">${available.conflict ? "Statements disagree for" : "Issuer reported ·"} ${formatDate(available.date)}</small>` : ""}</dd></div>
+      </dl>
+      ${renderCreditLimitEditor(account, currency)}
     </section>
     <section aria-label="Last confirmed bill">
       <h3 class="card-title">Last confirmed bill</h3>
@@ -5794,6 +5898,7 @@ function stageStatementImport(value, options = {}) {
         cardAmbiguous: placement.cardAmbiguous,
         newAccountName: "",
         useClosingBalance: false,
+        useCardLimits: false,
         newAccountKind: section.account.kind || "savings",
         periodStart: placement.prior?.period.start || section.period?.start || "",
         periodEnd: placement.prior?.period.end || section.period?.end || "",
@@ -6461,10 +6566,12 @@ function isCreditStatement(section) {
 
 function creditBillFromStatement(section) {
   if (!isCreditStatement(section)) return null;
-  const { totalDueMinor, minimumDueMinor, dueDate } = section.cardBill || {};
+  const { totalDueMinor, minimumDueMinor, dueDate, creditLimitMinor, availableCreditMinor } = section.cardBill || {};
   const verifiedTotal = section.balances?.signConvention === "positive_liability_balance"
     && window.ManimanStatement.verifiedCardClosing(section) ? section.balances.closing.amountMinor : null;
   const bill = { totalDueMinor: totalDueMinor ?? verifiedTotal, minimumDueMinor: minimumDueMinor ?? null, dueDate: dueDate ?? null };
+  if (creditLimitMinor != null) bill.creditLimitMinor = creditLimitMinor;
+  if (availableCreditMinor != null) bill.availableCreditMinor = availableCreditMinor;
   return Object.values(bill).some(value => value !== null) ? bill : null;
 }
 
@@ -6491,6 +6598,22 @@ function balanceSourceLabel(checkpoint) {
   if (!checkpoint) return "Opening balance";
   return checkpoint.source === "bank_statement" ? "Reviewed statement" :
     checkpoint.source === "account_created" ? "Account opening" : "Manual checkpoint";
+}
+
+function renderStatementCreditLimits(section, config, account, index, bill) {
+  if (!hasCardLimits(bill)) return "";
+  const currency = section.account.currency;
+  const date = section.period.end;
+  const fields = [
+    bill.creditLimitMinor == null ? "" : "Credit limit " + formatCardMinor(bill.creditLimitMinor, currency),
+    bill.availableCreditMinor == null ? "" : "Available credit " + formatCardMinor(bill.availableCreditMinor, currency)
+  ].filter(Boolean);
+  const canAdopt = canAdoptStatementCreditLimit(account, state, bill, date);
+  return `<p><strong>Issuer credit figures</strong> · ${escapeHtml(formatDate(date) + " · " + fields.join(" · "))}</p>
+    ${!canAdopt && bill.creditLimitMinor != null && bill.creditLimitMinor !== account?.creditLimit?.amountMinor ?
+      '<p class="muted">Credit limit updates require newer statement evidence.</p>' : ""}
+    <label class="statement-review-check"><input type="checkbox" data-statement-card-limits="${index}" ${config.useCardLimits ? "checked" : ""}>
+      These credit figures cover the full credit account.${canAdopt ? " Save the reported credit limit." : ""}</label>`;
 }
 
 function renderStatementBalanceChoice(section, config, index) {
@@ -6526,6 +6649,7 @@ function renderStatementBalanceChoice(section, config, index) {
         : decision === "matching" ? "Confirm this statement supports the current checkpoint" : "Use this closing balance as a checkpoint"}</label>`
         : `<p class="muted">${decision === "matching" ? "Matches the current checkpoint." : "The current checkpoint takes precedence over this closing balance."}</p>`}`
       : `<p class="muted">${escapeHtml(unavailableReason)}</p>`}
+    ${card && compatible && sameKind ? renderStatementCreditLimits(section, config, account, index, bill) : ""}
   </div>`;
 }
 
@@ -7181,6 +7305,7 @@ function bindStatementImportEvents() {
     delete section.cardNickname;
     delete section.replaceCardId;
     section.useClosingBalance = false;
+    section.useCardLimits = false;
     section.rows.forEach(row => { row.toAccountId = ""; row.linkTransactionId = ""; row.bankTransferLink = ""; row.keepSeparate = false; });
     pending.reviewed = false;
     renderStatementReviewKeepingFocus(input);
@@ -7314,6 +7439,10 @@ function bindStatementImportEvents() {
   document.querySelector("#statementReviewed")?.addEventListener("change", (event) => { pending.reviewed = event.target.checked; });
   document.querySelectorAll("[data-statement-checkpoint]").forEach(input => input.addEventListener("change", () => {
     pending.sections[Number(input.dataset.statementCheckpoint)].useClosingBalance = input.checked;
+    invalidateStatementReview(pending);
+  }));
+  document.querySelectorAll("[data-statement-card-limits]").forEach(input => input.addEventListener("change", () => {
+    pending.sections[Number(input.dataset.statementCardLimits)].useCardLimits = input.checked;
     invalidateStatementReview(pending);
   }));
   document.querySelector("#statementCommitBtn")?.addEventListener("click", commitPendingStatementImport);
@@ -7522,6 +7651,19 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
             (alreadyCovered.cardBill ||= {})[key] = value;
             updatedExistingCoverage = true;
           }
+        }
+      }
+      if (config.useCardLimits && hasCardLimits(bill)) {
+        const date = section.period.end;
+        if (canAdoptStatementCreditLimit(account, next, bill, date)) {
+          account.creditLimit = { amountMinor: bill.creditLimitMinor, statementDate: date };
+          if (alreadyCovered) updatedExistingCoverage = true;
+        }
+        const fields = ["creditLimitMinor", "availableCreditMinor"].filter(field => bill[field] != null);
+        coverage.confirmedCardLimits = fields;
+        if (alreadyCovered && fields.some(field => !alreadyCovered.confirmedCardLimits?.includes(field))) {
+          alreadyCovered.confirmedCardLimits = [...new Set([...(alreadyCovered.confirmedCardLimits || []), ...fields])];
+          updatedExistingCoverage = true;
         }
       }
     }
