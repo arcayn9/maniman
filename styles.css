@@ -527,6 +527,17 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .narration-details dt { font-weight: 600; }
 .narration-details dd { margin: 0; }
 .narration-details small { display: block; color: var(--muted); }
+.original-statement-description summary { min-height: 44px; padding: 10px 0; color: var(--brand); font-weight: 600; }
+.original-statement-description-body {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border-radius: var(--radius-small);
+  background: var(--surface-tint);
+}
+.original-statement-description-body p { margin: 0; }
+.original-statement-description-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.original-statement-description-text + .muted { margin-top: 6px; }
 .narration-confirm { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
 .narration-confirm input { width: 18px; height: 18px; margin: 0; }
 .statement-removal-dialog { width: min(42rem, calc(100% - 24px)); max-height: calc(100% - 24px); padding: clamp(16px, 4vw, 24px); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); color: var(--ink); overflow-wrap: anywhere; }

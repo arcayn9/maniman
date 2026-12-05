@@ -142,7 +142,7 @@ Count a financial event once while retaining its source evidence.
 
 When you reopen the same PDF with a different Maniman converter, the review compares the extracted rows with the saved source. Matching rows show Already imported. A difference blocks the repeat import.
 
-A new transaction starts with a masked copy of its statement narration as the editable description. The original narration remains inside the encrypted source evidence. Expand Narration details to inspect extracted fields. Linking preserves the existing transaction description.
+A new transaction starts with a masked copy of its statement narration as the editable description. Expand Original statement description in a review row or when editing a saved transaction to see its read-only source. A linked transfer can show both statement entries. Expand Narration details to inspect extracted fields. Linking preserves the existing transaction description.
 
 Groups are review suggestions. Staged choices stay with their rows when you turn grouping off. Each source row is still imported individually.
 
