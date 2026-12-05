@@ -294,6 +294,7 @@ function validateBackupState(value) {
     optionalFields(value.settings, "settings", ["vaultAutoLockMinutes"], numeric);
   }
   const accountIds = new Set();
+  const cardIds = new Set();
   list(value.accounts || value.wallets, "accounts", (account, path) => {
     if (!record(account)) return fail(path);
     optionalFields(account, path, ["id"], token);
@@ -307,6 +308,12 @@ function validateBackupState(value) {
     if (account.openingBalanceDate && !date(account.openingBalanceDate)) fail(`${path}.openingBalanceDate`);
     colors(account, path);
     list(account.balanceCheckpoints, `${path}.balanceCheckpoints`, checkpoint);
+    if (account.cards !== undefined && !isCreditAccount(account)) fail(`${path}.cards`);
+    list(account.cards, `${path}.cards`, (card, at) => {
+      if (!record(card) || !token(card.id) || cardIds.has(card.id) || !validCreditCardDetails(card) ||
+          typeof card.retired !== "boolean") return fail(at);
+      cardIds.add(card.id);
+    });
   }, false);
   const transactionIds = new Set();
   list(value.transactions, "transactions", (tx, path) => {
@@ -449,6 +456,7 @@ function validateBackupState(value) {
       if (!record(section) || !id(section.statementId) || !token(section.accountId)) return fail(at);
       period(section.period, `${at}.period`);
       if (!record(section.account) || !record(section.extraction)) fail(at);
+      if (section.cardId !== undefined && (!token(section.cardId) || section.account?.kind !== "credit_card")) fail(`${at}.cardId`);
       if (section.cardBill !== undefined && (section.account?.kind !== "credit_card" ||
           !window.ManimanStatement.validCardBill(section.cardBill, section.originalPeriod?.end || section.period?.end))) fail(`${at}.cardBill`);
       if (section.cardBalanceScope !== undefined && !["statement", "account"].includes(section.cardBalanceScope)) fail(`${at}.cardBalanceScope`);
@@ -975,6 +983,19 @@ function isCreditAccount(account) {
   return account?.kind === "credit_card" || (!account?.kind && account?.categoryId === "acctcat_credit");
 }
 
+function creditCardEnding(mask) {
+  return /^(?:[x*•][\s-]*)*(\d{4})$/i.exec(String(mask || "").trim())?.[1] || "";
+}
+
+function validCreditCardDetails({ nickname, lastFour }) {
+  return typeof nickname === "string" && Boolean(nickname.trim()) && nickname.length <= 60 &&
+    typeof lastFour === "string" && /^[0-9]{4}$/.test(lastFour);
+}
+
+function creditCardLabel(card) {
+  return `${card.nickname} · Ending in ${card.lastFour}${card.retired ? " · Retired" : ""}`;
+}
+
 function isBankAccountNumber(value) {
   return typeof value === "string" && /^[0-9]{5,34}$/.test(value);
 }
@@ -1006,6 +1027,10 @@ function normalizeAccounts(accounts, accountCategories) {
     };
     if (isBankAccount(normalizedAccount) && isBankAccountNumber(account.bankAccountNumber)) {
       normalizedAccount.bankAccountNumber = account.bankAccountNumber;
+    }
+    if (isCreditAccount(normalizedAccount) && Array.isArray(account.cards)) {
+      normalizedAccount.cards = account.cards.filter(card => card && validCreditCardDetails(card))
+        .map(({ id, nickname, lastFour, retired }) => ({ id: id || uid("card"), nickname: nickname.trim(), lastFour, retired: retired === true }));
     }
     return normalizedAccount;
   });
@@ -4499,6 +4524,7 @@ function bindAccountEvents() {
     document.querySelector(`[data-account-detail="${accountDetail}"]`)?.focus({ preventScroll: true });
   }));
 
+  bindCreditCardEditors();
   document.querySelectorAll("[data-bank-account-number]").forEach((form) => {
     const input = form.querySelector("input");
     const saveNumber = async (number) => {
@@ -4540,7 +4566,7 @@ function bindAccountEvents() {
         showToast("Keep at least one account.");
         return;
       }
-      if (!confirmDestructiveAction("Delete account?", "Its saved balances, account number and account mappings will also be removed.")) return;
+    if (!confirmDestructiveAction("Delete account?", "Its saved balances, account number, cards and account mappings will also be removed.")) return;
       state.accounts = state.accounts.filter((account) => account.id !== accountId);
       state.statementMappings = state.statementMappings.filter(item => item.accountId !== accountId);
       selectedActivityAccountId = state.accounts[0]?.id || "";
@@ -4560,6 +4586,39 @@ function bindAccountEvents() {
       saveState();
       showToast("Balance checkpoint removed.");
       render();
+    });
+  });
+}
+
+function buildCreditCardEdit(account, cardId, values) {
+  if (!isCreditAccount(account)) return { error: "Select a credit account." };
+  const cards = account.cards || [];
+  if (cardId && !cards.some(card => card.id === cardId)) return { error: "This card is no longer available." };
+  const card = { id: cardId || uid("card"), nickname: String(values.nickname || "").trim(),
+    lastFour: String(values.lastFour || "").trim(), retired: values.retired === true };
+  if (!validCreditCardDetails(card)) return { error: "Enter a card nickname and exactly four ending digits." };
+  const edited = cardId ? cards.map(existing => existing.id === cardId ? card : existing) : [...cards, card];
+  return { account: { ...account, kind: "credit_card", cards: edited } };
+}
+
+function bindCreditCardEditors() {
+  document.querySelectorAll("[data-credit-card-form], [data-credit-issuer]").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const account = findAccount(form.dataset.creditAccount);
+      if (!isCreditAccount(account)) return showToast("Select a credit account.");
+      const data = new FormData(form);
+      const issuerEdit = Object.hasOwn(form.dataset, "creditIssuer");
+      const institution = String(data.get("issuer") || "").trim();
+      const result = issuerEdit ? institution && institution.length <= 80 ? { account: { ...account, institution } }
+        : { error: "Enter the card issuer’s name." }
+        : buildCreditCardEdit(account, form.dataset.creditCardForm, {
+          nickname: data.get("nickname"), lastFour: data.get("lastFour"), retired: data.get("status") === "retired"
+        });
+      if (result.error) return showToast(result.error);
+      const next = { ...state, accounts: state.accounts.map(item => item.id === account.id ? result.account : item) };
+      await saveAccountChange(next, issuerEdit ? "Card issuer saved." : "Card details saved.");
+      if (state === next) document.querySelector("[data-credit-cards-heading]")?.focus({ preventScroll: true });
     });
   });
 }
@@ -5004,6 +5063,7 @@ function renderAccountRow(account) {
   const checkpoint = latestBalanceCheckpoint(account.id);
   const credit = isCreditAccount(account);
   const summary = credit ? creditBalanceDetails(account, state, checkpoint) : null;
+  const activeCards = credit && account.cards?.filter(card => !card.retired).length;
   const balance = credit ? summary.balance : accountBalance(account.id);
   const canDeleteCheckpoint = checkpoint && checkpoint.source !== "account_created";
   const expanded = Boolean(accountDetail && selectedActivityAccountId === account.id);
@@ -5017,6 +5077,7 @@ function renderAccountRow(account) {
         </button>
         <div class="row-meta">
           <span>${escapeHtml(category?.name || "Account")}</span>
+          ${credit && account.cards?.length ? `<span>${activeCards} active ${activeCards === 1 ? "card" : "cards"}</span>` : ""}
           ${checkpoint ? `<span>${credit ? "Balance anchor " + formatDate(checkpoint.date) : checkpointLabel(checkpoint)}</span>`
             : `<span>${account.openingBalance === null ? "No balance checkpoint" : "Opening " + (credit ? formatCreditBalance(account.openingBalance) : formatMoney(account.openingBalance))}</span>`}
           ${isBankAccount(account) && account.bankAccountNumber && !expanded ? `<span>Account ending in ${escapeHtml(account.bankAccountNumber.slice(-4))}</span>` : ""}
@@ -5032,10 +5093,10 @@ function renderAccountRow(account) {
     </div>
     ${expanded ? `<section class="account-detail" aria-label="${escapeHtml(account.name)} details">
       <div class="transaction-tools" role="group" aria-label="Account details">
-        ${[["activity", "Activity"], ["checkpoints", "Balance checkpoints"], ...(credit ? [["billing", "Billing"]] : [])].map(([key, label]) =>
+        ${[["activity", "Activity"], ["checkpoints", "Balance checkpoints"], ...(credit ? [["billing", "Cards & billing"]] : [])].map(([key, label]) =>
           `<button class="transaction-tool" type="button" data-account-detail="${key}" aria-pressed="${accountDetail === key}">${label}</button>`).join("")}
       </div>
-      ${accountDetail === "billing" && credit ? renderCreditBilling(account, checkpoint, summary)
+      ${accountDetail === "billing" && credit ? renderCreditBilling(account, checkpoint, summary) + renderCreditCardRegistry(account)
         : accountDetail === "checkpoints" ? renderContextualCheckpointForm(account.id)
         : `<div class="transaction-list">${renderAccountActivity(account.id)}</div>`}
         ${isBankAccount(account) ? `<details class="format-help">
@@ -5053,6 +5114,30 @@ function renderAccountRow(account) {
     </section>` : ""}
     </div>
   `;
+}
+
+function renderCreditCardRegistry(account) {
+  const accountId = escapeHtml(account.id);
+  const cards = account.cards || [];
+  const renderEditor = (card, ending = "") => `<form class="form-grid credit-card-editor" data-credit-account="${accountId}"
+      data-credit-card-form="${escapeHtml(card?.id || "")}">
+    <label class="field span-5"><span class="field-label">Card nickname</span><input class="control" name="nickname" required maxlength="60" value="${escapeHtml(card?.nickname || "")}"></label>
+    <label class="field span-4"><span class="field-label">Last four digits</span><input class="control" name="lastFour" required pattern="[0-9]{4}" maxlength="4" inputmode="numeric" value="${escapeHtml(card?.lastFour || ending)}"></label>
+    ${card ? `<label class="field span-3"><span class="field-label">Status</span><select name="status" class="control">
+      <option value="active">Active</option><option value="retired" ${card.retired ? "selected" : ""}>Retired</option></select></label>` : ""}
+    <div class="span-12 row-actions"><button type="submit" class="button">${card ? "Save card details" : "Add card"}</button></div>
+  </form>`;
+  return `<section class="credit-card-registry">
+    <h3 class="card-title" tabindex="-1" data-credit-cards-heading>Cards on this account</h3>
+    <details class="format-help"><summary>${account.institution ? "Edit issuer · " + escapeHtml(account.institution) : "Set card issuer"}</summary>
+      <form class="form-grid credit-card-editor" data-credit-account="${accountId}" data-credit-issuer>
+        <label class="field span-8"><span class="field-label">Issuer name on statement</span><input class="control" name="issuer" required maxlength="80" value="${escapeHtml(account.institution || "")}"></label>
+        <div class="span-12 row-actions"><button type="submit" class="button">Save issuer</button></div>
+      </form>
+    </details>
+    ${cards.map(card => `<details class="format-help"><summary>Edit ${escapeHtml(creditCardLabel(card))}</summary>${renderEditor(card)}</details>`).join("")}
+    <details class="format-help"><summary>Add card</summary>${renderEditor(null, cards.length ? "" : creditCardEnding(account.maskedIdentifier))}</details>
+  </section>`;
 }
 
 function latestCreditBill(account, ledger) {
@@ -5576,8 +5661,22 @@ function crossConverterReimport(input, ledger) {
   const prior = (ledger.importBatches || []).some(batch => batch.kind === "statement" &&
     batch.documentId === documentFingerprint && batch.source?.converter === other && batch.source.extractionMethod === "pdf_text");
   if (!prior) return null;
+  return matchSavedPdfRows(input, ledger, documentFingerprint);
+}
 
+function creditCardPdfReimport(input, ledger) {
+  const { documentFingerprint, extractionMethod } = input.source;
+  if (extractionMethod !== "pdf_text" || !/^sha256:[a-f0-9]{64}$/.test(documentFingerprint || "") ||
+      !input.statements.every(isCreditStatement)) return null;
+  const prior = (ledger.importBatches || []).some(batch => batch.kind === "statement" &&
+    batch.documentId === documentFingerprint && batch.statements.some(section => section.account?.kind === "credit_card"));
+  return prior ? matchSavedPdfRows(input, ledger, documentFingerprint) : null;
+}
+
+function matchSavedPdfRows(input, ledger, documentFingerprint) {
   const savedBySection = new Map();
+  const observations = new Map();
+  const accountBySection = new Map();
   const transactionIds = new Set(ledger.transactions.map(transaction => transaction.id));
   const accountIds = new Set(ledger.accounts.map(account => account.id));
   const incomingIds = new Set(input.statements.map(section => section.statementId));
@@ -5598,21 +5697,64 @@ function crossConverterReimport(input, ledger) {
     // Row numbers can differ across converters. Compare the ordered evidence
     // within the same PDF and section, independently of any ledger edits.
     const accountId = saved[0]?.accountId;
+    if (accountId) accountBySection.set(section.statementId, accountId);
     for (const [index, row] of section.transactions.entries()) {
       const original = saved[index];
       if (original.accountId !== accountId || !accountIds.has(accountId) || !transactionIds.has(original.transactionId) ||
           !matchingReimportRow(row, original.data)) {
         return { error: `This PDF was imported before, but its saved source differs at page ${row.sourceLocation.page}, transaction ${index + 1}.` };
       }
+      observations.set(statementObservationIdentity(input, section, row), original);
     }
     count += saved.length;
   }
-  return { count };
+  return { count, observations, accountBySection };
 }
 
 function statementSourceMappingKey(institution, account) {
   if (!institution || !account.maskedIdentifier) return "";
   return JSON.stringify([institution.trim().toLowerCase(), account.kind || "unknown", account.maskedIdentifier.trim().toUpperCase(), account.currency || ""]);
+}
+
+function sameCardIssuer(left, right) {
+  const key = value => String(value || "").normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  return Boolean(key(left)) && key(left) === key(right);
+}
+
+function registeredCardMatches(ledger, institution, section) {
+  const ending = creditCardEnding(section.account?.maskedIdentifier);
+  const currency = section.account?.currency;
+  if (!isCreditStatement(section) || !ending || !currency) return [];
+  return ledger.accounts.filter(account => isCreditAccount(account) &&
+      sameCardIssuer(institution, account.institution) && currency === (account.currency || ledger.settings.currency))
+    .flatMap(account => (account.cards || []).filter(card => card.lastFour === ending).map(card => ({ account, card })));
+}
+
+function existingStatementSections(ledger, documentId, sectionId, accountId) {
+  return (ledger.importBatches || []).filter(batch => batch.kind === "statement" && batch.documentId === documentId)
+    .flatMap(batch => batch.statements).filter(section => section.statementId === sectionId && section.accountId === accountId);
+}
+
+function statementPlacement(ledger, input, section, repeat) {
+  const institution = input.institution?.name;
+  const mappingKey = statementSourceMappingKey(institution, section.account);
+  const mapped = statementMappingAccounts(ledger, mappingKey);
+  const priorAccountId = repeat?.accountBySection?.get(section.statementId);
+  if (priorAccountId) {
+    const previous = existingStatementSections(ledger, statementDocumentIdentity(input), section.statementId, priorAccountId);
+    const cardIds = new Set(previous.map(item => item.cardId).filter(Boolean));
+    const candidates = registeredCardMatches(ledger, institution, section).filter(item => item.account.id === priorAccountId);
+    return { accountId: priorAccountId, prior: previous[0], cardId: cardIds.size === 1 ? [...cardIds][0] :
+      cardIds.size === 0 && candidates.length === 1 ? candidates[0].card.id : "",
+      cardAmbiguous: cardIds.size > 1 || (cardIds.size === 0 && candidates.length > 1) };
+  }
+  const matches = registeredCardMatches(ledger, institution, section);
+  const accounts = new Set([...mapped, ...matches.map(item => item.account.id)]);
+  return {
+    accountId: accounts.size === 1 ? [...accounts][0] : "",
+    cardId: accounts.size === 1 && matches.length === 1 ? matches[0].card.id : "",
+    cardAmbiguous: isCreditStatement(section) && (accounts.size > 1 || matches.length > 1)
+  };
 }
 
 function statementIssueErrors(value) {
@@ -5637,21 +5779,24 @@ function stageStatementImport(value, options = {}) {
     return;
   }
   const validation = window.ManimanStatement.validateStatementDocument(value);
+  const creditRepeat = validation.valid ? creditCardPdfReimport(value, state) : null;
+  const priorIssuer = creditRepeat?.count ? state.importBatches.find(batch => batch.documentId === statementDocumentIdentity(value))?.institution : "";
   pendingStatementImport = {
     document: value,
     validation,
     options,
-    institutionName: value.institution?.name || "",
+    institutionName: priorIssuer || value.institution?.name || "",
     sections: validation.valid ? value.statements.map((section) => {
-      const mappingKey = statementSourceMappingKey(value.institution?.name, section.account);
-      const accountId = confirmedStatementMappingAccount(state, mappingKey);
+      const placement = statementPlacement(state, value, section, creditRepeat);
       return {
-        accountId,
+        accountId: placement.accountId,
+        cardId: placement.cardId,
+        cardAmbiguous: placement.cardAmbiguous,
         newAccountName: "",
         useClosingBalance: false,
         newAccountKind: section.account.kind || "savings",
-        periodStart: section.period?.start || "",
-        periodEnd: section.period?.end || "",
+        periodStart: placement.prior?.period.start || section.period?.start || "",
+        periodEnd: placement.prior?.period.end || section.period?.end || "",
         rows: section.transactions.map(() => ({ type: "", toAccountId: "", linkTransactionId: "" }))
       };
     }) : [],
@@ -5672,10 +5817,10 @@ function clearStatementImport() {
   pendingStatementImport = null;
 }
 
-function confirmedStatementMappingAccount(currentState, key) {
-  if (!key) return "";
-  const candidates = new Set((currentState.statementMappings || []).filter((mapping) => mapping.key === key && currentState.accounts.some((account) => account.id === mapping.accountId)).map((mapping) => mapping.accountId));
-  return candidates.size === 1 ? [...candidates][0] : "";
+function statementMappingAccounts(currentState, key) {
+  if (!key) return new Set();
+  const ids = new Set(currentState.accounts.map(account => account.id));
+  return new Set((currentState.statementMappings || []).filter(mapping => mapping.key === key && ids.has(mapping.accountId)).map(mapping => mapping.accountId));
 }
 
 function clearVaultReviewState() {
@@ -6289,6 +6434,7 @@ function clearStatementTransferGroup(sections, batchId = "") {
 }
 
 function renderStatementTransferGroups(pending) {
+  if (pending.creditRepeat) return "";
   const groups = statementBulkTransferGroups(pending.document, pending.sections, state);
   const applied = pending.sections.flatMap(section => section.rows).filter(row => row.bulkTransferLink).length;
   if (!groups.length && !applied) return "";
@@ -6382,9 +6528,11 @@ function renderStatementBalanceProjection(pending) {
   const imported = new Set((state.statementObservations || []).map(item => item.id));
   const hasChoices = pending.document.statements.every((section, index) => {
     const config = pending.sections[index];
-    return config.accountId && section.transactions.every((row, rowIndex) =>
-      config.rows[rowIndex]?.type || config.rows[rowIndex]?.linkTransactionId ||
-      imported.has(statementObservationIdentity(pending.document, section, row)));
+    return config.accountId && section.transactions.every((row, rowIndex) => {
+      const identity = statementObservationIdentity(pending.document, section, row);
+      return config.rows[rowIndex]?.type || config.rows[rowIndex]?.linkTransactionId ||
+        imported.has(identity) || pending.creditRepeat?.observations?.has(identity);
+    });
   });
   const projection = hasChoices ? buildStatementImportPlan(pending.document, state, { ...pending, reviewed: true }, { balancesOnly: true }) : null;
   if (!projection?.valid) return '<p class="muted">Confirm accounts, dates and transaction treatments to preview balances.</p>';
@@ -6657,6 +6805,7 @@ function formatStatementMovement(row) {
 }
 
 function renderStatementSmartGroups(pending) {
+  if (pending.creditRepeat) return "";
   const groups = pending.smartGrouping ? statementSmartGroups(pending, state) : [];
   const groupPageSize = 8;
   const rowPageSize = 30;
@@ -6730,6 +6879,39 @@ function statementReviewPageSize() {
   return window.matchMedia?.(statementPhoneQuery)?.matches ? 1 : 30;
 }
 
+function renderStatementCardChoice(section, config, index, institution, existingCardId = "") {
+  if (!isCreditStatement(section) || !config.accountId) return "";
+  const account = findAccount(config.accountId);
+  const ending = creditCardEnding(section.account.maskedIdentifier);
+  const cards = account?.cards || [];
+  if (!ending && !cards.length) return "";
+  const issuerMatches = !account?.institution || sameCardIssuer(account.institution, institution);
+  const choices = cards.filter(card => ((!ending || card.lastFour === ending) && issuerMatches) || card.id === existingCardId);
+  const newCard = config.cardId === "__new__";
+  const fields = `data-statement-section="${index}"`;
+  return `
+    ${config.cardAmbiguous ? '<p class="statement-warning">More than one card or account matches this ending. Confirm the correct account and card.</p>' : ""}
+    ${issuerMatches || existingCardId ? "" : '<p class="statement-warning">Check the issuer saved on this credit account before linking a card.</p>'}
+    <div class="form-grid section-gap-small">
+      <label class="field span-6"><span class="field-label">Card on this account</span>
+        <select class="control" ${fields} data-statement-property="cardId" ${existingCardId ? "disabled" : ""}>
+          <option value="">Leave card unassigned</option>
+          ${choices.map(card => `<option value="${escapeHtml(card.id)}" ${(existingCardId || config.cardId) === card.id ? "selected" : ""}>${escapeHtml(creditCardLabel(card))}</option>`).join("")}
+          ${ending && issuerMatches && !existingCardId ? `<option value="__new__" ${newCard ? "selected" : ""}>Add card ending in ${ending}</option>` : ""}
+        </select>
+      </label>
+      ${newCard ? `<label class="field span-6"><span class="field-label">Card nickname</span>
+        <input class="control" ${fields} data-statement-property="cardNickname" maxlength="60" value="${escapeHtml(config.cardNickname ?? `Card ending in ${ending}`)}">
+      </label>
+      ${cards.some(card => !card.retired) ? `<label class="field span-6"><span class="field-label">Replaces a card (optional)</span>
+        <select class="control" ${fields} data-statement-property="replaceCardId">
+          <option value="">Add as another active card</option>
+          ${cards.filter(card => !card.retired).map(card => `<option value="${escapeHtml(card.id)}" ${config.replaceCardId === card.id ? "selected" : ""}>${escapeHtml(creditCardLabel(card))}</option>`).join("")}
+        </select>
+      </label>` : ""}` : ""}
+    </div>`;
+}
+
 function renderStatementImportPreview() {
   const pending = pendingStatementImport;
   if (!pending) return "";
@@ -6738,10 +6920,12 @@ function renderStatementImportPreview() {
   const errors = [...(validation.errors || []).map((item) => `${item.path}: ${item.message}`), ...(validation.valid ? statementIssueErrors(input) : [])];
   const title = pending.options?.fromPdf ? "Review statement PDF" : "Review statement JSON";
   const reimport = validation.valid && crossConverterReimport(input, state);
-  const close = reimport ? "Close statement review" : "Discard statement preview";
+  const creditRepeat = validation.valid ? creditCardPdfReimport(input, state) : null;
+  pending.creditRepeat = creditRepeat;
+  const close = reimport || creditRepeat ? "Close statement review" : "Discard statement preview";
   const header = `<div class="card-header"><h2 class="card-title" id="statementReviewTitle" tabindex="-1">${title}</h2><button id="statementCancelBtn" type="button" class="button ghost small icon" aria-label="${close}" title="${close}">${actionIcon("x")}</button></div>`;
-  if (reimport) {
-    const error = reimport.error || errors[0];
+  if (reimport || creditRepeat?.error) {
+    const error = reimport?.error || creditRepeat?.error || errors[0];
     return `<article id="statementImportPreview" class="card statement-preview">${header}
       ${error ? `<div class="statement-error" role="alert"><strong>Import blocked</strong><p>${escapeHtml(error)}</p></div>` :
         `<p role="status"><strong>Already imported</strong> · ${reimport.count} ${reimport.count === 1 ? "transaction matches" : "transactions match"} the saved rows from this PDF.</p>`}
@@ -6750,17 +6934,22 @@ function renderStatementImportPreview() {
   const locked = !window.ManimanSecureStorage?.isUnlocked();
   const sections = validation.valid ? input.statements.map((section, sectionIndex) => {
     const config = pending.sections[sectionIndex];
+    const savedAccount = creditRepeat?.accountBySection.get(section.statementId);
+    const existingCardId = savedAccount ? existingStatementSections(state, statementDocumentIdentity(input), section.statementId, savedAccount)
+      .find(item => item.cardId)?.cardId : "";
+    const available = state.accounts.filter(account => !isCreditStatement(section) || isCreditAccount(account) || account.id === savedAccount);
     return `<fieldset class="statement-section"><legend>Account ${sectionIndex + 1}: ${escapeHtml(section.account.maskedIdentifier || "identifier unavailable")}</legend>
       <p class="muted">Source account type: ${escapeHtml(section.account.kind || "unknown")} · Currency: ${escapeHtml(section.account.currency || "unknown")}</p>
       <div class="form-grid">
-        <label class="field span-6"><span class="field-label">Use account</span><select data-picker="Search accounts" class="control" data-statement-account="${sectionIndex}">
-          <option value="">Choose an account explicitly</option>${state.accounts.map((account) => `<option value="${escapeHtml(account.id)}" ${config.accountId === account.id ? "selected" : ""}>${escapeHtml(account.name)}</option>`).join("")}
-          <option value="__new__" ${config.accountId === "__new__" ? "selected" : ""}>Create an account</option></select></label>
+        <label class="field span-6"><span class="field-label">Use account</span><select data-picker="Search accounts" class="control" data-statement-account="${sectionIndex}" ${savedAccount ? "disabled" : ""}>
+          <option value="">Choose an account explicitly</option>${available.map((account) => `<option value="${escapeHtml(account.id)}" ${config.accountId === account.id ? "selected" : ""}>${escapeHtml(account.name)}</option>`).join("")}
+          <option value="__new__" ${config.accountId === "__new__" ? "selected" : ""}>${isCreditStatement(section) ? "Create a separate credit account" : "Create an account"}</option></select></label>
         ${config.accountId === "__new__" ? `<label class="field span-6"><span class="field-label">New account alias</span><input class="control" data-statement-section="${sectionIndex}" data-statement-property="newAccountName" value="${escapeHtml(config.newAccountName)}" placeholder="Choose a memorable account name"></label>
           <label class="field span-6"><span class="field-label">New account type</span><select class="control" data-statement-section="${sectionIndex}" data-statement-property="newAccountKind">${["savings", "current", "credit_card", "wallet", "cash", "investment"].map((kind) => `<option value="${kind}" ${config.newAccountKind === kind ? "selected" : ""}>${kind.replace(/_/g, " ")}</option>`).join("")}</select></label>` : ""}
-        <label class="field span-3"><span class="field-label">Confirm statement start</span><input class="control" type="date" data-statement-section="${sectionIndex}" data-statement-property="periodStart" value="${escapeHtml(config.periodStart)}"></label>
-        <label class="field span-3"><span class="field-label">Confirm statement end</span><input class="control" type="date" data-statement-section="${sectionIndex}" data-statement-property="periodEnd" value="${escapeHtml(config.periodEnd)}"></label>
+        <label class="field span-3"><span class="field-label">${savedAccount ? "Statement start" : "Confirm statement start"}</span><input class="control" type="date" data-statement-section="${sectionIndex}" data-statement-property="periodStart" value="${escapeHtml(config.periodStart)}" ${savedAccount ? "disabled" : ""}></label>
+        <label class="field span-3"><span class="field-label">${savedAccount ? "Statement end" : "Confirm statement end"}</span><input class="control" type="date" data-statement-section="${sectionIndex}" data-statement-property="periodEnd" value="${escapeHtml(config.periodEnd)}" ${savedAccount ? "disabled" : ""}></label>
       </div>
+      ${renderStatementCardChoice(section, config, sectionIndex, pending.institutionName, existingCardId)}
       <p class="muted">Observed transaction dates: ${escapeHtml(section.observedTransactionRange?.start || "none")} – ${escapeHtml(section.observedTransactionRange?.end || "none")}. This is separate from statement coverage.</p>
       ${renderStatementBalanceChoice(section, config, sectionIndex)}
     </fieldset>`;
@@ -6779,7 +6968,8 @@ function renderStatementImportPreview() {
     const config = pending.sections[sectionIndex];
     const card = isCreditStatement(input.statements[sectionIndex]);
     const choice = config.rows[rowIndex];
-    const existingObservation = (state.statementObservations || []).find((item) => item.id === statementObservationIdentity(input, input.statements[sectionIndex], row));
+    const identity = statementObservationIdentity(input, input.statements[sectionIndex], row);
+    const existingObservation = creditRepeat?.observations.get(identity) || (state.statementObservations || []).find(item => item.id === identity);
     const rowKey = `${sectionIndex}:${rowIndex}`;
     const verifiedMatch = verified.get(rowKey);
     const candidates = config.accountId && config.accountId !== "__new__" ? statementMatchCandidates(row, config.accountId, state) : [];
@@ -6838,14 +7028,15 @@ function renderStatementImportPreview() {
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
     ${header}
-    <p>Review account identity, coverage and transaction treatment before saving. Equal amounts and dates are suggestions for linking, not proof of a duplicate.</p>
+    ${creditRepeat && !errors.length ? `<p class="statement-status" role="status"><strong>Already imported</strong> · ${creditRepeat.count} ${creditRepeat.count === 1 ? "row matches" : "rows match"} the saved PDF. Review bill or card details below.</p>` : ""}
+    ${creditRepeat ? "" : "<p>Review account identity, coverage and transaction treatment before saving. Equal amounts and dates are suggestions for linking, not proof of a duplicate.</p>"}
     ${locked ? `<p class="statement-warning">Unlock the encrypted local vault before committing statement data. <button class="button ghost small" data-jump-view="settings" type="button">Open Settings</button></p>` : ""}
     ${errors.length ? `<div class="statement-error" role="alert"><strong>Import blocked</strong><ul>${errors.slice(0, 10).map((error) => `<li>${escapeHtml(error)}</li>`).join("")}</ul></div>` : ""}
     ${warnings.length ? `<details class="statement-warning"><summary>${warnings.length} extraction/metadata warnings</summary><ul>${warnings.slice(0, 30).map((item) => `<li>${escapeHtml(`${item.path}: ${item.message}`)}</li>`).join("")}</ul></details>` : ""}
     ${pending.error ? `<p class="statement-error" role="alert">${escapeHtml(pending.error)}</p>` : ""}
-    ${validation.valid ? `<div class="statement-mapping" ${pending.transferAccountEditor ? "inert" : ""}><label class="field"><span class="field-label">Confirm institution name</span><input id="statementInstitution" class="control" value="${escapeHtml(pending.institutionName)}" placeholder="Bank, card issuer or wallet"></label>${sections}
-      <div class="row-actions"><button id="statementMarkDebits" class="button ghost small" type="button">Mark debit rows as expenses</button><button id="statementMarkCredits" class="button ghost small" type="button">Mark credit rows as income</button></div>
-      <p class="muted">Use these bulk actions only after reviewing transfers, refunds, lending and repayments. Linking an existing transaction preserves its classification.</p>
+    ${validation.valid ? `<div class="statement-mapping" ${pending.transferAccountEditor ? "inert" : ""}><label class="field"><span class="field-label">${creditRepeat ? "Statement issuer" : "Confirm institution name"}</span><input id="statementInstitution" class="control" value="${escapeHtml(pending.institutionName)}" placeholder="Bank, card issuer or wallet" ${creditRepeat ? "disabled" : ""}></label>${sections}
+      ${creditRepeat ? "" : `<div class="row-actions"><button id="statementMarkDebits" class="button ghost small" type="button">Mark debit rows as expenses</button><button id="statementMarkCredits" class="button ghost small" type="button">Mark credit rows as income</button></div>
+      <p class="muted">Use these bulk actions only after reviewing transfers, refunds, lending and repayments. Linking an existing transaction preserves its classification.</p>`}
       </div>
       ${renderStatementTransferAccountEditor(pending.transferAccountEditor, pending)}
       <div ${pending.transferAccountEditor ? "inert" : ""}>
@@ -6867,8 +7058,12 @@ function renderStatementImportHistory() {
   const batches = (state.importBatches || []).filter(batch => batch.kind === "statement").reverse();
   const rows = batches.map(batch => `<div class="statement-batch">
     <div><strong>${escapeHtml(batch.institution)}</strong><br>
-      ${batch.statements.map(section => `<span class="muted">${escapeHtml(findAccount(section.accountId)?.name || "Account")}
-        · ${escapeHtml(section.period.start)} – ${escapeHtml(section.period.end)}</span><br>`).join("")}
+      ${batch.statements.map(section => {
+        const account = findAccount(section.accountId);
+        const card = account?.cards?.find(item => item.id === section.cardId);
+        return `<span class="muted">${escapeHtml(account?.name || "Account")}${card ? " · " + escapeHtml(creditCardLabel(card)) : ""}
+          · ${escapeHtml(section.period.start)} – ${escapeHtml(section.period.end)}</span><br>`;
+      }).join("")}
       <span class="muted">${escapeHtml(batch.createdAt.slice(0, 10))} · ${batch.observationIds.length} source rows</span></div>
     <details class="statement-batch-actions">
       <summary class="button ghost small" aria-label="Manage ${escapeHtml(batch.institution)} import from ${escapeHtml(batch.createdAt.slice(0, 10))}">Manage import</summary>
@@ -6935,11 +7130,12 @@ function renderStatementReviewKeepingFocus(control) {
   control = control?.closest?.(".search-picker")?.querySelector("select") || control;
   const row = control?.closest?.("[data-statement-index]");
   if (row) pendingStatementImport.reviewIndex = Number(row.dataset.statementIndex);
-  const { statementAccount, statementRow, statementField, statementDescription } = control?.dataset || {};
+  const { statementAccount, statementRow, statementField, statementDescription, statementSection, statementProperty } = control?.dataset || {};
   render();
   const replacement = statementAccount !== undefined ? document.querySelector(`[data-statement-account="${statementAccount}"]`) :
     statementRow ? document.querySelector(`[data-statement-row="${statementRow}"][data-statement-field="${statementField}"]`) :
     statementDescription ? document.querySelector(`[data-statement-description="${statementDescription}"]`) :
+    statementSection !== undefined ? document.querySelector(`[data-statement-section="${statementSection}"][data-statement-property="${statementProperty}"]`) :
     control?.id && document.getElementById(control.id);
   if (replacement && !replacement.disabled) focusPicker(replacement, { preventScroll: true });
   else if (row) document.querySelector("#statementRowRange")?.focus({ preventScroll: true });
@@ -6967,9 +7163,17 @@ function bindStatementImportEvents() {
       invalidateStatementReview(pending);
     } });
   document.querySelectorAll("[data-statement-account]").forEach((input) => input.addEventListener("change", (event) => {
-    const section = pending.sections[Number(input.dataset.statementAccount)];
+    const index = Number(input.dataset.statementAccount);
+    const section = pending.sections[index];
+    const source = pending.document.statements[index];
     clearStatementTransferGroup([section]);
     section.accountId = event.target.value;
+    const matches = registeredCardMatches(state, pending.institutionName, source).filter(item => item.account.id === section.accountId);
+    section.cardId = matches.length === 1 ? matches[0].card.id :
+      section.accountId === "__new__" && isCreditStatement(source) && creditCardEnding(source.account.maskedIdentifier) ? "__new__" : "";
+    section.cardAmbiguous = matches.length > 1;
+    delete section.cardNickname;
+    delete section.replaceCardId;
     section.useClosingBalance = false;
     section.rows.forEach(row => { row.toAccountId = ""; row.linkTransactionId = ""; row.bankTransferLink = ""; row.keepSeparate = false; });
     pending.reviewed = false;
@@ -6977,7 +7181,14 @@ function bindStatementImportEvents() {
   }));
   document.querySelectorAll("[data-statement-section]").forEach((input) => input.addEventListener("change", (event) => {
     const property = input.dataset.statementProperty;
-    pending.sections[Number(input.dataset.statementSection)][property] = event.target.value;
+    const section = pending.sections[Number(input.dataset.statementSection)];
+    section[property] = event.target.value;
+    if (property === "cardId") {
+      if (section.cardId !== "__new__") delete section.replaceCardId;
+      pending.reviewed = false;
+      renderStatementReviewKeepingFocus(input);
+      return;
+    }
     invalidateStatementReview(pending);
     const smartReview = document.querySelector("#statementSmartReview");
     if (property === "newAccountName" && pending.smartGrouping && smartReview) {
@@ -7181,6 +7392,38 @@ function statementCategoryForKind(kind, categories) {
   return categories.some((item) => item.id === id) ? id : categories[0]?.id || "";
 }
 
+function prepareStatementCard(account, source, institution, config, knownCardId) {
+  const requested = config.cardId || "";
+  if (!isCreditStatement(source) || !requested) return { cardId: knownCardId };
+  if (knownCardId) {
+    return requested === knownCardId ? { cardId: knownCardId } : { error: "This bill is already linked to a saved card." };
+  }
+  if (account.institution && !sameCardIssuer(account.institution, institution)) {
+    return { error: "The statement issuer differs from this credit account. Check the account and issuer." };
+  }
+  const ending = creditCardEnding(source.account.maskedIdentifier);
+  const cards = account.cards || [];
+  if (requested !== "__new__") {
+    const card = cards.find(item => item.id === requested);
+    return card && (!ending || card.lastFour === ending) ? { cardId: card.id } : { error: "Choose a card that matches the statement ending." };
+  }
+  if (!ending) return { error: "A masked card ending is required to register a card from a statement." };
+  if (institution.length > 80) return { error: "Enter a card issuer name of 80 characters or fewer." };
+  const replacement = config.replaceCardId;
+  if (replacement && !cards.some(card => card.id === replacement && !card.retired)) {
+    return { error: "Choose an active card on this account to replace." };
+  }
+  const change = buildCreditCardEdit(account, "", {
+    nickname: config.cardNickname ?? `Card ending in ${ending}`,
+    lastFour: ending
+  });
+  if (change.error) return change;
+  const updated = change.account;
+  updated.institution ||= institution;
+  if (replacement) updated.cards = updated.cards.map(card => card.id === replacement ? { ...card, retired: true } : card);
+  return { account: updated, cardId: updated.cards.at(-1).id };
+}
+
 function buildStatementImportPlan(input, currentState, configuration, { balancesOnly = false } = {}) {
   const validation = window.ManimanStatement.validateStatementDocument(input);
   if (!validation.valid) return { valid: false, errors: validation.errors.map((item) => `${item.path}: ${item.message}`) };
@@ -7191,6 +7434,8 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
     if (errors.length) return { valid: false, errors };
     return { valid: true, noChanges: true, nextState: currentState, batch: { skippedCount: reimport.count }, errors: [] };
   }
+  const creditRepeat = creditCardPdfReimport(input, currentState);
+  if (creditRepeat?.error) return { valid: false, errors: [creditRepeat.error, ...errors] };
   if (configuration.transferAccountEditor) errors.push("Finish or cancel the account draft before saving.");
   if (!configuration.reviewed) errors.push("Confirm that you reviewed every row, mapping and warning.");
   const institution = String(configuration.institutionName || "").trim();
@@ -7203,7 +7448,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
   const transferDrafts = new Map((configuration.transferAccountDrafts || []).map(draft => [draft.account.id, draft]));
   let addedCoverage = 0;
   let addedCheckpoint = false;
-  let updatedBill = false;
+  let updatedExistingCoverage = false;
   const currentCurrency = currentState.settings.currency;
   const categoriesById = new Map((currentState.transactionCategories || []).map(category => [category.id, category]));
   const tagsById = new Map((currentState.tags || []).map(tag => [tag.id, tag]));
@@ -7215,6 +7460,10 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
   input.statements.forEach((section, sectionIndex) => {
     const config = configuration.sections?.[sectionIndex];
     if (!config) return errors.push(`Account ${sectionIndex + 1}: confirm the account mapping.`);
+    const savedAccountId = creditRepeat?.accountBySection?.get(section.statementId);
+    if (savedAccountId && config.accountId !== savedAccountId) {
+      return errors.push(`Account ${sectionIndex + 1}: this PDF is already linked to its original credit account.`);
+    }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(config.periodStart || "") || !isValidDateParts(...String(config.periodStart).split("-").map(Number)) || !/^\d{4}-\d{2}-\d{2}$/.test(config.periodEnd || "") || !isValidDateParts(...String(config.periodEnd).split("-").map(Number)) || config.periodStart > config.periodEnd) {
       errors.push(`Account ${sectionIndex + 1}: confirm a valid statement start and end date.`);
     }
@@ -7237,11 +7486,24 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
     if (isCreditStatement(section) && !isCreditAccount(account)) return errors.push(`Account ${sectionIndex + 1}: select a credit account for the card statement.`);
     if (account.currency && account.currency !== currency) errors.push(`Account ${sectionIndex + 1}: the selected account has a different currency.`);
     const sectionObservationStart = batch.observationIds.length;
-    const alreadyCovered = next.importBatches.filter(item => item.kind === "statement" && item.documentId === batch.documentId)
-      .flatMap(item => item.statements).find(previous => previous.statementId === section.statementId && previous.accountId === account.id &&
-        previous.period.start === config.periodStart && previous.period.end === config.periodEnd);
+    const previousSections = existingStatementSections(next, batch.documentId, section.statementId, account.id);
+    const alreadyCovered = previousSections.find(previous => previous.period.start === config.periodStart && previous.period.end === config.periodEnd)
+      || (savedAccountId ? previousSections[0] : null);
     if (!alreadyCovered) addedCoverage += 1;
     const coverage = { statementId: section.statementId, accountId: account.id, account: section.account, period: { start: config.periodStart, end: config.periodEnd, status: "user_confirmed" }, originalPeriod: section.period, observedTransactionRange: section.observedTransactionRange, extraction: section.extraction };
+    const knownCardId = previousSections.find(item => item.cardId)?.cardId;
+    if (isCreditStatement(section)) {
+      const card = prepareStatementCard(account, section, institution, config, knownCardId);
+      if (card.error) return errors.push(`Account ${sectionIndex + 1}: ${card.error}`);
+      if (card.account) Object.assign(account, card.account);
+      if (card.cardId) {
+        coverage.cardId = card.cardId;
+        if (alreadyCovered && alreadyCovered.cardId !== card.cardId) {
+          alreadyCovered.cardId = card.cardId;
+          updatedExistingCoverage = true;
+        }
+      }
+    }
     const bill = creditBillFromStatement(section);
     if (bill) {
       coverage.cardBill = bill;
@@ -7252,7 +7514,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
           if (previous != null) errors.push(`Account ${sectionIndex + 1}: the bill details differ from the prior import. Review the source statement.`);
           else {
             (alreadyCovered.cardBill ||= {})[key] = value;
-            updatedBill = true;
+            updatedExistingCoverage = true;
           }
         }
       }
@@ -7266,9 +7528,10 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
     }
     section.transactions.forEach((row, rowIndex) => {
       const identity = statementObservationIdentity(input, section, row);
-      const prior = next.statementObservations.find((item) => item.id === identity);
+      const matched = creditRepeat?.observations?.get(identity);
+      const prior = matched || next.statementObservations.find((item) => item.id === identity);
       if (prior) {
-        if (prior.accountId !== account.id || stableStatementStringify(prior.data) !== stableStatementStringify(row) || !next.transactions.some((tx) => tx.id === prior.transactionId)) errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: source identity conflicts with an existing observation or its transaction is missing. Reconcile the changed evidence before import.`);
+        if (prior.accountId !== account.id || (!matched && stableStatementStringify(prior.data) !== stableStatementStringify(row)) || !next.transactions.some((tx) => tx.id === prior.transactionId)) errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: source identity conflicts with an existing observation or its transaction is missing. Reconcile the changed evidence before import.`);
         else batch.skippedCount += 1;
         return;
       }
@@ -7396,9 +7659,9 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
     transaction.statementOrigin = { importBatchId: batch.id, snapshot: batch.transactionSnapshots[id] };
   });
   const addedBatch = batch.observationIds.length > 0 || addedCoverage > 0 || addedCheckpoint;
-  const noChanges = !addedBatch && !updatedBill;
+  const noChanges = !addedBatch && !updatedExistingCoverage;
   if (addedBatch) next.importBatches.push(batch);
-  return { valid: true, nextState: noChanges ? currentState : next, batch, noChanges, billDetailsOnly: updatedBill && !addedBatch, errors: [] };
+  return { valid: true, nextState: noChanges ? currentState : next, batch, noChanges, statementDetailsOnly: updatedExistingCoverage && !addedBatch, errors: [] };
 }
 
 function statementTransactionSnapshot(transaction) {
@@ -7618,7 +7881,7 @@ async function commitPendingStatementImport() {
     render();
     document.querySelector('[data-statement-tab="history"]')?.focus({ preventScroll: true });
     syncEncryptedState();
-    showToast(plan.billDetailsOnly ? "Bill details updated from the statement." :
+    showToast(plan.statementDetailsOnly ? "Statement details updated." :
       `${plan.batch.createdTransactionIds.length} transactions saved. ${plan.batch.linkedCount} existing transactions linked. ${plan.batch.skippedCount} source rows already present.`);
   } catch (error) {
     if (pendingStatementImport === pending) { pending.error = "Encrypted save failed. The current ledger is unchanged; retry after checking vault storage."; render(); }

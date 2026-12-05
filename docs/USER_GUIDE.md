@@ -144,7 +144,7 @@ Count a financial event once while retaining its source evidence.
 
 On a phone, use Previous row and Next row to review one transaction at a time. Open History to see prior imports, or use Continue review to return to your draft.
 
-When you reopen the same PDF with a different Maniman converter, the review compares the extracted rows with the saved source. Matching rows show Already imported. A difference blocks the repeat import.
+When you reopen the same HDFC Credit Card PDF or use a different Maniman converter on an already saved PDF, review compares the extracted rows with the saved source. Matching rows show Already imported. A difference blocks the repeat import.
 
 A new transaction starts with a masked copy of its statement narration as the editable description. Expand Original statement description in a review row or when editing a saved transaction to see its read-only source. A linked transfer can show both statement entries. Expand Narration details to inspect extracted fields. Linking preserves the existing transaction description.
 
@@ -193,9 +193,20 @@ Add the accounts you track and enter a balance when you know it.
 4. Choose a color and select Add account. In Balances, use the pencil to edit an account. Open its row and select Balance checkpoints to record a known balance.
 5. To remove an unused account, select its trash icon. At least one account must remain; accounts referenced by transactions or bills cannot be deleted until those references are moved or removed.
 
-For a credit card, enter a positive amount and choose Amount owed or Credit balance. Expand the account and open Billing to see recorded outstanding beside the last confirmed bill. The bill can show a statement total, minimum due and due date when available.
+For a credit card, enter a positive amount and choose Amount owed or Credit balance. Expand the account and open Cards & billing to see recorded outstanding beside the last confirmed bill. The bill can show a statement total, minimum due and due date when available.
 
 For an eligible bank account, enter a bank account number when adding the account or update it from the account row. The vault stores the full number encrypted and displays the last four digits. Enter bank account numbers only. During statement review a full number or masked ending can suggest an account for review. A confirmed transfer link records both sides together. The sending account shows Transfer Debit and the receiving account shows Transfer Credit.
+
+## Add, edit and replace cards on a credit account
+
+Keep one balance for cards that share a bill.
+
+1. Expand a credit account in Accounts and open Cards & billing. Set the issuer if it is missing.
+2. Select Add card and enter a nickname and last four digits. Select Edit on a card to correct its details or mark it Retired.
+3. In Statements, confirm the suggested account and card. For a new ending, choose your existing account and Add card, or create a separate credit account for an independent balance.
+4. If the new card replaces another, select the replaced card. Confirm the mapping and save the reviewed statement to register the new card and retire the old one.
+
+The saved card record uses the nickname and ending in the encrypted vault. Retired cards remain available for historical statements. When several cards match the same ending, confirm the account and card. Deleting an import removes its statement evidence and retains the saved account and cards.
 
 ## Create or edit an account type
 
