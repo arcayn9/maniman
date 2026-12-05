@@ -193,7 +193,9 @@ Add the accounts you track and enter a balance when you know it.
 4. Choose a color and select Add account. In Balances, use the pencil to edit an account. Open its row and select Balance checkpoints to record a known balance.
 5. To remove an unused account, select its trash icon. At least one account must remain; accounts referenced by transactions or bills cannot be deleted until those references are moved or removed.
 
-Use a negative opening balance for an amount you owe on a credit card; purchases make it more negative and repayments increase it toward zero. For an eligible bank account, you can enter a bank account number when adding the account or update it from the account row. The vault stores the full number encrypted and displays the last four digits. Enter bank account numbers only. During statement review, a full number can suggest the other account. A matched masked ending can suggest an account for individual review. Transfer groups let you confirm selected links together when the opposite entry has the same date, amount, currency and reference. A confirmed link records both sides together. The sending account shows Transfer Debit and the receiving account shows Transfer Credit. An alias/funding-relationship management screen is a future feature, so use recognizable names today.
+For a credit card, enter a positive amount and choose Amount owed or Credit balance. Expand the account and open Billing to see recorded outstanding beside the last confirmed bill. The bill can show a statement total, minimum due and due date when available.
+
+For an eligible bank account, enter a bank account number when adding the account or update it from the account row. The vault stores the full number encrypted and displays the last four digits. Enter bank account numbers only. During statement review a full number or masked ending can suggest an account for review. A confirmed transfer link records both sides together. The sending account shows Transfer Debit and the receiving account shows Transfer Credit.
 
 ## Create or edit an account type
 
@@ -228,7 +230,9 @@ Anchor balances without letting older history change a newer known balance.
 4. Select Save checkpoint. The latest checkpoint anchors the balance; later relevant transactions are applied after that anchor.
 5. To remove the latest removable checkpoint, use the minus-circle action beside the account. Account-creation starting checkpoints do not show that removal action.
 
-A checkpoint sets a balance anchor; it does not create income or spending. Imported historical transactions still appear in reports. A start-of-day checkpoint includes movements on that date in the calculated balance. An end-of-day checkpoint only adds later movements. A statement cannot replace a newer or conflicting current checkpoint. Confirm credit-card sign conventions before using statement checkpoints.
+A checkpoint anchors the balance. Imported historical transactions still appear in reports. A start-of-day checkpoint includes movements on that date. An end-of-day checkpoint only adds later movements. A statement cannot replace a newer or conflicting current checkpoint.
+
+Use a verified card bill as a checkpoint when it covers the full credit account. Maniman uses billing cycles and posting dates to apply later card activity. A purchase first billed in the next cycle can increase outstanding even when its purchase date comes before the last bill. Spending reports still use the purchase date.
 
 To see statement history, choose a month in Period and an account in Insights → Daily closing balance. Select a day to see its status and source row. A carried-forward balance covers a date with no transactions inside a verified statement period. Gaps and conflicts have no plotted balance. The chart uses retained HDFC and ICICI savings statement rows independently of the current balance checkpoint.
 

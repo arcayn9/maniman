@@ -328,6 +328,11 @@ function hdfcCardPage({ rewards = false, number = 1, cardName = "Synthetic Start
     .forEach((text, index) => add(65 + index * 100, 220, text));
   [[65, "C 1,000.00"], [165, "C 200.00"], [230, "+"], [265, "C 551.50"], [330, "+"], [365, "C 0.00"], [423, "="], [450, "C 1,351.50"]]
     .forEach(([x, text]) => add(x, 250, text));
+  add(446, 277, "MINIMUM DUE", 45);
+  add(512, 277, "DUE DATE", 30);
+  add(446, 295, "C", 4);
+  add(451, 295, "125.00", 30);
+  add(512, 295, "20 Feb, 2026", 50);
   label(170, 580, "Domestic Transactions", 80);
   label(170, 598, "DATE & TIME", 40);
   label(250, 598, "TRANSACTION DESCRIPTION", 85);
@@ -370,6 +375,7 @@ test("one HDFC credit card profile reads card products with and without rewards 
     assert.equal(section.balances.signConvention, "positive_liability_balance");
     assert.equal(section.balances.opening.amountMinor, 100000);
     assert.equal(section.balances.closing.amountMinor, 135150);
+    assert.deepEqual(section.cardBill, { totalDueMinor: 135150, minimumDueMinor: 12500, dueDate: "2026-02-20" });
     assert.deepEqual(section.transactions.map(row => [row.direction, row.amountMinor, row.runningBalanceMinor]),
       [["debit", 55000, null], ["credit", 20000, null], ["debit", 150, null]]);
     assert.equal(section.transactions[0].description, "SHOP 000012341234 ORDER 20.15 WRAPPED DESCRIPTION");
@@ -394,10 +400,23 @@ test("HDFC credit card flags matching failure in printed totals and rejects an u
   const [section] = result.statements;
   assert.equal(section.transactions.length, 3);
   assert.equal(section.balances, null);
+  assert.deepEqual(section.cardBill, { totalDueMinor: 135151, minimumDueMinor: 12500, dueDate: "2026-02-20" });
   assert.equal(section.extraction.issues[0].code, "hdfc_card_unverified_balances");
   await assert.rejects(convertCard({}, page => {
     const date = page.items.find(item => item.text === "31/01/2026| 10:10");
     if (date) date.text = "broken booking date";
   }), /amount lies outside a verified transaction row/);
   await assert.rejects(convert(hdfc, profiles.hdfcCard), /credit card identity, billing period or table is missing/);
+});
+
+test("HDFC credit card leaves ambiguous or invalid optional bill details unavailable", async () => {
+  const result = await convertCard({}, page => {
+    const due = page.items.find(item => item.text === "20 Feb, 2026");
+    if (due) {
+      due.text = "29 Feb, 2026";
+      page.items.push({ text: "9.00", x: 485, y: due.y, width: 15 });
+    }
+    return page;
+  });
+  assert.deepEqual(result.statements[0].cardBill, { totalDueMinor: 135150, minimumDueMinor: null, dueDate: null });
 });

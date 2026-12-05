@@ -1389,6 +1389,135 @@ test("statement closing proposal applies liability sign and preserves the cutoff
   assert.equal(app.call("statementClosingCheckpoint", section, "INR"), null);
 });
 
+function syntheticCreditBill(id, start, end, opening, closing, rows) {
+  const document = clone(example);
+  Object.assign(document.source, { documentId: id, documentFingerprint: null, profile: "hdfc-credit-card-billing-v1" });
+  const section = document.statements[0];
+  section.statementId = id + "-section";
+  section.sourceKind = "card_statement";
+  section.account.kind = "credit_card";
+  Object.assign(section.period, { start, end });
+  section.cardBill = { totalDueMinor: closing, minimumDueMinor: 60000, dueDate: "2026-12-20" };
+  section.balances = {
+    signConvention: "positive_liability_balance",
+    opening: { date: start, amountMinor: opening, position: "start" },
+    closing: { date: end, amountMinor: closing, position: "end" }
+  };
+  const template = section.transactions[0];
+  section.transactions = rows.map(([transactionDate, direction, amountMinor, description], index) => ({
+    ...template, observationId: `${id}-row-${index}`, transactionDate, direction, amountMinor, description,
+    postingDate: null, runningBalanceMinor: null, references: [], sourceLocation: { page: 1, row: index + 1 }
+  }));
+  const dates = rows.map(row => row[0]).sort();
+  section.observedTransactionRange = { start: dates[0], end: dates.at(-1) };
+  section.extraction.transactionRowCount = rows.length;
+  const review = config(document);
+  Object.assign(review.sections[0], {
+    accountId: "hdfc", useClosingBalance: true,
+    rows: section.transactions.map(row => ({ type: row.direction === "debit" ? "expense" : "income" }))
+  });
+  return { document, review };
+}
+
+test("a later-billed card purchase and both reviewed repayment legs affect outstanding exactly once", async () => {
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage.js");
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[1], { kind: "credit_card", categoryId: "acctcat_credit", openingBalance: null });
+  const october = syntheticCreditBill("synthetic-card-oct", "2026-10-01", "2026-10-31", 1100000, 1200000,
+    [["2026-10-14", "debit", 100000, "October purchase"]]);
+  const november = syntheticCreditBill("synthetic-card-nov", "2026-11-01", "2026-11-30", 1200000, 650000, [
+    ["2026-10-30", "debit", 300000, "Purchase first billed in November"],
+    ["2026-11-10", "credit", 800000, "NEFT payment received"],
+    ["2026-11-15", "credit", 50000, "Refund"]
+  ]);
+  const first = app.call("buildStatementImportPlan", october.document, initial, october.review);
+  assert.equal(first.valid, true, first.errors.join(" "));
+  assert.equal(app.call("accountBalance", "hdfc", first.nextState), -12000);
+
+  const bankStatement = clone(example);
+  const bankSection = bankStatement.statements[0];
+  bankSection.balances = null;
+  Object.assign(bankSection.period, { start: "2026-11-01", end: "2026-11-30" });
+  bankSection.observedTransactionRange = { start: "2026-11-08", end: "2026-11-08" };
+  Object.assign(bankSection.transactions[0], {
+    transactionDate: "2026-11-08", postingDate: "2026-11-08", amountMinor: 800000, description: "Bank payment to card"
+  });
+  const bankReview = config(bankStatement);
+  bankReview.sections[0].rows[0] = { type: "transfer", toAccountId: "hdfc" };
+  const bank = app.call("buildStatementImportPlan", bankStatement, first.nextState, bankReview);
+  assert.equal(bank.valid, true, bank.errors.join(" "));
+  const transferId = bank.batch.createdTransactionIds[0];
+  november.review.sections[0].rows[1].linkTransactionId = transferId;
+  november.review.sections[0].useClosingBalance = false;
+  const next = app.call("buildStatementImportPlan", november.document, bank.nextState, november.review);
+  assert.equal(next.valid, true, next.errors.join(" "));
+  assert.equal(app.call("accountBalance", "hdfc", next.nextState), -6500);
+  assert.equal(app.call("accountBalance", "icici", next.nextState), -8000);
+  assert.equal(next.nextState.transactions.filter(tx => tx.type === "transfer").length, 1);
+  assert.equal(next.nextState.statementObservations.filter(item => item.transactionId === transferId).length, 2);
+  assert.equal(next.nextState.transactions.find(tx => tx.description === "Purchase first billed in November").date, "2026-10-30");
+
+  const duplicate = app.call("buildStatementImportPlan", november.document, next.nextState, november.review);
+  assert.equal(duplicate.noChanges, true);
+  const encrypted = await createEnvelope("synthetic card balance verification", next.nextState);
+  const restored = await unlockEnvelope(encrypted.envelope, "synthetic card balance verification");
+  const prepared = app.call("prepareBackupState", restored.state);
+  assert.equal(app.call("accountBalance", "hdfc", prepared), -6500);
+  assert.equal(app.call("latestCreditBill", prepared.accounts[1], prepared).totalDueMinor, 650000);
+
+  november.review.sections[0].useClosingBalance = true;
+  const confirmed = app.call("buildStatementImportPlan", november.document, prepared, november.review);
+  assert.equal(confirmed.valid, true, confirmed.errors.join(" "));
+  assert.equal(app.call("accountBalance", "hdfc", confirmed.nextState), -6500);
+  const old = app.call("buildStatementImportPlan", october.document, confirmed.nextState, october.review);
+  assert.equal(old.noChanges, true);
+  const withoutAnchor = app.call("undoStatementImportBatch", confirmed.nextState, confirmed.batch.id);
+  assert.equal(app.call("accountBalance", "hdfc", withoutAnchor), -6500);
+  const undone = app.call("undoStatementImportBatch", withoutAnchor, next.batch.id);
+  assert.equal(app.call("accountBalance", "hdfc", undone), -4000);
+  assert.equal(undone.transactions.filter(tx => tx.type === "transfer").length, 1);
+});
+
+test("an existing credit bill can acquire its printed due details without adding transactions or batches", () => {
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[1], { kind: "credit_card", categoryId: "acctcat_credit", openingBalance: null });
+  const { document, review } = syntheticCreditBill("synthetic-card-legacy", "2026-10-01", "2026-10-31", 1100000, 1200000,
+    [["2026-10-14", "debit", 100000, "October purchase"]]);
+  const legacy = clone(document);
+  delete legacy.statements[0].cardBill;
+  const first = app.call("buildStatementImportPlan", legacy, initial, review);
+  assert.equal(first.valid, true, first.errors.join(" "));
+  assert.equal(first.batch.statements[0].cardBill.dueDate, null);
+  const refreshed = app.call("buildStatementImportPlan", document, first.nextState, review);
+  assert.equal(refreshed.valid, true, refreshed.errors.join(" "));
+  assert.equal(refreshed.noChanges, false);
+  assert.equal(refreshed.nextState.importBatches.length, 1);
+  assert.equal(refreshed.nextState.transactions.length, 1);
+  assert.equal(refreshed.nextState.importBatches[0].statements[0].cardBill.dueDate, "2026-12-20");
+  assert.equal(app.call("accountBalance", "hdfc", refreshed.nextState), -12000);
+});
+
+test("manual card amounts retain their sign and an overpayment becomes a credit balance", () => {
+  const app = harness();
+  const value = state();
+  const opening = app.call("accountOpeningFields", "1200", "2026-10-31", "end", "owed");
+  Object.assign(value.accounts[1], opening, { kind: "credit_card" });
+  value.transactions.push({ id: "synthetic-overpayment", type: "transfer", amount: 1500,
+    accountId: "icici", toAccountId: "hdfc", date: "2026-11-02" });
+  assert.equal(opening.openingBalance, -1200);
+  assert.equal(app.call("accountOpeningFields", "250", "2026-10-31", "start", "credit").openingBalance, 250);
+  assert.equal(app.call("accountOpeningFields", "-250", "2026-10-31", "start", "credit"), null);
+  const balance = app.call("accountBalance", "hdfc", value);
+  assert.equal(balance, 300);
+  app.context.__ledger = value;
+  vm.runInContext("state = normalizeState(__ledger);", app.context);
+  assert.match(app.call("formatCreditBalance", balance), /300\.00 in credit/);
+  assert.equal(app.call("statementCheckpointFromRows", [{ date: "2026-11-30", balance: "900.00" }],
+    { defaultAccountId: "hdfc" }), null);
+});
+
 test("confirming another statement with the same closing balance preserves shared checkpoint evidence on undo", () => {
   const app = harness();
   const first = app.call("buildStatementImportPlan", example, state(), config());
