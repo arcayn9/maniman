@@ -409,6 +409,69 @@ test("HDFC credit card flags matching failure in printed totals and rejects an u
   await assert.rejects(convert(hdfc, profiles.hdfcCard), /credit card identity, billing period or table is missing/);
 });
 
+function roundedCardPage({ purchases = "551.24", credit = "200.00", lastDebit = "1.24",
+  summaryDue = "1,351.00", printedDue = summaryDue } = {}) {
+  return (page, number) => {
+    if (number !== 1) return;
+    page.items.find(item => item.text === "C 551.50").text = "C " + purchases;
+    page.items.find(item => item.text === "C 200.00").text = "C " + credit;
+    page.items.find(item => item.text === "C 1.50").text = "C " + lastDebit;
+    page.items.find(item => item.text === "C 1,351.50").text = "C " + summaryDue;
+    if (printedDue) page.items.push(
+      { x: 446, y: 192, text: "TOTAL AMOUNT DUE", width: 82 },
+      { x: 446, y: 210, text: "C " + printedDue, width: 50 }
+    );
+  };
+}
+
+test("HDFC preserves the printed amount due and reconciles supported rounding to the exact closing", async () => {
+  for (const [fields, exact, printed] of [
+    [{}, 135124, 135100],
+    [{ purchases: "551.76", lastDebit: "1.76", summaryDue: "1,352.00" }, 135176, 135200]
+  ]) {
+    const result = await convertCard({}, roundedCardPage(fields));
+    const [section] = result.statements;
+    assert.equal(validateStatementDocument(result).valid, true);
+    assert.equal(section.cardBill.totalDueMinor, printed);
+    assert.equal(section.balances.closing.amountMinor, exact);
+    assert.equal(section.balances.rounding, "nearest_rupee");
+    assert.equal(section.extraction.issues.length, 0);
+  }
+});
+
+test("HDFC withholds a checkpoint when the printed bill does not support rounding", async () => {
+  for (const [fields, reason] of [
+    [{ purchases: "551.25" }, /debits do not match/],
+    [{ credit: "200.01" }, /credits do not match/],
+    [{ printedDue: "1,350.00" }, /amount due differs/],
+    [{ printedDue: null }, /verified separately/],
+    [{ summaryDue: "1,352.00" }, /does not match the printed amount due/],
+    [{ purchases: "551.50", lastDebit: "1.50" }, /supported whole-rupee rounding rule/]
+  ]) {
+    const result = await convertCard({}, roundedCardPage(fields));
+    const [section] = result.statements;
+    assert.equal(validateStatementDocument(result).valid, true);
+    assert.equal(section.balances, null);
+    assert.match(section.extraction.issues[0].message, reason);
+  }
+});
+
+test("the contract permits rounding only with a reconciled HDFC INR PDF and explicit evidence", async () => {
+  const result = await convertCard({}, roundedCardPage());
+  for (const [alter, code] of [
+    [(document, section) => delete section.balances.rounding, "card_bill_mismatch"],
+    [(document, section) => { section.balances.opening.amountMinor += 1; }, "balance_mismatch"],
+    [document => { document.source.profile = "other-card-profile"; }, "invalid_card_rounding"],
+    [document => { document.source.extractionMethod = "manual"; }, "invalid_card_rounding"],
+    [(document, section) => { section.extraction.status = "partial"; }, "invalid_card_rounding"],
+    [(document, section) => { section.account.currency = "USD"; }, "invalid_card_rounding"]
+  ]) {
+    const updated = structuredClone(result);
+    alter(updated, updated.statements[0]);
+    assert.ok(validateStatementDocument(updated).errors.some(error => error.code === code), code);
+  }
+});
+
 test("HDFC credit card leaves ambiguous or invalid optional bill details unavailable", async () => {
   const result = await convertCard({}, page => {
     const due = page.items.find(item => item.text === "20 Feb, 2026");

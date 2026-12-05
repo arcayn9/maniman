@@ -2,6 +2,7 @@
 
 const { LayoutError, requireLayout, namedDate, numericDate, minor, safeAmount, lines, cellText, pageText,
   rowY, fitsRow, rowRules, movement } = require("./layouts.cjs");
+const { matchesWholeRupeeDue } = require("../../lib/statement-contract.js");
 
 const bank = /\bHDFC\s*Bank\b/i;
 const sectionLabel = /^(?:Domestic|International) Transactions$/i;
@@ -209,6 +210,8 @@ class HdfcCardReader {
     requireLayout(this.period && this.rows.length, "No HDFC credit card transactions could be verified.");
     requireLayout(this.pageTotals.size === 1 && this.pageTotals.has(pageCount), "HDFC credit card printed page count does not match the PDF.");
     let opening = null, closing = null;
+    let rounding;
+    let balanceIssue = "The printed HDFC billing summary could not be verified.";
     const issues = [];
     const { totalDueMinor: printedTotal = null, minimumDueMinor = null, dueDate = null } = this.billFields || {};
     const summaryTotal = this.summary?.[4] ?? null;
@@ -216,20 +219,32 @@ class HdfcCardReader {
     const totalDueMinor = conflictingTotal ? null : printedTotal ?? summaryTotal;
     if (this.summary) {
       const [prior, payments, purchases, finance, total] = this.summary;
-      if (!conflictingTotal && payments === this.credits && safeAmount(purchases + finance) === this.debits
-        && safeAmount(prior - this.credits + this.debits) === total) {
-        opening = prior;
-        closing = total;
+      if (conflictingTotal) balanceIssue = "The printed amount due differs between the HDFC bill and its billing summary.";
+      else if (payments !== this.credits) balanceIssue = "Extracted credits do not match the printed HDFC payments and credits total.";
+      else if (BigInt(purchases) + BigInt(finance) !== BigInt(this.debits)) {
+        balanceIssue = "Extracted debits do not match the printed HDFC purchases and finance charges.";
+      } else {
+        const exact = safeAmount(Number(BigInt(prior) - BigInt(this.credits) + BigInt(this.debits)));
+        const rounded = matchesWholeRupeeDue(exact, total);
+        if (exact === total || (printedTotal !== null && rounded)) {
+          opening = prior;
+          closing = exact;
+          if (rounded) rounding = "nearest_rupee";
+        } else if (rounded) {
+          balanceIssue = "The rounded amount due could not be verified separately from the HDFC billing summary.";
+        } else {
+          balanceIssue = "The calculated HDFC closing balance does not match the printed amount due or the supported whole-rupee rounding rule.";
+        }
       }
     }
     if (opening === null) issues.push({ code: "hdfc_card_unverified_balances", severity: "warning",
-      message: "HDFC card totals could not be verified against the rows. Confirm the rows against your bill. Balance checkpoints are unavailable." });
+      message: balanceIssue });
     const cardBill = {
       totalDueMinor, dueDate,
       minimumDueMinor: totalDueMinor !== null && minimumDueMinor > Math.max(0, totalDueMinor) ? null : minimumDueMinor
     };
     return { ...this.period, account: this.account, institution: "HDFC Bank", accountKind: "credit_card", currency: "INR",
-      opening, closing, rows: this.rows, issues, cardBill };
+      opening, closing, rounding, rows: this.rows, issues, cardBill };
   }
 }
 
