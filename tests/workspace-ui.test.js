@@ -181,6 +181,36 @@ test("Statements History exposes older batches and retains the deletion dialog",
   assert.doesNotMatch(settings, /data-delete-statement=|id="statementRemovalDialog"/);
 });
 
+test("Accounts opens activity and checkpoints in the chosen balance row", () => {
+  const app = harness();
+  const initial = app.call("renderAccounts");
+  assert.match(initial, /id="account-add"[^>]*hidden/);
+  assert.match(initial, /data-expand-account="main" aria-expanded="false"/);
+  assert.doesNotMatch(initial, /id="checkpointForm"/);
+  app.evaluate("selectedActivityAccountId = 'other'; accountDetail = 'checkpoints'");
+  const opened = app.call("renderAccounts");
+  assert.match(opened, /data-expand-account="other" aria-expanded="true"/);
+  assert.match(opened, /id="checkpointForm"[^>]*data-account-id="other"/);
+  assert.match(opened, />Save checkpoint<\/button>/);
+  assert.doesNotMatch(opened, /id="checkpointAccount"/);
+});
+
+test("Settings keeps backup actions and classification tools in their own sections", () => {
+  const app = harness();
+  const initial = app.call("renderSettings");
+  assert.match(initial, /data-settings-pane="preferences"[^>]*aria-pressed="true"/);
+  assert.match(initial, /data-settings-area="vault" hidden/);
+  assert.match(initial, /data-settings-area="categories" hidden/);
+  app.evaluate("settingsPane = 'categories'; activeTransactionTool = 'tags'");
+  const categories = app.call("renderSettings");
+  assert.match(categories, /data-settings-pane="categories"[^>]*aria-pressed="true"/);
+  assert.match(categories, /id="settings-vault"[\s\S]*>Restore backup<\/label>/);
+  const tagTools = app.call("renderLabelManager");
+  assert.match(tagTools, /Choose or create a tag[\s\S]*data-create-tag/);
+  assert.match(tagTools, /data-settings-destination="categories"/);
+  assert.doesNotMatch(tagTools, /id="labelNameForm"/);
+});
+
 test("a phone review uses the active row and resumes the same draft after History", () => {
   const app = harness();
   const input = JSON.parse(JSON.stringify(statement));
@@ -580,7 +610,8 @@ test("transaction charts keep transactions behind a selection and paginate drill
   assert.equal((initial.match(/class="report-chart-point"/g) || []).length, 31);
   assert.doesNotMatch(initial, /id="reportDetail"|data-edit-transaction=/);
   assert.match(initial, /Daily closing balance[\s\S]*id="balanceHistoryAccount"/);
-  assert.match(app.call("renderAccounts"), /Account activity[\s\S]*id="activityAccount"/);
+  app.evaluate("selectedActivityAccountId = state.accounts[0].id; accountDetail = 'activity'");
+  assert.match(app.call("renderAccounts"), /data-account-detail="activity" aria-pressed="true"/);
   assert.doesNotMatch(app.call("renderAccounts"), /id="dailyBalanceHistory"/);
 
   app.evaluate('reportDetail = { id: JSON.stringify(["tag", "travel"]), start: "2026-10-01", end: "2026-10-31", accountId: "", page: 0 };');

@@ -76,6 +76,9 @@ let reportDetail = null;
 const savedReportMetricVersion = 1;
 let savedReportView = { id: "", version: null, detail: null };
 let selectedActivityAccountId = "";
+let accountDetail = "";
+let accountTool = "";
+let settingsPane = "preferences";
 let selectedBalanceAccountId = "";
 let storageMode = "local";
 let syncStatus = "browser-only";
@@ -1344,19 +1347,19 @@ function renderTransactionForm(editing = null, observations = []) {
       </label>
       <label class="field span-4">
         <span data-tx-account-label class="field-label">${selectedType === "transfer" ? "From account" : "Account"}</span>
-        <select name="txAccount" class="control" required>
+        <select data-picker="Search accounts" name="txAccount" class="control" required>
           ${accountOptions(editing?.accountId)}
         </select>
       </label>
       <div data-tx-transfer-field class="span-4 transfer-only" ${selectedType === "transfer" ? "" : "hidden"}>
         <label class="field"><span class="field-label">To account</span>
-          <select name="txToAccount" class="control">${accountOptions(editing?.toAccountId)}</select>
+          <select data-picker="Search accounts" name="txToAccount" class="control">${accountOptions(editing?.toAccountId)}</select>
         </label>
         ${editing ? '<button class="button ghost small" type="button" data-create-inline-account>Create account</button>' : ""}
       </div>
       <label data-tx-category-field class="field span-4" ${selectedType === "transfer" ? "hidden" : ""}>
         <span class="field-label">Category</span>
-        <select name="txCategory" class="control">
+        <select data-picker="Search categories" name="txCategory" class="control">
           ${existingCategory}${categoryOptions(selectedType, category)}
         </select>
       </label>
@@ -1379,7 +1382,8 @@ function renderTransactionForm(editing = null, observations = []) {
       ${editing ? '<p class="span-12 statement-error" role="alert" hidden></p>' : ""}
       <div class="span-12 row-actions">
         ${editing ? '<button class="button ghost" type="button" data-cancel-inline-edit>Cancel</button>' : ""}
-        <button class="button icon" type="submit" aria-label="${editing ? "Save changes" : "Add transaction"}" title="${editing ? "Save changes" : "Add transaction"}">${actionIcon(editing ? "save" : "plus")}</button>
+        ${editing ? "" : '<button class="button ghost" type="button" data-jump-view="settings" data-settings-destination="categories">Categories &amp; tags</button>'}
+        <button class="button" type="submit" aria-label="${editing ? "Save changes" : "Add transaction"}">${editing ? "Save changes" : "Add transaction"}</button>
       </div>
     </form>
     ${observations.map(observation => renderNarrationDetails(observation.narrationDetails,
@@ -1420,11 +1424,11 @@ function renderTransactions() {
               ${[["all", "All types"], ["expense", "Expenses"], ["income", "Income"], ["transfer", "Transfers"]].map(([value, label]) =>
                 `<option value="${value}" ${ledgerView.type === value ? "selected" : ""}>${label}</option>`).join("")}
             </select>
-            <select id="txFilterAccount" class="control" aria-label="Filter account">
+            <select data-picker="Search accounts" id="txFilterAccount" class="control" aria-label="Filter account">
               <option value="all">All accounts</option>
               ${accountOptions(ledgerView.account)}
             </select>
-            <select id="txFilterTag" class="control" aria-label="Filter by tag">
+            <select data-picker="Search tags" id="txFilterTag" class="control" aria-label="Filter by tag">
               <option value="all">All tags</option>
               <option value="none" ${ledgerView.tag === "none" ? "selected" : ""}>No tags</option>
               ${tags.map(tag => `<option value="tag:${escapeHtml(tag)}" ${ledgerView.tag === `tag:${tag}` ? "selected" : ""}>${escapeHtml(tag)}</option>`).join("")}
@@ -1664,10 +1668,9 @@ function applyLedgerBulkChanges(ledger, changes, undo = false) {
   return { next: { ...ledger, transactions }, count };
 }
 
-function ledgerBulkTagOptions(selected, query) {
-  const search = cleanTagName(query);
-  return `<option value="">None</option>${state.tags.filter(tag => tag.id === selected || tag.name.toLowerCase().includes(search))
-    .map(tag => `<option value="${escapeHtml(tag.id)}" ${tag.id === selected ? "selected" : ""}>${escapeHtml(tag.name)}</option>`).join("")}`;
+function tagPickerOptions(selected, placeholder = "None") {
+  return `<option value="">${placeholder}</option>${state.tags.map(tag =>
+    `<option value="${escapeHtml(tag.id)}" ${tag.id === selected ? "selected" : ""}>${escapeHtml(tag.name)}</option>`).join("")}`;
 }
 
 function renderLedgerBulkPanel(result) {
@@ -1677,7 +1680,6 @@ function renderLedgerBulkPanel(result) {
   if (ledgerBulk.transferMerge) return renderManualTransferMerge();
   const { selected, options, preview, error } = ledgerBulk;
   const option = (item, current) => `<option value="${escapeHtml(item.id)}" ${current === item.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`;
-  const tagSearch = ledgerBulk.tagSearch || "";
   const previewRows = preview && new Map(state.transactions.map(tx => [tx.id, tx]));
   return `<section class="ledger-bulk-editor stack compact-stack" aria-label="Bulk edit transactions">
     <div class="row-actions ledger-bulk-actions">
@@ -1687,14 +1689,12 @@ function renderLedgerBulkPanel(result) {
       <button class="button ghost small" type="button" id="cancelLedgerBulk">Close bulk edit</button>${undo}
     </div>
     <form id="ledgerBulkForm" class="workspace-filter-form">
-      <label class="field"><span class="field-label">Convert to transfer</span><select class="control" name="transferAccountId">
+      <label class="field"><span class="field-label">Convert to transfer</span><select data-picker="Search accounts" class="control" name="transferAccountId">
         <option value="">Keep transaction types</option>${state.accounts.map(account => option(account, options.transferAccountId)).join("")}</select></label>
       ${options.transferAccountId ? '<p class="muted">This account receives expenses and sends income.</p>' : ["expense", "income"].map(type => `<label class="field"><span class="field-label">${titleCase(type)} category</span>
-        <select class="control" name="${type}"><option value="">Keep category</option>${transactionCategories(type).map(item => option(item, options[type])).join("")}</select></label>`).join("")}
-      <label class="field"><span class="field-label">Search or name a tag</span><input class="control" id="ledgerBulkTagSearch" type="search" maxlength="60" value="${escapeHtml(tagSearch)}"></label>
-      <button class="button ghost" type="button" id="createLedgerBulkTag" ${cleanTagName(tagSearch) ? "" : "disabled"}>Create tag</button>
+        <select data-picker="Search categories" class="control" name="${type}"><option value="">Keep category</option>${transactionCategories(type).map(item => option(item, options[type])).join("")}</select></label>`).join("")}
       ${[["addTag", "Add tag"], ["removeTag", "Remove tag"]].map(([name, label]) => `<label class="field"><span class="field-label">${label}</span>
-        <select class="control" name="${name}">${ledgerBulkTagOptions(options[name], tagSearch)}</select></label>`).join("")}
+        <select data-picker="Search tags" ${name === "addTag" ? "data-create-tag" : ""} class="control" name="${name}">${tagPickerOptions(options[name])}</select></label>`).join("")}
       <button class="button ghost" type="submit" ${selected.size ? "" : "disabled"}>Preview changes</button>
     </form>
     ${error ? `<p class="statement-error" role="alert">${escapeHtml(error)}</p>` : ""}
@@ -1980,8 +1980,8 @@ function renderAccountFields() {
       <input id="accountName" class="control" type="text" placeholder="HDFC Savings" required>
     </label>
     <label class="field span-6">
-      <span class="field-label">Category</span>
-      <select id="accountCategory" class="control" required>
+      <span class="field-label">Account type</span>
+      <select data-picker="Search account types" id="accountCategory" class="control" required>
         ${accountCategoryOptions()}
       </select>
     </label>
@@ -2014,34 +2014,28 @@ function renderAccountFields() {
 
 function renderAccounts() {
   const netWorth = totalBalance();
-  const paymentTotal = totalAccountsByKind("payment");
-  const assetTotal = totalAccountsByKind("asset");
-
   return `
-    ${pageHeader("Accounts", `${netWorth === null ? "Net worth unavailable until all account balances are known" : formatMoney(netWorth) + " net worth"}`, "")}
-    <section class="metric-grid">
-      ${metricCard("Payment Accounts", formatAccountBalance(paymentTotal), "Savings, card, cash, wallets")}
-      ${metricCard("Assets", formatAccountBalance(assetTotal), "FD, RD, stocks, funds")}
-      ${metricCard("Categories", String(state.accountCategories.length), "Configurable")}
-      ${metricCard("Transfers", String(state.transactions.filter((tx) => tx.type === "transfer").length), "Neutral to cashflow")}
-    </section>
-
-    <div class="split">
-      <article class="card">
+    ${pageHeader("Accounts", netWorth === null ? "Net worth unavailable until all account balances are known" : formatMoney(netWorth) + " net worth", "")}
+    <div class="stack">
+      <div class="row-actions account-tools" role="group" aria-label="Account actions">
+        ${[["add", "Add account"], ["types", "Account types"], ["transfer", "Transfer funds"]].map(([key, label]) =>
+          `<button class="button ${key === "add" ? "" : "ghost"}" type="button" data-account-tool="${key}" aria-controls="account-${key}" aria-expanded="${accountTool === key}">${label}</button>`).join("")}
+      </div>
+      <article class="card" id="account-add" data-account-tool-panel="add" ${accountTool === "add" ? "" : "hidden"}>
         <div class="card-header">
           <h2 class="card-title">Add account</h2>
         </div>
         <form id="accountForm" class="form-grid">
           ${renderAccountFields()}
           <div class="span-12 row-actions">
-            <button class="button icon" type="submit" aria-label="Add account" title="Add account">${actionIcon("plus")}</button>
+            <button class="button" type="submit">Add account</button>
           </div>
         </form>
       </article>
 
-      <article class="card">
+      <article class="card" id="account-types" data-account-tool-panel="types" ${accountTool === "types" ? "" : "hidden"}>
         <div class="card-header">
-          <h2 class="card-title">Add account category</h2>
+          <h2 class="card-title">Account types</h2>
         </div>
         <form id="accountCategoryForm" class="form-grid">
           <label class="field span-5">
@@ -2060,23 +2054,52 @@ function renderAccounts() {
             <input id="newAccountCategoryColor" class="control" type="color" value="#4d69c8">
           </label>
           <div class="span-12 row-actions">
-            <button class="button icon" type="submit" aria-label="Add category" title="Add category">${actionIcon("plus")}</button>
+            <button class="button" type="submit">Add account type</button>
           </div>
         </form>
-        ${renderMetadataList("accountCategories", "Edit account categories")}
+        ${renderMetadataList("accountCategories", "Edit account types")}
       </article>
-    </div>
+      <article class="card" id="account-transfer" data-account-tool-panel="transfer" ${accountTool === "transfer" ? "" : "hidden"}>
+        <div class="card-header">
+          <h2 class="card-title">Transfer funds</h2>
+          <span class="chip">Neutral cashflow</span>
+        </div>
+        <form id="transferForm" class="form-grid">
+          <label class="field span-6">
+            <span class="field-label">From</span>
+            <select data-picker="Search accounts" id="transferFrom" class="control">${accountOptions()}</select>
+          </label>
+          <label class="field span-6">
+            <span class="field-label">To</span>
+            <select data-picker="Search accounts" id="transferTo" class="control">${accountOptions(state.accounts[1]?.id)}</select>
+          </label>
+          <label class="field span-4">
+            <span class="field-label">Amount</span>
+            <input id="transferAmount" class="control" type="number" min="0.01" step="0.01" required>
+          </label>
+          <label class="field span-4">
+            <span class="field-label">Date</span>
+            <input id="transferDate" class="control" type="date" value="${todayIso()}" required>
+          </label>
+          <label class="field span-4">
+            <span class="field-label">Description</span>
+            <input id="transferDescription" class="control" type="text" value="Transfer">
+          </label>
+          <div class="span-12 row-actions">
+            <button class="button" type="submit">Record transfer</button>
+          </div>
+        </form>
+      </article>
+      <article class="card">
+        <div class="card-header"><h2 class="card-title">Balances</h2></div>
+        <div class="account-groups">${state.accountCategories.map(renderAccountGroup).join("")}</div>
+      </article>
+    </div>`;
+}
 
-    <article class="card section-gap">
-      <div class="card-header">
-        <h2 class="card-title">Balance checkpoint</h2>
-        <span class="chip">Trusted balance</span>
-      </div>
-      <form id="checkpointForm" class="form-grid">
-        <label class="field span-3">
-          <span class="field-label">Account</span>
-          <select id="checkpointAccount" class="control">${accountOptions(selectedActivityAccountId)}</select>
-        </label>
+function renderContextualCheckpointForm(accountId) {
+  return `
+      <form id="checkpointForm" class="form-grid" data-account-id="${escapeHtml(accountId)}">
         <label class="field span-3">
           <span class="field-label">Balance</span>
           <input id="checkpointBalance" class="control" type="number" step="0.01" required>
@@ -2097,66 +2120,9 @@ function renderAccounts() {
           <input id="checkpointNote" class="control" type="text" placeholder="Statement closing balance, manual reconciliation">
         </label>
         <div class="span-12 row-actions">
-          <button class="button icon" type="submit" aria-label="Save balance checkpoint" title="Save balance checkpoint">${actionIcon("save")}</button>
+          <button class="button" type="submit">Save checkpoint</button>
         </div>
-      </form>
-    </article>
-
-    <div class="split section-gap">
-      <article class="card">
-        <div class="card-header">
-          <h2 class="card-title">Transfer funds</h2>
-          <span class="chip">Neutral cashflow</span>
-        </div>
-        <form id="transferForm" class="form-grid">
-          <label class="field span-6">
-            <span class="field-label">From</span>
-            <select id="transferFrom" class="control">${accountOptions()}</select>
-          </label>
-          <label class="field span-6">
-            <span class="field-label">To</span>
-            <select id="transferTo" class="control">${accountOptions(state.accounts[1]?.id)}</select>
-          </label>
-          <label class="field span-4">
-            <span class="field-label">Amount</span>
-            <input id="transferAmount" class="control" type="number" min="0.01" step="0.01" required>
-          </label>
-          <label class="field span-4">
-            <span class="field-label">Date</span>
-            <input id="transferDate" class="control" type="date" value="${todayIso()}" required>
-          </label>
-          <label class="field span-4">
-            <span class="field-label">Description</span>
-            <input id="transferDescription" class="control" type="text" value="Transfer">
-          </label>
-          <div class="span-12 row-actions">
-            <button class="button" type="submit">Record transfer</button>
-          </div>
-        </form>
-      </article>
-
-      <article class="card">
-        <div class="card-header">
-          <h2 class="card-title">Account activity</h2>
-          <select id="activityAccount" class="control compact" aria-label="Account for activity" ${state.accounts.length ? "" : "disabled"}>
-            ${accountOptions(selectedActivityAccountId)}
-          </select>
-        </div>
-        <div id="accountActivityList" class="transaction-list">
-          ${renderAccountActivity(selectedActivityAccountId)}
-        </div>
-      </article>
-    </div>
-
-    <article class="card section-gap">
-      <div class="card-header">
-        <h2 class="card-title">Balances</h2>
-      </div>
-      <div class="account-groups">
-        ${state.accountCategories.map(renderAccountGroup).join("")}
-      </div>
-    </article>
-  `;
+      </form>`;
 }
 
 function calendarMonthBounds(month) {
@@ -2846,7 +2812,11 @@ function renderSettings() {
   const serverLabel = storageModeLabel();
   return `
     ${pageHeader("Settings", "Local data controls", "")}
-    <section class="settings-grid">
+    <div class="transaction-tools settings-tabs" role="group" aria-label="Settings sections">
+      ${[["preferences", "Preferences"], ["categories", "Categories & tags"], ["vault", "Vault & sync"]].map(([key, label]) =>
+        `<button class="transaction-tool" type="button" data-settings-pane="${key}" aria-controls="settings-${key}" aria-pressed="${settingsPane === key}">${label}</button>`).join("")}
+    </div>
+    <section id="settings-preferences" class="section-gap-small" data-settings-area="preferences" ${settingsPane === "preferences" ? "" : "hidden"}>
       <article class="card">
         <div class="card-header">
           <h2 class="card-title">Preferences</h2>
@@ -2869,15 +2839,17 @@ function renderSettings() {
         </div>
       </article>
 
+    </section>
+    <section id="settings-vault" class="settings-grid section-gap-small" data-settings-area="vault" ${settingsPane === "vault" ? "" : "hidden"}>
       <article class="card">
         <div class="card-header">
-          <h2 class="card-title">Data</h2>
+          <h2 class="card-title">Vault backups and data</h2>
           <span class="chip">${dataCount} records</span>
         </div>
         <div class="stack">
           <span class="chip">${serverLabel}</span>
           <button id="settingsExportBtn" class="button" type="button">Export encrypted backup</button>
-          <label class="button ghost file-button" for="settingsImportFile">Import JSON</label>
+          <label class="button ghost file-button" for="settingsImportFile">Restore backup</label>
           <input id="settingsImportFile" class="sr-only" type="file" accept="application/json,.json">
           <button id="freshStartBtn" class="button ghost" type="button">Start fresh</button>
           <button id="demoResetBtn" class="button ghost" type="button">Restore starter data</button>
@@ -2892,10 +2864,13 @@ function renderSettings() {
         ${renderCloudSyncSettings()}
       </article>
 
+    </section>
+    <section id="settings-categories" class="settings-grid section-gap-small" data-settings-area="categories" ${settingsPane === "categories" ? "" : "hidden"}>
       <article class="card">
         <div class="card-header">
           <h2 class="card-title">Transaction categories</h2>
         </div>
+        <details class="format-help"><summary>Add category</summary>
         <form id="transactionCategoryForm" class="form-grid">
           <label class="field span-3">
             <span class="field-label">Type</span>
@@ -2917,16 +2892,18 @@ function renderSettings() {
             <input id="newTxCategoryColor" class="control" type="color" value="#6b7280">
           </label>
           <div class="span-12 row-actions">
-            <button class="button icon" type="submit" aria-label="Add category" title="Add category">${actionIcon("plus")}</button>
+            <button class="button" type="submit">Add category</button>
           </div>
         </form>
-        ${renderMetadataList("transactionCategories", "Edit transaction categories")}
+        </details>
+        ${renderMetadataList("transactionCategories", "Edit transaction categories", true)}
       </article>
 
       <article class="card">
         <div class="card-header">
           <h2 class="card-title">Tags</h2>
         </div>
+        <details class="format-help"><summary>Add tag</summary>
         <form id="tagForm" class="form-grid">
           <label class="field span-4">
             <span class="field-label">Tag</span>
@@ -2941,10 +2918,11 @@ function renderSettings() {
             <input id="newTagColor" class="control" type="color" value="#0f766e">
           </label>
           <div class="span-12 row-actions">
-            <button class="button icon" type="submit" aria-label="Add tag" title="Add tag">${actionIcon("plus")}</button>
+            <button class="button" type="submit">Add tag</button>
           </div>
         </form>
-        ${renderMetadataList("tags", "Edit tags")}
+        </details>
+        ${renderMetadataList("tags", "Edit tags", true)}
       </article>
     </section>
   `;
@@ -3009,6 +2987,7 @@ function bindViewEvents() {
     button.addEventListener("click", () => {
       activeView = button.dataset.jumpView;
       if (button.dataset.statementDestination) statementTab = button.dataset.statementDestination;
+      if (button.dataset.settingsDestination) settingsPane = button.dataset.settingsDestination;
       state.settings.lastView = activeView;
       rememberDeviceView();
       render();
@@ -3034,6 +3013,159 @@ function bindViewEvents() {
   dom.viewRoot.querySelectorAll("[data-edit-metadata]").forEach(button => button.addEventListener("click", () => {
     openMetadataEditor(button.dataset.editMetadata, button.dataset.metadataId);
   }));
+  bindSearchablePickers(dom.viewRoot);
+}
+
+const searchablePickers = new WeakMap();
+let pickerSequence = 0;
+
+function focusPicker(control, options) {
+  if (!control) return;
+  const picker = searchablePickers.get(control);
+  picker?.sync();
+  (picker?.input || control).focus(options);
+}
+
+function bindSearchablePickers(root) {
+  root.querySelectorAll("select[data-picker]").forEach(select => {
+    if (searchablePickers.has(select)) return;
+    const fieldLabel = select.closest(".field")?.querySelector(".field-label");
+    const explicitLabel = select.getAttribute("aria-label");
+    const label = explicitLabel || fieldLabel?.textContent.trim() || select.dataset.picker;
+    const id = `picker-options-${++pickerSequence}`;
+    const wrapper = document.createElement("span");
+    wrapper.className = "search-picker";
+    wrapper.innerHTML = `<input class="control search-picker-input" type="text" role="combobox" autocomplete="off"
+      aria-autocomplete="list" aria-expanded="false" aria-controls="${id}">
+      <span class="search-picker-chevron" aria-hidden="true">${actionIcon("chevron-down")}</span>
+      <span class="search-picker-menu" hidden><span id="${id}" role="listbox"></span>
+        <span class="search-picker-empty muted" role="status" hidden>No matching options</span></span>`;
+    select.before(wrapper);
+    wrapper.append(select);
+    select.hidden = true;
+    const input = wrapper.querySelector("input");
+    const menu = wrapper.querySelector(".search-picker-menu");
+    const listbox = wrapper.querySelector("[role=listbox]");
+    const empty = wrapper.querySelector(".search-picker-empty");
+    if (fieldLabel && !explicitLabel) {
+      fieldLabel.id ||= `${id}-label`;
+      input.setAttribute("aria-labelledby", fieldLabel.id);
+      listbox.setAttribute("aria-labelledby", fieldLabel.id);
+    } else {
+      input.setAttribute("aria-label", label);
+      listbox.setAttribute("aria-label", label);
+    }
+    if (select.required) input.setAttribute("aria-required", "true");
+    let choices = [];
+    let active = -1;
+
+    function sync() {
+      input.disabled = select.disabled;
+      if (menu.hidden) input.value = select.selectedOptions[0]?.textContent.trim() || "";
+    }
+
+    function highlight(index) {
+      active = index;
+      for (const [i, option] of Array.from(listbox.children).entries()) {
+        option.setAttribute("aria-selected", String(i === index));
+      }
+      const option = listbox.children[index];
+      if (option) {
+        input.setAttribute("aria-activedescendant", option.id);
+        option.scrollIntoView({ block: "nearest", inline: "nearest" });
+      } else input.removeAttribute("aria-activedescendant");
+    }
+
+    function showOptions() {
+      const search = text => text.toLowerCase().replace(/[-\s]+/g, " ");
+      const query = search(input.value.trim());
+      const options = Array.from(select.options).filter(option => !option.disabled && !option.hidden);
+      choices = options.map(option => ({ value: option.value, label: option.textContent.trim() }))
+        .filter(option => search(option.label).includes(query));
+      const name = select.hasAttribute("data-create-tag") ? cleanTagName(input.value) : "";
+      if (name && name.length <= 60 && !state.tags.some(tag => tag.name === name)) choices.push({ name, label: `Create “${name}”` });
+      listbox.replaceChildren(...choices.map((choice, index) => {
+        const element = document.createElement("span");
+        element.id = `${id}-${index}`;
+        element.dataset.pickerIndex = String(index);
+        element.setAttribute("role", "option");
+        if (choice.name) element.className = "search-picker-create";
+        element.textContent = choice.label;
+        return element;
+      }));
+      empty.hidden = choices.length > 0;
+      highlight(-1);
+    }
+
+    function open(keepQuery = false) {
+      if (input.disabled || !menu.hidden) return;
+      if (!keepQuery) input.value = "";
+      input.placeholder = select.dataset.picker;
+      menu.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      showOptions();
+    }
+
+    function close() {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      input.placeholder = "";
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+      sync();
+    }
+
+    function choose(index) {
+      const choice = choices[index];
+      if (!choice) return;
+      close();
+      if (choice.name) { void createPickerTag(select, choice.name); return; }
+      if (select.value === choice.value) return;
+      select.value = choice.value;
+      input.removeAttribute("aria-invalid");
+      sync();
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+
+    input.addEventListener("focus", () => { if (menu.hidden) input.select(); });
+    input.addEventListener("click", () => open());
+    input.addEventListener("input", () => { if (menu.hidden) open(true); else showOptions(); });
+    input.addEventListener("blur", close);
+    input.addEventListener("keydown", event => {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault();
+        open();
+        if (choices.length) highlight(active === -1 && event.key === "ArrowUp" ? choices.length - 1 :
+          Math.max(0, Math.min(choices.length - 1, active + (event.key === "ArrowDown" ? 1 : -1))));
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        if (menu.hidden) { open(); return; }
+        choose(active < 0 && choices.length === 1 ? 0 : active);
+      } else if (event.key === "Escape" && !menu.hidden) {
+        event.preventDefault();
+        event.stopPropagation();
+        close();
+      }
+    });
+    menu.addEventListener("mousedown", event => { if (event.target.closest("[data-picker-index]")) event.preventDefault(); });
+    menu.addEventListener("click", event => {
+      const option = event.target.closest("[data-picker-index]");
+      if (!option) return;
+      event.preventDefault();
+      choose(Number(option.dataset.pickerIndex));
+    });
+    select.addEventListener("invalid", event => {
+      event.preventDefault();
+      input.setAttribute("aria-invalid", "true");
+      input.focus();
+      open();
+      showToast(`Choose an option for ${label}.`);
+    });
+    new MutationObserver(() => { if (menu.hidden) sync(); else showOptions(); })
+      .observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "hidden"] });
+    searchablePickers.set(select, { input, sync });
+    sync();
+  });
 }
 
 function bindTransactionRowActions(root = document) {
@@ -3075,6 +3207,7 @@ function openInlineTransactionEditor(button) {
   button.setAttribute("aria-expanded", "true");
   const form = editor.querySelector("form");
   bindTransactionFormFields(form);
+  bindSearchablePickers(form);
   const original = form.querySelector("[data-original-statement-description]");
   if (original) bindOriginalStatementDescription(original, observations);
   const accounts = new Map();
@@ -3114,7 +3247,7 @@ function openInlineTransactionEditor(button) {
       picker.add(new Option(account.name + " (new)", account.id));
       picker.value = account.id;
       closeAccountForm();
-      picker.focus();
+      focusPicker(picker);
     });
     accountForm.querySelector("#accountName").focus();
   });
@@ -3359,8 +3492,8 @@ function metadataEditButton(collection, item, text = "") {
     aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${text || actionIcon("pencil")}</button>`;
 }
 
-function renderMetadataList(collection, title) {
-  return `<details class="format-help metadata-list section-gap-small" data-metadata-list="${collection}">
+function renderMetadataList(collection, title, open = false) {
+  return `<details class="format-help metadata-list section-gap-small" data-metadata-list="${collection}" ${open ? "open" : ""}>
     <summary>${title}</summary><ul>${state[collection].map(item => `<li><span>${escapeHtml(item.name)}
       ${item.type || item.kind ? `<small class="muted"> · ${escapeHtml(titleCase(item.type || item.kind))}</small>` : ""}</span>
       ${metadataEditButton(collection, item)}</li>`).join("")}</ul></details>`;
@@ -3485,23 +3618,21 @@ function renderLabelManager() {
   const start = (review?.page || 0) * 30;
   const displayed = matches.slice(start, start + 30);
   return `<section id="manageTags" class="card stack" aria-labelledby="transaction-tool-tags" ${activeTransactionTool === "tags" ? "" : "hidden"}>
-    <form id="labelNameForm" class="workspace-filter-form">
-      <label class="field"><span class="field-label">Tag name</span><input class="control" name="name" maxlength="60" required></label>
-      <button class="button ghost" type="submit" value="create">Create tag</button>
-      ${label ? metadataEditButton("tags", label, "Edit selected tag") : ""}
-    </form>
     <form id="labelPreviewForm" class="workspace-filter-form">
-      <label class="field"><span class="field-label">Tag</span><select name="label" class="control" required>
-        <option value="">Choose tag</option>
-        ${state.tags.map(item => `<option value="${escapeHtml(item.id)}" ${item.id === label?.id ? "selected" : ""}>${escapeHtml(item.name)}</option>`).join("")}</select></label>
+      <label class="field"><span class="field-label">Choose or create a tag</span><select name="label" data-picker="Search or name a tag" data-create-tag class="control" required>
+        ${tagPickerOptions(label?.id, "Choose a tag")}</select></label>
       <label class="field"><span class="field-label">Match field</span><select name="field" class="control">
         <option value="description">Description phrase</option><option value="counterparty" ${review?.field === "counterparty" ? "selected" : ""}>Counterparty</option>
       </select></label>
       <label class="field"><span class="field-label">Find similar transactions</span>
         <input name="phrase" class="control" maxlength="120" value="${escapeHtml(review?.phrase || "")}" placeholder="All transactions if blank"></label>
-      <button class="button ghost" type="submit">Preview matches</button>
+      <button class="button" type="submit">Preview matches</button>
       <button class="button ghost" type="button" id="clearLabelSearch">Clear search</button>
     </form>
+    <div class="row-actions">
+      ${label ? metadataEditButton("tags", label, "Edit selected tag") : ""}
+      <button class="button ghost small" type="button" data-jump-view="settings" data-settings-destination="categories">Categories &amp; tags</button>
+    </div>
     ${showingMatches ? `<div>
       <p class="muted">${matches.length} matching transactions${review.phrase ? ` · ${review.field === "counterparty" ? "Counterparty" : "Description"} · ${escapeHtml(maskNarratedAccountNumbers(review.phrase))}` : ""}</p>
       <div class="row-actions"><button class="button ghost small" id="selectLabelRows" type="button" ${displayed.length ? "" : "disabled"}>Select shown</button>
@@ -3528,15 +3659,32 @@ function saveLabelChange(next, onSaved, message) {
   }, () => showToast("Could not save tag changes. The ledger is unchanged."));
 }
 
+async function createPickerTag(select, name) {
+  const next = { ...state, tags: [...state.tags] };
+  const id = renameOrCreateLabel(next, "", name);
+  if (!id) return showToast("Use a unique tag name of up to 60 characters.");
+  await saveLedgerUpdate(next, () => {
+    if (select.isConnected) {
+      select.add(new Option(name, id));
+      const filter = document.querySelector("#txFilterTag");
+      if (filter && !Array.from(filter.options).some(option => option.value === `tag:${name}`)) {
+        filter.add(new Option(name, `tag:${name}`));
+      }
+      select.value = id;
+      focusPicker(select, { preventScroll: true });
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    showToast("Tag created.");
+  }, () => showToast("The tag could not be saved. Try again."));
+}
+
 function bindLabelManager() {
-  document.querySelector("#labelNameForm")?.addEventListener("submit", event => {
-    event.preventDefault();
-    const next = JSON.parse(JSON.stringify(state));
-    const id = renameOrCreateLabel(next, "", new FormData(event.currentTarget).get("name"));
-    if (!id) return showToast("Choose a valid tag name that is not already in use.");
-    saveLabelChange(next, () => {
-      labelReview = { labelId: id, field: "description", phrase: "", page: 0, selected: new Set() };
-    }, "Tag saved.");
+  const preview = document.querySelector("#labelPreviewForm");
+  preview?.elements.label.addEventListener("change", event => {
+    labelReview = { labelId: event.target.value, field: preview.elements.field.value,
+      phrase: preview.elements.phrase.value, page: 0, selected: new Set(), previewed: false };
+    render();
+    focusPicker(document.querySelector("#labelPreviewForm").elements.label, { preventScroll: true });
   });
   document.querySelector("#labelPreviewForm")?.addEventListener("submit", event => {
     event.preventDefault();
@@ -3660,7 +3808,8 @@ function bindTransactionEvents() {
   const refreshBulk = focus => {
     if (!bulk) return;
     bulk.innerHTML = renderLedgerBulkPanel(result);
-    if (focus) bulk.querySelector(focus)?.focus({ preventScroll: true });
+    bindSearchablePickers(bulk);
+    if (focus) focusPicker(bulk.querySelector(focus), { preventScroll: true });
   };
   const refresh = () => {
     result = currentLedgerResult();
@@ -3689,7 +3838,10 @@ function bindTransactionEvents() {
     if (!clear && !reset) return;
     const controls = { scope: period, type, account, tag };
     const fields = reset ? Object.keys(controls) : [clear.dataset.clearLedgerFilter];
-    for (const field of fields) controls[field].value = defaultLedgerView[field];
+    for (const field of fields) {
+      controls[field].value = defaultLedgerView[field];
+      searchablePickers.get(controls[field])?.sync();
+    }
     filter();
     search.focus();
   });
@@ -3753,14 +3905,6 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
     ledgerBulk.error = "";
     refreshBulk(`[name="${name}"]`);
   });
-  panel.addEventListener("input", event => {
-    if (!ledgerBulk || event.target.id !== "ledgerBulkTagSearch") return;
-    ledgerBulk.tagSearch = event.target.value;
-    for (const name of ["addTag", "removeTag"]) {
-      panel.querySelector(`[name="${name}"]`).innerHTML = ledgerBulkTagOptions(ledgerBulk.options[name], ledgerBulk.tagSearch);
-    }
-    panel.querySelector("#createLedgerBulkTag").disabled = !cleanTagName(ledgerBulk.tagSearch);
-  });
   panel.addEventListener("submit", event => {
     event.preventDefault();
     if (!ledgerBulk) return;
@@ -3804,23 +3948,6 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
         if (!ledgerBulk?.transferMerge) return;
         const ids = [...ledgerBulk.selected];
         if (ledgerBulk.suggestionKey === transferPairKey(ids)) await rejectTransferSuggestion(ids);
-        break;
-      }
-      case "createLedgerBulkTag": {
-        const name = cleanTagName(ledgerBulk.tagSearch || "");
-        const existing = state.tags.find(tag => tag.name === name);
-        const chosen = id => {
-          ledgerBulk.options.addTag = id;
-          ledgerBulk.preview = null;
-          ledgerBulk.error = "";
-          refreshBulk('[name="addTag"]');
-        };
-        if (existing) { chosen(existing.id); break; }
-        const next = { ...state, tags: [...state.tags] };
-        const id = renameOrCreateLabel(next, "", name);
-        if (!id) return showToast("Enter a tag name of up to 60 characters.");
-        await saveLedgerUpdate(next, () => { chosen(id); showToast("Tag created."); },
-          () => showToast("The tag could not be saved. Try again."));
         break;
       }
       case "applyLedgerBulk": {
@@ -4164,6 +4291,7 @@ function bindAccountFields(form) {
   };
   openingInput.addEventListener("input", updateOpeningFields);
   updateOpeningFields();
+  bindSearchablePickers(form);
   return () => {
     const name = form.querySelector("#accountName").value.trim();
     if (!name) return { error: "Enter an account name." };
@@ -4196,9 +4324,9 @@ function bindAccountEvents() {
     await saveAccountChange(next, "Account added.");
   });
 
-  document.querySelector("#checkpointForm").addEventListener("submit", (event) => {
+  document.querySelector("#checkpointForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
-    const accountId = document.querySelector("#checkpointAccount").value;
+    const accountId = event.currentTarget.dataset.accountId;
     const balance = Number(document.querySelector("#checkpointBalance").value);
     const date = document.querySelector("#checkpointDate").value || todayIso();
     if (!accountId || !Number.isFinite(balance)) {
@@ -4216,6 +4344,7 @@ function bindAccountEvents() {
     showToast(added ? "Balance checkpoint saved." : "That checkpoint already exists.");
     saveState();
     render();
+    document.querySelector('#checkpointForm button[type="submit"]')?.focus({ preventScroll: true });
   });
 
   document.querySelector("#accountCategoryForm").addEventListener("submit", (event) => {
@@ -4264,10 +4393,28 @@ function bindAccountEvents() {
     render();
   });
 
-  document.querySelector("#activityAccount").addEventListener("change", (event) => {
-    selectedActivityAccountId = event.target.value;
-    document.querySelector("#accountActivityList").innerHTML = renderAccountActivity(selectedActivityAccountId);
-  });
+  document.querySelectorAll("[data-account-tool]").forEach(button => button.addEventListener("click", () => {
+    const key = button.dataset.accountTool;
+    accountTool = accountTool === key ? "" : key;
+    document.querySelectorAll("[data-account-tool-panel]").forEach(panel => {
+      panel.hidden = panel.dataset.accountToolPanel !== accountTool;
+    });
+    document.querySelectorAll("[data-account-tool]").forEach(control => {
+      control.setAttribute("aria-expanded", String(control.dataset.accountTool === accountTool));
+    });
+  }));
+  document.querySelectorAll("[data-expand-account]").forEach(button => button.addEventListener("click", () => {
+    const id = button.dataset.expandAccount;
+    accountDetail = selectedActivityAccountId === id && accountDetail ? "" : "activity";
+    selectedActivityAccountId = id;
+    render();
+    [...document.querySelectorAll("[data-expand-account]")].find(control => control.dataset.expandAccount === id)?.focus({ preventScroll: true });
+  }));
+  document.querySelectorAll("[data-account-detail]").forEach(button => button.addEventListener("click", () => {
+    accountDetail = button.dataset.accountDetail;
+    render();
+    document.querySelector(`[data-account-detail="${accountDetail}"]`)?.focus({ preventScroll: true });
+  }));
 
   document.querySelectorAll("[data-bank-account-number]").forEach((form) => {
     const input = form.querySelector("input");
@@ -4413,6 +4560,14 @@ function bindBillEvents() {
 }
 
 function bindSettingsEvents() {
+  const tabs = document.querySelectorAll("[data-settings-pane]");
+  tabs.forEach(button => button.addEventListener("click", () => {
+    settingsPane = button.dataset.settingsPane;
+    tabs.forEach(tab => tab.setAttribute("aria-pressed", String(tab.dataset.settingsPane === settingsPane)));
+    document.querySelectorAll("[data-settings-area]").forEach(section => {
+      section.hidden = section.dataset.settingsArea !== settingsPane;
+    });
+  }));
   document.querySelector("#settingsAutoLock")?.addEventListener("change", (event) => {
     state.settings.vaultAutoLockMinutes = Math.max(1, Math.min(120, Number(event.target.value) || 15));
     saveState();
@@ -4765,17 +4920,35 @@ function renderAccountRow(account) {
   const category = findAccountCategory(account.categoryId);
   const checkpoint = latestBalanceCheckpoint(account.id);
   const canDeleteCheckpoint = checkpoint && checkpoint.source !== "account_created";
+  const expanded = Boolean(accountDetail && selectedActivityAccountId === account.id);
   return `
+    <div class="account-entry">
     <div class="account-row">
       <div>
-        <p class="row-title">
+        <button class="account-row-name" type="button" data-expand-account="${escapeHtml(account.id)}" aria-expanded="${expanded}">
           <span class="wallet-swatch" style="--swatch:${account.color || category?.color}"></span>
-          ${escapeHtml(account.name)}
-        </p>
+          ${escapeHtml(account.name)} ${actionIcon("chevron-down")}
+        </button>
         <div class="row-meta">
           <span>${escapeHtml(category?.name || "Account")}</span>
           ${checkpoint ? `<span>${checkpointLabel(checkpoint)}</span>` : `<span>${account.openingBalance === null ? "No balance checkpoint" : "Opening " + formatMoney(account.openingBalance)}</span>`}
+          ${isBankAccount(account) && account.bankAccountNumber && !expanded ? `<span>Account ending in ${escapeHtml(account.bankAccountNumber.slice(-4))}</span>` : ""}
         </div>
+
+      </div>
+      <div class="row-actions">
+        <span class="amount">${formatAccountBalance(accountBalance(account.id))}</span>
+        ${metadataEditButton("accounts", account)}
+        ${canDeleteCheckpoint ? `<button class="button ghost small icon" type="button" data-delete-checkpoint="${checkpoint.id}" data-checkpoint-account="${account.id}" aria-label="Remove balance checkpoint: ${escapeHtml(account.name)}" title="Remove balance checkpoint: ${escapeHtml(account.name)}">${actionIcon("circle-minus")}</button>` : ""}
+        <button class="button ghost small icon is-danger" type="button" data-delete-account="${account.id}" aria-label="Delete account: ${escapeHtml(account.name)}" title="Delete account: ${escapeHtml(account.name)}">${actionIcon("trash")}</button>
+      </div>
+    </div>
+    ${expanded ? `<section class="account-detail" aria-label="${escapeHtml(account.name)} details">
+      <div class="transaction-tools" role="group" aria-label="Account details">
+        ${[["activity", "Activity"], ["checkpoints", "Balance checkpoints"]].map(([key, label]) =>
+          `<button class="transaction-tool" type="button" data-account-detail="${key}" aria-pressed="${accountDetail === key}">${label}</button>`).join("")}
+      </div>
+      ${accountDetail === "activity" ? `<div class="transaction-list">${renderAccountActivity(account.id)}</div>` : renderContextualCheckpointForm(account.id)}
         ${isBankAccount(account) ? `<details class="format-help">
           <summary>${account.bankAccountNumber ? `Bank account ending in ${escapeHtml(account.bankAccountNumber.slice(-4))}` : "Add bank account number"}</summary>
           <form class="form-grid" data-bank-account-number="${escapeHtml(account.id)}">
@@ -4788,13 +4961,7 @@ function renderAccountRow(account) {
             </div>
           </form>
         </details>` : ""}
-      </div>
-      <div class="row-actions">
-        <span class="amount">${formatAccountBalance(accountBalance(account.id))}</span>
-        ${metadataEditButton("accounts", account)}
-        ${canDeleteCheckpoint ? `<button class="button ghost small icon" type="button" data-delete-checkpoint="${checkpoint.id}" data-checkpoint-account="${account.id}" aria-label="Remove balance checkpoint: ${escapeHtml(account.name)}" title="Remove balance checkpoint: ${escapeHtml(account.name)}">${actionIcon("circle-minus")}</button>` : ""}
-        <button class="button ghost small icon is-danger" type="button" data-delete-account="${account.id}" aria-label="Delete account: ${escapeHtml(account.name)}" title="Delete account: ${escapeHtml(account.name)}">${actionIcon("trash")}</button>
-      </div>
+    </section>` : ""}
     </div>
   `;
 }
@@ -5354,6 +5521,9 @@ function confirmedStatementMappingAccount(currentState, key) {
 function clearVaultReviewState() {
   clearStatementImport();
   statementTab = "import";
+  accountTool = "";
+  accountDetail = "";
+  settingsPane = "preferences";
   labelReview = null;
   lastLabelEdit = null;
   activeTransactionTool = "";
@@ -6071,7 +6241,7 @@ function statementTransferAccountOptions(pending, row, selectedId, accountId) {
 
 function renderStatementTransferAccountPicker(pending, row, choice, accountId, rowKey) {
   const label = row.direction === "debit" ? "Receiver account" : "Sender account";
-  return `<select class="control" aria-label="${label}" data-statement-row="${rowKey}" data-statement-field="toAccountId">
+  return `<select data-picker="Search accounts" class="control" aria-label="${label}" data-statement-row="${rowKey}" data-statement-field="toAccountId">
     <option value="">${label}</option>${statementTransferAccountOptions(pending, row, choice.toAccountId, accountId)}</select>
     <button class="button ghost small" type="button" data-create-transfer-account="${rowKey}" aria-label="Create owned ${label.toLowerCase()}">Create owned account</button>`;
 }
@@ -6390,7 +6560,7 @@ function renderStatementImportPreview() {
     return `<fieldset class="statement-section"><legend>Account ${sectionIndex + 1}: ${escapeHtml(section.account.maskedIdentifier || "identifier unavailable")}</legend>
       <p class="muted">Source account type: ${escapeHtml(section.account.kind || "unknown")} · Currency: ${escapeHtml(section.account.currency || "unknown")}</p>
       <div class="form-grid">
-        <label class="field span-6"><span class="field-label">Use account</span><select class="control" data-statement-account="${sectionIndex}">
+        <label class="field span-6"><span class="field-label">Use account</span><select data-picker="Search accounts" class="control" data-statement-account="${sectionIndex}">
           <option value="">Choose an account explicitly</option>${state.accounts.map((account) => `<option value="${escapeHtml(account.id)}" ${config.accountId === account.id ? "selected" : ""}>${escapeHtml(account.name)}</option>`).join("")}
           <option value="__new__" ${config.accountId === "__new__" ? "selected" : ""}>Create an account</option></select></label>
         ${config.accountId === "__new__" ? `<label class="field span-6"><span class="field-label">New account alias</span><input class="control" data-statement-section="${sectionIndex}" data-statement-property="newAccountName" value="${escapeHtml(config.newAccountName)}" placeholder="Choose a memorable account name"></label>
@@ -6454,7 +6624,7 @@ function renderStatementImportPreview() {
         ${escapeHtml(tag?.name || "Unavailable tag")} · Staged tag</label>`;
     }).join("");
     const category = !choice.linkTransactionId && ["expense", "income"].includes(choice.type) ?
-      `<span class="mobile-only field-label">Category</span><select class="control" aria-label="Transaction category" data-statement-row="${rowKey}" data-statement-field="categoryId">
+      `<span class="mobile-only field-label">Category</span><select data-picker="Search categories" class="control" aria-label="Transaction category" data-statement-row="${rowKey}" data-statement-field="categoryId">
         ${statementCategoryChoices(choice.type, choice.categoryId)}</select>` : "";
     const isTransfer = choice.type === "transfer" || verifiedMatch && choice.linkTransactionId === verifiedMatch.id ||
       candidates.some(tx => tx.id === choice.linkTransactionId && tx.type === "transfer") ||
@@ -6568,6 +6738,7 @@ function bindStatementTransferAccountEditor(pending) {
 }
 
 function renderStatementReviewKeepingFocus(control) {
+  control = control?.closest?.(".search-picker")?.querySelector("select") || control;
   const row = control?.closest?.("[data-statement-index]");
   if (row) pendingStatementImport.reviewIndex = Number(row.dataset.statementIndex);
   const { statementAccount, statementRow, statementField, statementDescription } = control?.dataset || {};
@@ -6576,7 +6747,7 @@ function renderStatementReviewKeepingFocus(control) {
     statementRow ? document.querySelector(`[data-statement-row="${statementRow}"][data-statement-field="${statementField}"]`) :
     statementDescription ? document.querySelector(`[data-statement-description="${statementDescription}"]`) :
     control?.id && document.getElementById(control.id);
-  if (replacement && !replacement.disabled) replacement.focus({ preventScroll: true });
+  if (replacement && !replacement.disabled) focusPicker(replacement, { preventScroll: true });
   else if (row) document.querySelector("#statementRowRange")?.focus({ preventScroll: true });
 }
 
