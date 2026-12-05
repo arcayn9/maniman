@@ -105,8 +105,18 @@
       "type": "object", "required": ["signConvention"],
       "properties": {
         "signConvention": { "enum": ["positive_asset_balance", "positive_liability_balance", "signed_balance", "unknown"] },
+        "rounding": { "const": "nearest_rupee" },
         "opening": { "anyOf": [{ "$ref": "#/$defs/balance" }, { "type": "null" }] },
         "closing": { "anyOf": [{ "$ref": "#/$defs/balance" }, { "type": "null" }] }
+      }
+    },
+    "cardBill": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "totalDueMinor": { "anyOf": [{ "$ref": "#/$defs/minorUnits" }, { "type": "null" }] },
+        "minimumDueMinor": { "anyOf": [{ "$ref": "#/$defs/minorUnits", "minimum": 0 }, { "type": "null" }] },
+        "dueDate": { "$ref": "#/$defs/nullableDate" }
       }
     },
     "excludedRow": {
@@ -169,6 +179,7 @@
         "sourceKind": { "enum": ["bank_statement", "card_statement", "wallet_statement", "payment_app_statement", "other", "unknown"] },
         "account": { "$ref": "#/$defs/account" },
         "period": { "$ref": "#/$defs/period" },
+        "cardBill": { "$ref": "#/$defs/cardBill" },
         "observedTransactionRange": { "anyOf": [{ "$ref": "#/$defs/observedRange" }, { "type": "null" }] },
         "balances": { "anyOf": [{ "$ref": "#/$defs/balances" }, { "type": "null" }] },
         "extraction": { "$ref": "#/$defs/extraction" },

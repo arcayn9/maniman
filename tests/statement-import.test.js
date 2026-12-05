@@ -1558,6 +1558,61 @@ test("the exact HDFC card PDF is recognised when a reader version changes the ro
   assert.match(blocked.errors[0], /saved source differs/);
 });
 
+test("re-reviewing a saved HDFC PDF adds the exact checkpoint to its original import after confirmation", () => {
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[1], { kind: "credit_card", institution: "HDFC Bank", openingBalance: null });
+  const { document, review } = syntheticCreditBill("synthetic-rounded-bill", "2026-10-01", "2026-10-31", 1100000, 1200024,
+    [["2026-10-14", "debit", 100024, "October purchase"]]);
+  Object.assign(document.source, { documentFingerprint: "sha256:" + "b".repeat(64), converter: "maniman-browser-pdf" });
+  document.institution.name = review.institutionName = "HDFC Bank";
+  const [section] = document.statements;
+  section.cardBill.totalDueMinor = 1200000;
+  section.balances.rounding = "nearest_rupee";
+  const legacy = clone(document);
+  legacy.statements[0].balances = null;
+  legacy.statements[0].transactions[0].observationId += "-older-reader";
+  legacy.statements[0].transactions[0].sourceLocation.row = 1;
+  section.transactions[0].sourceLocation.row = 3;
+  const [choice] = review.sections;
+  choice.useClosingBalance = false;
+  const first = app.call("buildStatementImportPlan", legacy, initial, review);
+  assert.equal(first.valid, true, first.errors.join(" "));
+  first.nextState.transactions[0].description = "Edited purchase description";
+  assert.equal(app.call("accountBalance", "hdfc", first.nextState), null);
+
+  app.context.__ledger = first.nextState;
+  vm.runInContext("state = normalizeState(__ledger);", app.context);
+  const html = app.call("renderStatementBalanceChoice", section, choice, 0);
+  assert.match(html, /Amount due ₹12,000\.00/);
+  assert.match(html, /Reconciled closing balance.*₹12,000\.24 owed/);
+  assert.match(html, /rounded to the nearest rupee/);
+  assert.equal(app.call("buildStatementImportPlan", document, first.nextState, review).noChanges, true);
+
+  choice.useClosingBalance = true;
+  const refreshed = app.call("buildStatementImportPlan", document, first.nextState, review);
+  assert.equal(refreshed.valid, true, refreshed.errors.join(" "));
+  assert.equal(refreshed.statementDetailsOnly, true);
+  assert.equal(refreshed.batch.skippedCount, 1);
+  assert.deepEqual(refreshed.nextState.transactions, first.nextState.transactions);
+  assert.deepEqual(refreshed.nextState.statementObservations, first.nextState.statementObservations);
+  assert.equal(refreshed.nextState.importBatches.length, 1);
+  const [batch] = refreshed.nextState.importBatches;
+  const [checkpoint] = refreshed.nextState.accounts[1].balanceCheckpoints;
+  assert.equal(batch.id, first.batch.id);
+  assert.deepEqual(batch.checkpointIds, [checkpoint.id]);
+  assert.deepEqual(checkpoint.statementBatchIds, [batch.id]);
+  assert.equal(batch.statements[0].cardBalanceScope, "account");
+  assert.equal(batch.statements[0].cardBill.totalDueMinor, 1200000);
+  assert.equal(app.call("accountBalance", "hdfc", refreshed.nextState), -12000.24);
+  assert.equal(app.call("buildStatementImportPlan", document, refreshed.nextState, review).noChanges, true);
+
+  const undone = app.call("undoStatementImportBatch", refreshed.nextState, batch.id);
+  assert.equal(undone.accounts[1].balanceCheckpoints.length, 0);
+  assert.equal(undone.transactions[0].description, "Edited purchase description");
+  assert.equal(app.call("accountBalance", "hdfc", undone), null);
+});
+
 test("same-ending cards on different credit accounts require selection and retired cards still match", () => {
   const app = harness();
   const initial = state();

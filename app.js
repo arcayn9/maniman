@@ -6507,19 +6507,25 @@ function renderStatementBalanceChoice(section, config, index) {
   const canUse = decision === "available" || (decision === "matching" && current.statementOwned);
   const bill = card && compatible ? creditBillFromStatement(section) : null;
   const billFields = bill ? [
-    bill.totalDueMinor == null ? "" : "Total " + formatMoney(bill.totalDueMinor / 10 ** window.ManimanStatement.currencyExponent(currency)),
+    bill.totalDueMinor == null ? "" : "Amount due " + formatMoney(bill.totalDueMinor / 10 ** window.ManimanStatement.currencyExponent(currency)),
     bill.dueDate ? "Due " + formatDate(bill.dueDate) : ""
   ].filter(Boolean) : [];
+  const unavailableReason = !compatible ? "The statement currency must match the account and vault currency."
+    : !sameKind ? "Choose an account that matches the statement type."
+    : !card ? "No closing balance with a verified currency and sign is available."
+    : section.extraction.issues?.find(issue => issue.code === "hdfc_card_unverified_balances")?.message
+      || "No reconciled closing balance is available for this bill.";
   return `<div class="balance-review">
     <p><strong>Current balance anchor</strong> · ${current ? escapeHtml(balanceSourceLabel(current) + " · " + checkpointLabel(current))
       : account && account.openingBalance !== null ? "Opening balance · " + formatMoney(account.openingBalance) : "None"}</p>
     ${billFields.length ? `<p><strong>Printed bill</strong> · ${escapeHtml(billFields.join(" · "))}</p>` : ""}
-    ${proposal ? `<p><strong>Statement closing balance</strong> · ${card ? escapeHtml(formatDate(proposal.date) + " · " + formatCreditBalance(proposal.balance)) : escapeHtml(checkpointLabel(proposal))}</p>
+    ${proposal ? `<p><strong>${card ? "Reconciled closing balance" : "Statement closing balance"}</strong> · ${card ? escapeHtml(formatDate(proposal.date) + " · " + formatCreditBalance(proposal.balance)) : escapeHtml(checkpointLabel(proposal))}</p>
+      ${section.balances.rounding === "nearest_rupee" ? '<p class="muted">The printed amount due is rounded to the nearest rupee. The checkpoint uses the balance calculated to the paise.</p>' : ""}
       ${canUse ? `<label class="statement-review-check"><input type="checkbox" data-statement-checkpoint="${index}" ${config.useClosingBalance ? "checked" : ""}> ${card
         ? "This bill covers the full credit account balance. Use it as a checkpoint."
         : decision === "matching" ? "Confirm this statement supports the current checkpoint" : "Use this closing balance as a checkpoint"}</label>`
         : `<p class="muted">${decision === "matching" ? "Matches the current checkpoint." : "The current checkpoint takes precedence over this closing balance."}</p>`}`
-      : '<p class="muted">No closing balance with a verified currency and sign is available.</p>'}
+      : `<p class="muted">${escapeHtml(unavailableReason)}</p>`}
   </div>`;
 }
 
@@ -7631,17 +7637,26 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
       }
       const proposal = statementClosingCheckpoint(section, currency);
       if (!proposal) {
-        errors.push(`Account ${sectionIndex + 1}: closing-balance sign is unknown. Disable balance checkpoints or correct the converter output.`);
+        errors.push(`Account ${sectionIndex + 1}: the closing balance could not be verified. Disable the checkpoint or correct the converter output.`);
         return;
       }
       const decision = statementCheckpointDecision(account, proposal);
       if (decision === "available") {
         if (isCreditStatement(section)) coverage.cardBalanceScope = "account";
+        const originalBatch = savedAccountId && alreadyCovered
+          ? next.importBatches.find(item => item.statements.includes(alreadyCovered))
+          : null;
+        const checkpointBatch = originalBatch || batch;
         const checkpoint = { ...proposal, id: uid("checkpoint"), note: "Reviewed statement closing balance",
-          importBatchId: batch.id, statementOwned: true, statementBatchIds: [batch.id] };
+          importBatchId: checkpointBatch.id, statementOwned: true, statementBatchIds: [checkpointBatch.id] };
         (account.balanceCheckpoints ||= []).push(checkpoint);
-        batch.checkpointIds.push(checkpoint.id);
-        addedCheckpoint = true;
+        checkpointBatch.checkpointIds.push(checkpoint.id);
+        if (originalBatch) {
+          alreadyCovered.cardBalanceScope = "account";
+          updatedExistingCoverage = true;
+        } else {
+          addedCheckpoint = true;
+        }
       } else if (decision === "matching" && (!alreadyCovered || batch.observationIds.length > sectionObservationStart)) {
         const checkpoint = activeBalanceCheckpoint(account);
         if (checkpoint.statementOwned) {

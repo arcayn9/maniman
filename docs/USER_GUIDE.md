@@ -245,6 +245,8 @@ A checkpoint anchors the balance. Imported historical transactions still appear 
 
 Use a verified card bill as a checkpoint when it covers the full credit account. Maniman uses billing cycles and posting dates to apply later card activity. A purchase first billed in the next cycle can increase outstanding even when its purchase date comes before the last bill. Spending reports still use the purchase date.
 
+For a verified HDFC card bill with a rounded amount due, review shows both the printed amount due and the closing balance calculated to the paise. The checkpoint uses the exact closing balance. Choose the same PDF again to add a verified checkpoint to its previous import.
+
 To see statement history, choose a month in Period and an account in Insights → Daily closing balance. Select a day to see its status and source row. A carried-forward balance covers a date with no transactions inside a verified statement period. Gaps and conflicts have no plotted balance. The chart uses retained HDFC and ICICI savings statement rows independently of the current balance checkpoint.
 
 ## Read Overview and Insights

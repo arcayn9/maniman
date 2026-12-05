@@ -257,6 +257,7 @@ function statementDocument(result, profile, fingerprint, pageCount) {
       ...(result.cardBill && Object.values(result.cardBill).some(value => value !== null) ? { cardBill: result.cardBill } : {}),
       balances: opening === null && closing === null ? null : {
         signConvention: accountKind === "credit_card" ? "positive_liability_balance" : "positive_asset_balance",
+        ...(result.rounding ? { rounding: result.rounding } : {}),
         opening: opening === null ? null : { date: start, amountMinor: opening, position: "start" },
         closing: closing === null ? null : { date: end, amountMinor: closing, position: "end" }
       },
