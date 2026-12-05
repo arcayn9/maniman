@@ -1194,9 +1194,8 @@ test("colliding masked source identifiers can map to multiple explicitly confirm
   const second = app.call("buildStatementImportPlan", secondDocument, first.nextState, secondChoice);
   assert.equal(second.valid, true, JSON.stringify(second.errors));
   assert.equal(second.nextState.statementMappings.length, 2);
-  const key = second.nextState.statementMappings[0].key;
-  assert.equal(app.call("confirmedStatementMappingAccount", first.nextState, key), "icici");
-  assert.equal(app.call("confirmedStatementMappingAccount", second.nextState, key), "");
+  assert.equal(app.call("statementPlacement", first.nextState, example, example.statements[0]).accountId, "icici");
+  assert.equal(app.call("statementPlacement", second.nextState, example, example.statements[0]).accountId, "");
 });
 
 test("new statement credits have unassigned purpose rather than an invented Salary classification", () => {
@@ -1516,6 +1515,110 @@ test("manual card amounts retain their sign and an overpayment becomes a credit 
   assert.match(app.call("formatCreditBalance", balance), /300\.00 in credit/);
   assert.equal(app.call("statementCheckpointFromRows", [{ date: "2026-11-30", balance: "900.00" }],
     { defaultAccountId: "hdfc" }), null);
+});
+
+test("the exact HDFC card PDF is recognised when a reader version changes the row identifiers", () => {
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[1], { kind: "credit_card", institution: "HDFC Bank", openingBalance: null });
+  const { document, review } = syntheticCreditBill("synthetic-card-repeat", "2026-10-01", "2026-10-31", 1100000, 1200000,
+    [["2026-10-14", "debit", 100000, "October purchase"]]);
+  Object.assign(document.source, { documentFingerprint: "sha256:" + "a".repeat(64), converter: "maniman-browser-pdf", extractionMethod: "pdf_text" });
+  document.institution.name = review.institutionName = "HDFC Bank";
+  const first = app.call("buildStatementImportPlan", document, initial, review);
+  assert.equal(first.valid, true, first.errors.join(" "));
+  const updated = clone(document);
+  updated.source.converterVersion = "0.2.0";
+  updated.statements[0].transactions[0].observationId += "-new-reader";
+  updated.statements[0].transactions[0].sourceLocation.row += 2;
+
+  const duplicate = app.call("buildStatementImportPlan", updated, first.nextState, review);
+  assert.equal(duplicate.valid, true, duplicate.errors.join(" "));
+  assert.equal(duplicate.noChanges, true);
+  assert.equal(duplicate.batch.skippedCount, 1);
+  assert.deepEqual(duplicate.nextState, first.nextState);
+
+  review.sections[0].cardId = "__new__";
+  review.sections[0].cardNickname = "Synthetic card";
+  const assigned = app.call("buildStatementImportPlan", updated, first.nextState, review);
+  assert.equal(assigned.valid, true, assigned.errors.join(" "));
+  assert.equal(assigned.statementDetailsOnly, true);
+  assert.equal(assigned.nextState.importBatches.length, 1);
+  assert.deepEqual(assigned.nextState.transactions, first.nextState.transactions);
+  assert.deepEqual(assigned.nextState.statementObservations, first.nextState.statementObservations);
+  const card = assigned.nextState.accounts[1].cards[0];
+  assert.equal(assigned.nextState.importBatches[0].statements[0].cardId, card.id);
+  assert.equal(app.call("accountBalance", "hdfc", assigned.nextState), -12000);
+
+  const mismatched = clone(updated);
+  mismatched.statements[0].balances = null;
+  mismatched.statements[0].transactions[0].amountMinor += 100;
+  const blocked = app.call("buildStatementImportPlan", mismatched, first.nextState, review);
+  assert.equal(blocked.valid, false);
+  assert.match(blocked.errors[0], /saved source differs/);
+});
+
+test("same-ending cards on different credit accounts require selection and retired cards still match", () => {
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[1], { kind: "credit_card", institution: "HDFC Bank",
+    cards: [{ id:"retired-card", nickname:"Previous card", lastFour:"1234", retired:true }] });
+  const { document } = syntheticCreditBill("synthetic-old-card", "2026-10-01", "2026-10-31", 1100000, 1200000,
+    [["2026-10-14", "debit", 100000, "Synthetic purchase"]]);
+  document.institution.name = "HDFC Bank";
+  const placement = () => app.call("statementPlacement", initial, document, document.statements[0]);
+  assert.equal(placement().cardId, "retired-card");
+  initial.accounts.push({ ...clone(initial.accounts[1]), id:"separate-card-account",
+    cards:[{ id:"other-card", nickname:"Another card", lastFour:"1234", retired:false }] });
+  assert.equal(placement().cardAmbiguous, true);
+  assert.equal(placement().accountId, "");
+  assert.equal(placement().cardId, "");
+});
+
+test("replacement and editing keep one balance, card links, and encrypted restore", async () => {
+  const { createEnvelope, unlockEnvelope } = require("../lib/secure-storage.js");
+  const app = harness();
+  const initial = state();
+  Object.assign(initial.accounts[1], { kind:"credit_card", institution:"HDFC Bank",
+    openingBalance:-11000, cards:[{ id:"first-card", nickname:"Previous card", lastFour:"0011", retired:false }] });
+  const { document, review } = syntheticCreditBill("synthetic-replacement", "2026-10-01", "2026-10-31", 1100000, 1200000,
+    [["2026-10-14", "debit", 100000, "Synthetic purchase"]]);
+  document.institution.name = review.institutionName = "HDFC Bank";
+  document.statements[0].account.maskedIdentifier = "XXXX0042";
+  Object.assign(review.sections[0], { cardId:"__new__", cardNickname:"Replacement", replaceCardId:"first-card" });
+  const result = app.call("buildStatementImportPlan", document, initial, review);
+  assert.equal(result.valid, true, result.errors.join(" "));
+  assert.equal(result.nextState.accounts.length, 2);
+  const independent = clone(document);
+  independent.source.documentId = "synthetic-independent-card";
+  independent.statements[0].statementId = "synthetic-independent-section";
+  independent.statements[0].account.maskedIdentifier = "XXXX0066";
+  const independentReview = config(independent);
+  Object.assign(independentReview.sections[0], { accountId:"__new__", newAccountName:"Independent credit",
+    newAccountKind:"credit_card", cardId:"__new__" });
+  const separate = app.call("buildStatementImportPlan", independent, result.nextState, independentReview);
+  assert.equal(separate.valid, true, separate.errors.join(" "));
+  assert.equal(separate.nextState.accounts.length, 3);
+  assert.equal(separate.nextState.accounts[2].cards[0].lastFour, "0066");
+  assert.equal(app.call("accountBalance", "hdfc", separate.nextState), -12000);
+  const account = result.nextState.accounts[1];
+  assert.equal(account.cards[0].retired, true);
+  assert.equal(account.cards[1].lastFour, "0042");
+  assert.equal(initial.accounts[1].cards[0].retired, false);
+  const edited = app.call("buildCreditCardEdit", account, account.cards[1].id, {
+    nickname:"Travel card", lastFour:"0042", retired:false
+  });
+  assert.equal(edited.account.cards[1].id, account.cards[1].id);
+  assert.ok(app.call("buildCreditCardEdit", account, "", { nickname:"Rejected", lastFour:"123456" }).error);
+  result.nextState.accounts[1] = edited.account;
+  const encrypted = await createEnvelope("synthetic card registry verification", result.nextState);
+  const restored = await unlockEnvelope(encrypted.envelope, "synthetic card registry verification");
+  const prepared = app.call("prepareBackupState", restored.state);
+  assert.equal(prepared.accounts[1].cards[1].nickname, "Travel card");
+  assert.equal(prepared.importBatches[0].statements[0].cardId, prepared.accounts[1].cards[1].id);
+  assert.equal(app.call("accountBalance", "hdfc", prepared), -12000);
+  const undone = app.call("undoStatementImportBatch", prepared, result.batch.id);
+  assert.deepEqual(undone.accounts[1].cards, prepared.accounts[1].cards);
 });
 
 test("confirming another statement with the same closing balance preserves shared checkpoint evidence on undo", () => {

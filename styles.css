@@ -328,6 +328,8 @@ label.file-button:has(+ input:focus-visible) { outline: 3px solid var(--brand); 
 .credit-billing dt { color: var(--muted); }
 .credit-billing dd { margin: 0; text-align: end; font-weight: 600; font-variant-numeric: tabular-nums; }
 .credit-billing-details summary { width: fit-content; margin-top: 4px; padding-block: 10px; color: var(--brand); cursor: pointer; font-weight: 600; }
+.credit-card-registry { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+.credit-card-editor { padding-top: 12px; }
 .ledger-search-row { display: flex; align-items: center; gap: 8px; }
 .ledger-search-row input { flex: 1 1 auto; }
 .ledger-search-row input::-webkit-search-cancel-button { appearance: none; }
