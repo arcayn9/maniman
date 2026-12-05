@@ -9,7 +9,7 @@ Create a private workspace and add the accounts you use.
 1. Open Maniman using HTTPS or localhost. If cloud login is configured, sign in or create your account first, or explicitly choose local-only use. Unlock an existing account vault with its existing passphrase; create a passphrase of at least 12 characters only when setting up a new vault.
 2. For a new vault, select Create encrypted vault. Save the recovery key somewhere separate from your encrypted backup, then paste it into the verification field and continue. An existing local-only vault can be explicitly adopted for an empty cloud account without deleting its original copy.
 3. Open Accounts. Add your real bank, card, cash and wallet accounts with their opening balances and dates. The initial Main account is a placeholder you can use or replace after adding another account.
-4. Open Transactions to add a payment, or Imports & review to bring in statements. New vaults use Indian rupees (INR, ₹).
+4. Open Transactions to add a payment, or Statements to bring in statements. New vaults use Indian rupees (INR, ₹).
 5. Open Settings → Export encrypted backup and keep the downloaded file. Repeat after important imports or changes.
 
 A vault passphrase unlocks financial records; a cloud login password signs into the hosting account. They serve different purposes. Neither support nor a cloud password reset can recreate a lost vault passphrase and recovery key.
@@ -89,6 +89,8 @@ Find transactions by month, search terms and filters.
 4. Select the pencil to open the editor directly above the entry. Select the disk to save or Cancel to close it. The same editor opens in Overview and Insights.
 5. Select the trash icon, read the warning and confirm to remove an individual entry.
 
+Clear search removes your search text and keeps the selected filters. Reset filters returns to the selected month and clears the type, account and tag filters while keeping your search and sort.
+
 Filter the ledger and choose Bulk edit to change categories, apply tags, or convert expenses and income to transfers. Search tags by name or create one from the search field. For transfer conversions, the chosen account receives expenses and sends income. Preview the selected rows before applying. Undo last bulk edit preserves later individual changes.
 
 When editing an existing transfer, use Create account under To account to add a receiver. Maniman saves the new account with your edited transaction.
@@ -103,7 +105,7 @@ Keep PDF passwords, extraction and OCR on your computer.
 2. Run the converter command to write a new JSON file. It refuses to overwrite an existing output; choose a different output name for another attempt.
 3. For a protected PDF, add --ask-password and enter the password at the local prompt. For scanned pages, add --ocr after installing local Tesseract.
 4. Read the converter result. Unknown layouts and incomplete/OCR extraction remain review documents; correct or re-extract them locally before commitment.
-5. Open Imports & review in Maniman and choose the resulting JSON.
+5. Open Statements → Import in Maniman and select Choose statement JSON.
 
 ```text
 python3 -m venv .venv-converter
@@ -118,7 +120,7 @@ Current converter support includes generic explicit columns, ruled Value Date/Po
 
 Confirm what the extracted document actually covers before saving.
 
-1. Open Imports & review. For a selectable-text PDF, choose the bank and account type, select the file, then choose Review PDF. You can also choose a converted statement JSON file.
+1. Open Statements → Import. For a selectable-text PDF, choose the bank and account type, select the file, then choose Review PDF. Select Choose statement JSON for a file exported by the converter.
 2. Confirm the institution name. For each statement section, explicitly choose the existing owned account or select the new-account option and enter its name and kind.
 3. Confirm the declared statement start and end dates from the source statement. Do not substitute the first and last payment dates for missing statement coverage.
 4. Check currency and account identity, including any masked identifier. A previous confirmed source mapping can preselect an account on future imports; correct it if it identifies the wrong account.
@@ -138,7 +140,9 @@ Count a financial event once while retaining its source evidence.
 2. Review suggested links between owned accounts. Supported narration IDs can match the opposite movement when the amount and currency agree and the bank dates are within three days. Confirm a link only when it is the same event. You can also choose an existing manual entry explicitly.
 3. For an owned-account transfer, select the receiver for a debit or the sender for a credit. If you own the missing account, choose Create owned account. Reuse its draft on other rows and save it with the reviewed transfers. Review credit-card repayments, refunds, lending and split recoveries individually rather than treating all credits as income.
 4. Turn on Smart grouping to review rows with the same counterparty or similar wording. Check the suggested group, deselect any exceptions, then stage a treatment, category or tag. For transfers between owned accounts, choose Transfer Debit and a receiver, or Transfer Credit and a sender. Use Undo last group change to reverse the most recent staged action.
-5. Review each page, the warnings and projected balances. Edit descriptions if needed, tick the completed-review checkbox, and save to the encrypted vault. Check the saved, linked and skipped counts.
+5. Review the rows, warnings and projected balances. Edit descriptions if needed, tick the completed-review checkbox, and save to the encrypted vault. Check the saved, linked and skipped counts.
+
+On a phone, use Previous row and Next row to review one transaction at a time. Open History to see prior imports, or use Continue review to return to your draft.
 
 When you reopen the same PDF with a different Maniman converter, the review compares the extracted rows with the saved source. Matching rows show Already imported. A difference blocks the repeat import.
 
@@ -155,7 +159,7 @@ To merge entries that Maniman missed, choose Select entries to merge and select 
 Remove a statement's evidence and choose which ledger entries and checkpoints to retain.
 
 1. Export an encrypted backup if you may need this batch again.
-2. Open Settings → Data → Imported statements. Find the import by account and statement period, then select Delete import.
+2. Open Statements → History. Find the import by account and statement period, select Manage import, then choose Delete import.
 3. Choose whether to keep all transactions or remove untouched entries created solely by that statement. For each affected checkpoint, choose whether to remove it or keep it as manual.
 4. Review the warning, entries and projected balances, then select Delete import to confirm.
 
@@ -165,7 +169,7 @@ Deleting a statement retains accounts, account numbers, confirmed mappings, manu
 
 Use the direct-import path when you do not have versioned statement JSON.
 
-1. Open Imports & review. Choose the Default account and the Statement balance behavior before selecting a file.
+1. Open Statements → Import. Under Import CSV, text or transaction JSON, choose the Default account and the Statement balance behavior before selecting a file.
 2. For running-balance bank CSV, choose Use latest balance as checkpoint only if that is the balance anchor you intend. Choose Only import transactions when a newer trusted checkpoint already anchors the account.
 3. Choose a .txt, .csv or transaction-list .json file, or expand Paste entries or see supported formats and paste its contents.
 4. For pasted content, select Import pasted entries. Read the imported/duplicate/checkpoint notification and inspect Transactions immediately.

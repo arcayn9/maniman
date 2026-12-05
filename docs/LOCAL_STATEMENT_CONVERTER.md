@@ -45,7 +45,7 @@ If the path is missing, complete the one-time setup below. Use the same launch c
 1. Select **HDFC Bank — Savings** or **ICICI Bank — Savings**, then click **Choose PDF…**. Choose a selectable-text PDF matching a layout below. The ICICI selection detects the seven- and six-column layouts. The limits are 25 MiB and 100 pages.
 2. Enter the PDF password if it has one, then click **Convert PDF**. Wait for the verified transaction count. If a protected PDF cannot be opened, re-enter its password and retry. Use **Cancel conversion** to stop an active job.
 3. Click **Save JSON As…** and choose a new filename in a writable local folder. The window enables this button after successful conversion. The file contains plaintext financial data and is created with owner-only permissions.
-4. Open Maniman’s **Imports & review**, click **Choose JSON, CSV or text file**, and select the exported JSON. Review the account, dates and transaction treatments before saving to the encrypted vault.
+4. Open **Statements → Import** in Maniman, select **Choose statement JSON**, and select the exported JSON. Review the account, dates and transaction treatments before saving to the encrypted vault.
 
 Conversion and export run offline. The window clears the result after saving.
 

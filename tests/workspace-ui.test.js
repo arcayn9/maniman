@@ -58,7 +58,7 @@ function harness() {
 }
 
 function prepareImportsDOM(app) {
-  for (const selector of ["#bulkText", "#bulkTextBtn", "#bulkFile"]) app.element(selector);
+  for (const selector of ["#bulkText", "#bulkTextBtn", "#bulkFile", "#statementJsonFile"]) app.element(selector);
   app.element("#bulkAccount", { value: "main" });
   app.element("#bulkBalanceMode", { value: "checkpoint" });
 }
@@ -84,10 +84,12 @@ test("the Imports route renders and binds upload controls independently of trans
   for (const selector of ["#monthPicker", "#currencySelect", "#mobileCurrencySelect", "#screenTitle"]) app.element(selector);
   app.evaluate("dom.viewRoot = document.querySelector('#viewRoot'); dom.monthPicker = document.querySelector('#monthPicker'); dom.currencySelect = document.querySelector('#currencySelect'); dom.mobileCurrencySelect = document.querySelector('#mobileCurrencySelect'); dom.navItems = []; activeView = 'imports';");
   assert.doesNotThrow(() => app.call("render"));
-  assert.match(view.innerHTML, /Upload statement JSON/);
+  assert.match(view.innerHTML, /Import statement JSON/);
+  assert.match(view.innerHTML, /Import CSV, text or transaction JSON/);
   assert.doesNotMatch(view.innerHTML, /id="transactionForm"/);
   assert.equal(typeof app.nodes.get("#bulkFile").handlers.change, "function");
-  assert.equal(app.nodes.get("#screenTitle").textContent, "Imports & review");
+  assert.equal(typeof app.nodes.get("#statementJsonFile").handlers.change, "function");
+  assert.equal(app.nodes.get("#screenTitle").textContent, "Statements");
 });
 
 test("Imports is a valid persisted route and survives backup normalization", () => {
@@ -161,20 +163,52 @@ test("saved transfers can reveal both linked originals without requiring extract
   ]);
 });
 
-test("statement deletion is available only in Settings and older batches are reachable", () => {
+test("Statements History exposes older batches and retains the deletion dialog", () => {
   const app = harness();
   const ledger = app.getState();
   ledger.importBatches = Array.from({ length: 6 }, (_, i) => ({
     id: `import-${i}`, kind: "statement", institution: "Sample <Bank>", createdAt: "2026-10-06T12:00:00Z",
     observationIds: [], statements: [{ accountId: "main", period: { start: "2026-10-01", end: "2026-10-31" } }]
   }));
-  const history = app.call("renderStatementImportHistory");
-  assert.doesNotMatch(history, /Delete import|data-delete-statement|data-undo-statement/);
+  const intake = app.call("renderImports");
+  assert.doesNotMatch(intake, /data-delete-statement=/);
+  app.evaluate("statementTab = 'history'");
+  const history = app.call("renderImports");
+  assert.match(history, /data-delete-statement="import-0"/);
+  assert.match(history, /Sample &lt;Bank&gt;/);
+  assert.match(history, /id="statementRemovalDialog"/);
   const settings = app.call("renderSettings");
-  assert.match(settings, /id="manageImportedStatements"/);
-  assert.match(settings, /data-delete-statement="import-0"/);
-  assert.match(settings, /Sample &lt;Bank&gt;/);
-  assert.match(settings, /id="statementRemovalDialog"/);
+  assert.doesNotMatch(settings, /data-delete-statement=|id="statementRemovalDialog"/);
+});
+
+test("a phone review uses the active row and resumes the same draft after History", () => {
+  const app = harness();
+  const input = JSON.parse(JSON.stringify(statement));
+  const section = input.statements[0];
+  const first = section.transactions[0];
+  section.balances = null;
+  section.transactions.push({ ...first, description: "Second source row", observationId: "test-second", sourceLocation: { page: 1, row: 2 } });
+  section.extraction.transactionRowCount = 2;
+  app.evaluate("render = () => {}");
+  app.call("stageStatementImport", input, {});
+  assert.equal(app.evaluate("pendingStatementImport.validation.valid"), true);
+  app.evaluate(`pendingStatementImport.reviewIndex = 1;
+    pendingStatementImport.sections[0].rows[1].description = 'Second row draft';
+    statementTab = 'history';`);
+  assert.match(app.call("renderImports"), /Continue review/);
+  app.element("[data-continue-statement]");
+  app.call("bindImportEvents");
+  app.nodes.get("[data-continue-statement]").handlers.click();
+  assert.equal(app.evaluate("statementTab"), "import");
+  const desktop = app.call("renderImports");
+  assert.match(desktop, /Rows 1–2 of 2/);
+  assert.match(desktop, /data-statement-index="0"/);
+  app.context.matchMedia = () => ({ matches: true });
+  const phone = app.call("renderImports");
+  assert.match(phone, /Row 2 of 2/);
+  assert.match(phone, /data-statement-index="1"/);
+  assert.match(phone, /Second row draft/);
+  assert.doesNotMatch(phone, /data-statement-index="0"/);
 });
 
 test("deleting a ledger transaction requires warning confirmation before mutation", () => {
@@ -277,7 +311,7 @@ test("ledger search, type, account and tag filters compose and keep transfer dir
   value.transactions = [transaction("food"), transaction("transfer", { type: "transfer", description: "Internal movement", toAccountId: "other", tags: ["banking"] }), transaction("salary", { type: "income", description: "Salary", note: "PAYROLL", amount: 5000 })];
   app.setState(value);
   for (const selector of ["#transactionForm", "#txType", "#txCategory", "#txSearch", "#txFilterType", "#txFilterAccount", "#txFilterTag",
-    "#txLedgerPeriod", "#txLedgerSort", "#transactionList", "#ledgerResultCount"]) app.element(selector);
+    "#txLedgerPeriod", "#txLedgerSort", "#transactionList", "#ledgerResultCount", "#ledgerActiveFilters", "#clearLedgerSearch"]) app.element(selector, { focus() {} });
   app.nodes.get("#transactionForm").elements = { txType: app.nodes.get("#txType"), txCategory: app.nodes.get("#txCategory") };
   app.nodes.get("#txLedgerPeriod").value = "month";
   app.nodes.get("#txFilterType").value = "all";
@@ -294,7 +328,7 @@ test("ledger search, type, account and tag filters compose and keep transfer dir
   assert.match(app.call("renderTransactions"), /value="tag:banking" selected/);
   app.nodes.get("#txFilterType").value = "expense";
   app.nodes.get("#txFilterType").handlers.change();
-  assert.match(list.innerHTML, /No matching transactions/);
+  assert.match(list.innerHTML, /No transactions match your filters/);
   app.nodes.get("#txFilterType").value = "income";
   app.nodes.get("#txFilterAccount").value = "all";
   app.nodes.get("#txSearch").value = "payroll";
@@ -302,6 +336,19 @@ test("ledger search, type, account and tag filters compose and keep transfer dir
   tagFilter.handlers.change();
   assert.match(list.innerHTML, /Salary/);
   assert.doesNotMatch(list.innerHTML, /Internal movement/);
+  const active = app.nodes.get("#ledgerActiveFilters");
+  assert.match(active.innerHTML, /No tags/);
+  active.handlers.click({ target: { closest: selector => selector === "[data-reset-ledger-filters]" } });
+  assert.equal(app.evaluate("ledgerView.query"), "payroll");
+  assert.equal(app.evaluate("ledgerView.tag"), "all");
+  assert.equal(app.evaluate("ledgerView.type"), "all");
+  assert.match(list.innerHTML, /Salary/);
+  tagFilter.value = "tag:banking";
+  tagFilter.handlers.change();
+  app.nodes.get("#clearLedgerSearch").handlers.click();
+  assert.equal(app.evaluate("ledgerView.query"), "");
+  assert.equal(app.evaluate("ledgerView.tag"), "tag:banking");
+  assert.match(list.innerHTML, /Internal movement/);
 });
 
 test("a 10,000-entry ledger filters old periods before sorting and paginating", () => {

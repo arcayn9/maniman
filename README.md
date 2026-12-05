@@ -22,7 +22,7 @@ The server binds to loopback by default. Non-loopback hosting requires `MANIMAN_
 
 ### Preview direct PDF import in Maniman
 
-From this checkout, run `npm ci` and `npm run preview:browser-pdf`. Open `http://127.0.0.1:4180` in your browser and create a test vault. In **Imports & review**, choose the bank and account type, select a synthetic selectable-text PDF, and select **Review PDF**. Check the statement account, dates and transactions before saving. Enter a PDF password only when the file requires one.
+From this checkout, run `npm ci` and `npm run preview:browser-pdf`. Open `http://127.0.0.1:4180` in your browser and create a test vault. In **Statements → Import**, choose the bank and account type, select a synthetic selectable-text PDF, and select **Review PDF**. Check the statement account, dates and transactions before saving. Enter a PDF password only when the file requires one.
 
 Supported layouts include HDFC Savings, six-column ICICI Savings, SBI Savings with or without an account summary, and HDFC Credit Card with or without a rewards column. Regalia Gold and Swiggy were tested with the same card profile. If statement balances or billing totals fail to reconcile, review the warnings against the PDF. Those figures are unavailable as account balance checkpoints. Direct PDF import requires selectable transaction text. The SBI variant with outlined text needs OCR.
 
@@ -41,7 +41,7 @@ mkdir -p private-statements
 
 Use `--ask-password` for protected PDFs or `--ocr` for local OCR (requires local Tesseract). Unknown layouts and incomplete/OCR extraction produce a review document; correct the extraction locally before Maniman will commit it. No cloud conversion/model fallback is used.
 
-In Maniman, select `Imports & review` and choose the statement JSON file. Review bank details, account mapping or creation, declared statement dates and every row's treatment. Confirm the review to save the batch into the encrypted vault. Reimports preserve source identity; import history supports undo without removing manually edited or independently supported transactions. The initial reporting path allows one currency per vault.
+In Maniman, open **Statements → Import** and select **Choose statement JSON**. Review bank details, account mapping or creation, declared statement dates and every row's treatment. Confirm the review to save the batch into the encrypted vault. Reimports preserve source identity. **Statements → History** supports deletion without removing manually edited or independently supported transactions. The initial reporting path allows one currency per vault.
 
 Statement files are read locally in the browser. Ordinary converter JSON remains sensitive plaintext outside the vault. Do not commit real statements or conversion outputs to Git; `private-statements/` is ignored for local working files. See the [converter guide](docs/LOCAL_STATEMENT_CONVERTER.md), [JSON format](docs/STATEMENT_JSON_FORMAT.md), and [vault guide](docs/SECURE_VAULT.md).
 
@@ -74,7 +74,7 @@ No cloud account is required for local use. The local server stores encrypted sn
 
 ## Bulk Transaction Imports
 
-Open `Imports & review` to import multiple entries at once. For ordinary text/CSV/transaction-list JSON, choose the default account first. Versioned statement JSON uses its separate bank/account/period review flow. Whole-vault backup restoration is distinct from statement import.
+Open **Statements → Import** to import multiple entries at once. For ordinary text, CSV or transaction-list JSON, choose the default account first. Use **Choose statement JSON** to open the account and period review for converter output. Restore whole-vault backups in **Settings → Data**.
 
 For bank statements with a running balance column, keep `Statement balance` set to `Use latest balance as checkpoint`. Maniman will import the transactions and save the latest statement balance as a trusted checkpoint for that account.
 
