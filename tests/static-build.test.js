@@ -56,6 +56,29 @@ test("the PDF reader is built and loaded only for an explicitly enabled applicat
   assert.doesNotMatch(fs.readFileSync(path.join(normal.directory, "index.html"), "utf8"), /browser-pdf\.js/);
 });
 
+test("passkeys and Google are separate cloud opt-ins and only the passkey pilot caches public config", (t) => {
+  const rootDir = fixture(t);
+  fs.writeFileSync(path.join(rootDir, "sw.js"), "const CACHE_PUBLIC_CONFIG = false;\n");
+  const env = { MANIMAN_ENABLE_PASSKEYS: "true", MANIMAN_ENABLE_GOOGLE_SIGN_IN: "true" };
+  const build = environment => {
+    const { directory } = buildStaticSite({ rootDir, env: environment });
+    const context = { window: {} };
+    vm.runInNewContext(fs.readFileSync(path.join(directory, "config.js"), "utf8"), context);
+    return { config: context.window.MANIMAN_CONFIG, worker: fs.readFileSync(path.join(directory, "sw.js"), "utf8") };
+  };
+  const local = build(env);
+  assert.equal(local.config.passkeys, undefined);
+  assert.equal(local.config.googleSignIn, undefined);
+  const google = build({ ...publicEnv, MANIMAN_ENABLE_GOOGLE_SIGN_IN: "true" });
+  assert.equal(google.config.passkeys, undefined);
+  assert.equal(google.config.googleSignIn, true);
+  assert.match(google.worker, /CACHE_PUBLIC_CONFIG = false/);
+  const pilot = build({ ...publicEnv, ...env });
+  assert.equal(pilot.config.passkeys, true);
+  assert.equal(pilot.config.googleSignIn, true);
+  assert.match(pilot.worker, /CACHE_PUBLIC_CONFIG = true/);
+});
+
 test("rebuilding drops stale output files without changing private source files", (t) => {
   const rootDir = fixture(t);
   const first = buildStaticSite({ rootDir, env: publicEnv });

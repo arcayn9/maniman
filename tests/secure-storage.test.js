@@ -13,6 +13,48 @@ const deferred = () => {
   return { promise, resolve };
 };
 
+test("a device passkey wraps the existing key outside the backed-up vault and can be forgotten", async () => {
+  const store = memoryStore();
+  const manager = vault.createManager(store);
+  const owner = "user:synthetic-passkey-owner";
+  const binding = { credentialId: "c3ludGhldGlj", rpId: "maniman.example.test", prf: new Uint8Array(32).fill(42) };
+  await manager.begin(owner);
+  const { recoveryKey } = await manager.create(passphrase, sample);
+  const envelope = manager.getEnvelope();
+  await assert.rejects(manager.rememberDevicePasskey("wrong", binding));
+  assert.equal(await manager.devicePasskey(), null);
+  await manager.rememberDevicePasskey(recoveryKey, binding, { recovery: true });
+  const slot = store.values.get(owner + ":passkey");
+  assert.equal(Object.hasOwn(slot, "prf"), false);
+  assert.equal(Object.hasOwn(slot, "secret"), false);
+  assert.deepEqual(manager.getEnvelope(), envelope);
+  assert.deepEqual(await manager.devicePasskey(), { credentialId: binding.credentialId, rpId: binding.rpId });
+
+  await manager.begin(owner);
+  await assert.rejects(manager.unlockDevicePasskey({ ...binding, prf: new Uint8Array(32).fill(43) }));
+  assert.equal(manager.isUnlocked(), false);
+  await assert.rejects(manager.unlockDevicePasskey({ ...binding, rpId: "other.example.test" }));
+  assert.deepEqual(await manager.unlockDevicePasskey(binding), sample);
+  assert.equal(manager.sessionKey().extractable, false);
+  await manager.save({ ...sample, extra: "synthetic transaction" });
+  await manager.begin(owner);
+  assert.equal((await manager.unlockDevicePasskey(binding)).extra, "synthetic transaction");
+
+  const otherOwner = "user:synthetic-other-owner";
+  await store.set(otherOwner, envelope);
+  await store.set(otherOwner + ":passkey", slot);
+  await manager.begin(otherOwner);
+  await assert.rejects(manager.unlockDevicePasskey(binding));
+  assert.equal(manager.isUnlocked(), false);
+  await manager.begin(owner);
+  await manager.unlock(passphrase);
+  await manager.forgetDevicePasskey();
+  await manager.begin(owner);
+  assert.equal(await manager.devicePasskey(), null);
+  await assert.rejects(manager.unlockDevicePasskey(binding));
+  assert.equal((await manager.unlock(recoveryKey, { recovery: true })).extra, "synthetic transaction");
+});
+
 test("explicit cloud recovery verifies the cloud secret and preserves an encrypted device backup", async () => {
   const store = memoryStore();
   const manager = vault.createManager(store);

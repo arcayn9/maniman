@@ -1,29 +1,23 @@
-# Deferred design: passkeys for account sign-in and vault unlock
+# Maniman sign-in and per-device vault passkeys
 
-Deferred since 2026-11-22. This document describes the saved local draft. See [MAN-1](https://arcayn9-dev.youtrack.cloud/issue/MAN-1) for the decision, draft reference and resumption criteria, and [the YouTrack design record](https://arcayn9-dev.youtrack.cloud/articles/MAN-A-20) for background.
+Track the rollout and verification in [MAN-1](https://arcayn9-dev.youtrack.cloud/issue/MAN-1).
 
-## Scope and flow
+## Sign-in and unlock
 
-The draft combines native Supabase passkey sign-in with client-side WebAuthn PRF vault wrapping. Email/password sign-in, the vault passphrase and the recovery key remain available in the proposed design.
+Google connects to the existing Supabase account. Start with **Connect Google** in Settings while signed in. Maniman uses PKCE for the Google flow and checks the original account ID against the returning session and the verified Google identity. Once connected, use **Continue with Google**. On the installed app, verify that the provider redirect returns to the same installation.
 
-1. Account access offers Sign in with a passkey. Use Supabase's lower-level start/verify API so PRF results can be requested locally and stripped from the serialized response sent to Supabase. A verified account session selects the owner vault; any short-lived PRF result stays in page RAM, bound to the returned user and credential.
-2. Settings offers enrollment after account sign-in and vault unlock. Confirm the existing vault passphrase or recovery key, register the account credential, obtain its PRF output and wrap the existing random data key. A device lacking PRF keeps account sign-in support and uses the existing vault fallback; report that distinction explicitly.
-3. A locked v2 vault offers passkey unlock, including local-only/offline unlock of an already available envelope. PRF-derived wrapping keys and unwrapped data keys are never persisted or sent to Supabase. Compatible synced credentials may open the same key on another device; missing credentials/PRF support require the existing recovery path.
-4. Settings lists account credentials and whether each also unlocks the current vault. Removing a vault wrapper preserves passphrase/recovery access. Cloud wrapper changes require revision-checked sync before removing the linked account credential. Deleting a credential does not erase old backups or rotate their keys.
-5. Test cryptographic migration, fallback/recovery, wrong/missing PRF, slot tampering, credential/RP/owner boundaries, cancellation and concurrent saves. Add UI/provider mocks, server/export/static-host compatibility and guide instructions. Real browser/authenticator and hosted-provider checks are separate release gates.
+In **Settings → Vault & sync**, open **Enable passkey on this device**, confirm your vault passphrase or recovery key, and create or reuse a Maniman passkey. Use **Unlock with passkey** after auto-lock. On the enrolled install, **Sign in with a passkey** can also unlock the vault in the same prompt when the compatible credential supplies a PRF result. A credential without PRF can still authenticate the account. Use the vault passphrase or recovery key for a new installation, an incompatible device or an unavailable passkey. Offline unlock requires a cached app, a saved vault and an account session available to the app.
 
-## Envelope compatibility
+## Storage and recovery
 
-In the draft, version 1 remains readable and writable. Version 2 proposes a bounded list of passkey slots with a credential ID, provider record ID where applicable, RP ID, random HKDF salt and AES-GCM-wrapped data key. The design preserves the v1 authenticated core so existing passphrase and recovery wrappers still work. Each new slot binds to the vault identity, credential, RP and salt. HKDF-SHA-256 derives the wrapping key from the 32-byte WebAuthn PRF result. Enrollment requires secret confirmation before rewrapping the existing data key. Changes to slots advance the revision and reencrypt the snapshot so the sync layer sees the update. Compatibility testing must confirm that older clients reject a v2 snapshot safely.
+Derive a wrapping key with WebAuthn PRF and HKDF-SHA-256. The existing AES-GCM vault data key is wrapped with account namespace, vault ID, credential and relying party in the authenticated context. Store one wrapped-key record per account in IndexedDB on the enrolled app installation. The version 1 vault envelope, cloud revision and exported backup exclude that record. The passphrase, PRF output and unwrapped key are handled in memory. Auth receives only the WebAuthn proof.
 
-## Provider and domain setup
+**Remove vault unlock on this device** clears the local record. The account passkey is managed separately by the account provider. Use the vault passphrase and recovery key to recover a backup or enroll a new installation. The previous synced-wrapper draft is preserved in Git at `f1eebcdc692ba3b60a2f0059d00720c771f5c5eb`.
 
-On resumption, recheck the SDK and provider requirements. The November draft used the experimental passkey APIs in Supabase SDK 2.119.0. Validate the proposed RP ID and allowed HTTPS origins on the intended host before enabling passkeys. Plan separate configuration for local or preview environments and review the effect of a domain change before enrollment.
+## Pilot configuration
 
-Official references checked 2026-11-22: [Supabase passkeys](https://supabase.com/docs/guides/auth/passkeys), [two-step API](https://supabase.com/docs/reference/javascript/auth-passkey), [WebAuthn PRF](https://developer.mozilla.org/en-US/docs/Web/API/Web_Authentication_API/WebAuthn_extensions#prf).
+- Configure passkeys on the pilot Supabase project and set the exact Maniman pilot hostname as the relying party ID. Allow its HTTPS origin. Use `MANIMAN_ENABLE_PASSKEYS=true` in the static build. Use the same hostname throughout the pilot so credentials stay usable.
+- Configure Google OAuth and manual identity linking in the pilot Supabase project. Register the Supabase callback with Google and allow the Maniman callback URL in Supabase. Use `MANIMAN_ENABLE_GOOGLE_SIGN_IN=true` in the static build. Keep the Google client secret in the provider configuration.
+- Both build flags default off. Enable each feature for wider use after a synthetic account passes the installed iPhone, Safari and desktop checks. Verify enrollment, lock and offline reopening, a saved transaction, Google linking to the original account, a new install, and passphrase and recovery-key fallback.
 
-## Draft verification and remaining checks
-
-The November local draft passed 131 Node checks and static packaging. Coverage included vault migration and recovery, PRF handling, owner changes, and an in-process v2 server round trip. These are historical results for the saved draft.
-
-On resumption, review the draft against current `main`. Complete browser and listening-port HTTP checks, verify the intended provider configuration, and test both supported PRF unlock and fallback behavior on actual devices before release.
+[Supabase passkeys](https://supabase.com/docs/guides/auth/passkeys) · [Google sign-in](https://supabase.com/docs/guides/auth/social-sign-in/auth-google) · [Identity linking](https://supabase.com/docs/guides/auth/auth-identity-linking) · [WebAuthn PRF](https://www.w3.org/TR/webauthn-3/#prf-extension)

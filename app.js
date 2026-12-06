@@ -103,7 +103,10 @@ const cloud = {
   pendingSave: false,
   lastError: "",
   readFailed: false,
-  authNotice: ""
+  authNotice: "",
+  passkeys: null,
+  google: false,
+  googleNotice: ""
 };
 
 const dom = {};
@@ -142,8 +145,9 @@ async function init() {
 
   registerServiceWorker();
   await initCloudClient();
-  await chooseAccountBeforeVault();
-  state = await loadState();
+  const passkey = await chooseAccountBeforeVault();
+  try { state = await loadState(passkey); }
+  finally { passkey?.binding?.prf.fill(0); }
   restoreDeviceView();
   bindVaultControls();
   activeView = state.settings.lastView === "wallets" ? "accounts" : state.settings.lastView || "dashboard";
@@ -479,7 +483,7 @@ function prepareBackupState(value) {
   return normalizeState(value);
 }
 
-async function loadState() {
+async function loadState(passkey = null) {
   const secure = window.ManimanSecureStorage;
   if (!secure || !window.ManimanVaultAccess) throw new Error("Encrypted storage is unavailable.");
   const ownerId = cloud.user?.id || null;
@@ -519,7 +523,15 @@ async function loadState() {
   const localCandidate = ownerId && !localEnvelope && !encryptedRemote && !cloud.readFailed && typeof secure.localCandidate === "function" ? await secure.localCandidate() : null;
   const accountLabel = ownerId ? `Cloud account: ${cloud.user.email || "signed in"}. This vault uses the same passphrase on all your devices.` : "Local-only vault on this browser. Account sign-in and vault unlock are separate.";
   let opened = await window.ManimanVaultSession?.resume(secure);
-  if (!opened) opened = await window.ManimanVaultAccess.requestAccess({ initialState, remoteEnvelope: encryptedRemote, migration: !!legacy, localCandidate, accountLabel, onChangeAccount: cloud.configured ? changeAccountBeforeUnlock : null });
+  if (passkey?.binding) {
+    try {
+      if (!opened && localEnvelope && passkey.ownerId === ownerId && vaultContextMatches(owner, false)) {
+        opened = await secure.unlockDevicePasskey(passkey.binding);
+      }
+    } catch (_) { /* A login passkey can succeed without a valid device enrollment. */ }
+    finally { passkey.binding.prf.fill(0); }
+  }
+  if (!opened) opened = await window.ManimanVaultAccess.requestAccess({ initialState, remoteEnvelope: encryptedRemote, migration: !!legacy, localCandidate, accountLabel, onChangeAccount: cloud.configured ? changeAccountBeforeUnlock : null, passkeys: ownerId ? cloud.passkeys : null });
   if (refreshEnvelope) opened = await secure.adoptRemote(refreshEnvelope);
   if (ownerId && recognizedLegacy && localEnvelope) {
     const oldCloud = prepareBackupState(remote);
@@ -604,6 +616,7 @@ function saveState() {
 
 function bindVaultControls() {
   const lock = async () => {
+    cloud.passkeys?.abort();
     try { await window.ManimanSecureStorage.flush(); }
     catch (_) { showToast("Save failed. Keep this tab open and retry before locking."); return; }
     window.ManimanVaultSession?.forget();
@@ -639,7 +652,13 @@ async function initCloudClient() {
   if (!window.supabase?.createClient) throw new Error("The account sign-in component could not load. Reconnect and retry opening the workspace.");
 
   cloud.configured = true;
-  cloud.client = window.supabase.createClient(supabaseUrl, supabaseAnonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+  cloud.passkeys = config.passkeys === true ? window.ManimanPasskeys : null;
+  cloud.google = config.googleSignIn === true;
+  cloud.client = window.supabase.createClient(supabaseUrl, supabaseAnonKey, { auth: {
+    persistSession: true, autoRefreshToken: true, detectSessionInUrl: true,
+    ...(cloud.passkeys ? { experimental: { passkey: true } } : {}),
+    ...(cloud.google ? { flowType: "pkce" } : {})
+  } });
 
   const { data, error } = await cloud.client.auth.getSession();
   if (error && (/refresh_token|session_not_found/.test(error.code || "") || /refresh token/i.test(error.message || ""))) {
@@ -647,11 +666,25 @@ async function initCloudClient() {
     cloud.authNotice = "Your previous account session expired. Sign in again; your encrypted vault has been preserved.";
   }
   cloud.user = error ? null : data?.session?.user || null;
+  if (cloud.google) {
+    const link = await window.ManimanAccountAccess.finishGoogleLink(cloud.client, error ? null : data?.session);
+    if (link?.rejectSession) {
+      cloud.user = null;
+      const result = await cloud.client.auth.signOut({ scope: "local" });
+      if (result.error) throw new Error("Google returned a different account and the session could not be cleared. Reopen Maniman and sign in to your original account.");
+      cloud.authNotice = link.notice;
+    } else if (link) {
+      cloud.user = link.user || cloud.user;
+      cloud.googleNotice = link.notice;
+    }
+  }
 
   cloud.client.auth.onAuthStateChange((_event, session) => {
     const previousUser = cloud.user?.id || null;
+    if (_event === "INITIAL_SESSION" && previousUser === session?.user?.id) return;
     cloud.user = session?.user || null;
     if (previousUser === (cloud.user?.id || null)) return;
+    if (!accountGateActive || previousUser) cloud.passkeys?.abort();
     // Invalidate decrypted state immediately; queued work must never cross owners.
     secureAuthEpoch += 1;
     clearTimeout(secureInactivityTimer);
@@ -774,9 +807,15 @@ async function chooseAccountBeforeVault() {
   if (localOnly) return;
   accountGateActive = true;
   try {
-    const choice = await window.ManimanAccountAccess.requestSession({ client: cloud.client, notice: cloud.authNotice });
+    const choice = await window.ManimanAccountAccess.requestSession({ client: cloud.client, notice: cloud.authNotice,
+      passkeys: cloud.passkeys, google: cloud.google });
+    if (choice.session && cloud.user && cloud.user.id !== choice.session.user.id) {
+      choice.binding?.prf.fill(0);
+      throw new Error("The active account changed during sign-in. Reopen Maniman and choose the correct account.");
+    }
     cloud.user = choice.session?.user || null;
     try { localStorage.setItem("maniman-access-mode", choice.mode); } catch (_) {}
+    return choice.binding ? { ownerId: cloud.user.id, binding: choice.binding } : null;
   } finally { accountGateActive = false; }
 }
 
@@ -892,6 +931,7 @@ async function resendCloudConfirmation(email) {
 }
 
 async function changeAccountBeforeUnlock() {
+  cloud.passkeys?.abort();
   try { localStorage.setItem("maniman-access-mode", "cloud"); } catch (_) {}
   window.ManimanVaultSession?.forget();
   if (cloud.user) return signOutOfCloud();
@@ -3048,14 +3088,33 @@ function renderCloudSyncSettings() {
     return `
       <div class="stack compact-stack">
         <p class="muted-text">Signed in as ${escapeHtml(cloud.user.email || "Supabase user")}.</p>
+        ${cloud.googleNotice ? `<p role="status">${escapeHtml(cloud.googleNotice)}</p>` : ""}
+        ${cloud.google && window.ManimanAccountAccess.googleConnected(cloud.user) ? '<p class="muted-text">Google connected</p>' : ""}
         <span class="chip">Revision ${Number(cloud.revision || 0)}</span>
         ${cloud.lastError ? `<p class="muted-text">${escapeHtml(cloud.lastError)}</p>` : ""}
         <div class="row-actions">
           <button id="cloudSaveNowBtn" class="button" type="button">Sync now</button>
           <button id="cloudSignOutBtn" class="button ghost" type="button">Sign out</button>
+          ${cloud.google && !window.ManimanAccountAccess.googleConnected(cloud.user) ? '<button id="connectGoogleBtn" class="button ghost" type="button">Connect Google</button>' : ""}
           ${cloud.conflictEnvelope ? `<button id="cloudConflictExportBtn" class="button ghost" type="button">Export remote encrypted copy</button>` : ""}
           <button id="previousDeviceCopyBtn" class="button ghost" type="button" hidden>Export previous device copy</button>
         </div>
+        ${cloud.passkeys?.supported() ? `<details class="format-help" id="devicePasskeySettings">
+          <summary>Enable passkey on this device</summary>
+          <form class="form-grid device-passkey-form" id="devicePasskeyForm">
+            <p class="muted span-12" data-passkey-enroll>Confirm your vault passphrase or recovery key to enable passkey unlock on this install.</p>
+            <label class="field span-12" data-passkey-enroll><span class="field-label" id="devicePasskeySecretLabel">Vault passphrase</span>
+              <input class="control" name="secret" type="password" autocomplete="current-password" maxlength="4096" required>
+            </label>
+            <label class="statement-review-check span-12" data-passkey-enroll><input type="checkbox" name="recovery"> Use recovery key</label>
+            <div class="row-actions span-12">
+              <button class="button" type="submit" value="register" data-passkey-enroll>Create passkey</button>
+              <button class="button ghost" type="submit" value="reuse" data-passkey-enroll>Use existing passkey</button>
+              <button class="button ghost" type="button" id="forgetDevicePasskeyBtn" hidden>Remove vault unlock on this device</button>
+            </div>
+            <p class="muted span-12" id="devicePasskeyStatus" role="status"></p>
+          </form>
+        </details>` : ""}
         ${secureRemoteConflict && cloud.conflictEnvelope ? `<details class="format-help" open><summary>Resolve cloud conflict</summary>
           <div class="cloud-conflict-content stack compact-stack">
           <p>Device vault revision ${window.ManimanSecureStorage.getEnvelope()?.revision || 0} · Cloud vault revision ${cloud.conflictEnvelope.revision}</p>
@@ -3081,6 +3140,7 @@ function renderCloudSyncSettings() {
       </label>
       <div class="span-12 row-actions">
         <button class="button" type="submit">Sign in</button>
+        ${cloud.google ? '<button id="localGoogleSignInBtn" class="button ghost" type="button">Continue with Google</button>' : ""}
         <button id="cloudSignUpBtn" class="button ghost" type="button">Create account</button>
         <button id="cloudResendBtn" class="button ghost" type="button">Resend confirmation email</button>
       </div>
@@ -4837,6 +4897,22 @@ function bindSettingsEvents() {
 }
 
 function bindCloudSettingsEvents() {
+  bindDevicePasskeySettings();
+  const bindGoogle = (selector, connect) => document.querySelector(selector)?.addEventListener("click", async event => {
+    const button = event.currentTarget;
+    const owner = captureVaultContext();
+    button.disabled = true;
+    try {
+      await window.ManimanSecureStorage.flush();
+      if (!vaultContextMatches(owner)) return;
+      await window.ManimanAccountAccess.startGoogle(cloud.client, connect ? owner.ownerId : null);
+    } catch (_) { showToast("Google sign-in could not start. Check your connection and try again."); }
+    finally { button.disabled = false; }
+  });
+  if (cloud.google) {
+    bindGoogle("#connectGoogleBtn", true);
+    bindGoogle("#localGoogleSignInBtn", false);
+  }
   const authForm = document.querySelector("#cloudAuthForm");
   document.querySelector("#cloudResendBtn")?.addEventListener("click", () => resendCloudConfirmation(document.querySelector("#cloudEmail").value));
   const signUpButton = document.querySelector("#cloudSignUpBtn");
@@ -4892,6 +4968,79 @@ function bindCloudSettingsEvents() {
       syncCloudNow();
     });
   }
+}
+
+function bindDevicePasskeySettings() {
+  if (!cloud.passkeys || !cloud.user) return;
+  const form = document.querySelector("#devicePasskeyForm");
+  if (!form) return;
+  const manager = window.ManimanSecureStorage, passkeys = cloud.passkeys;
+  const owner = captureVaultContext();
+  const current = () => form.isConnected && vaultContextMatches(owner);
+  const status = document.querySelector("#devicePasskeyStatus");
+  const remove = document.querySelector("#forgetDevicePasskeyBtn");
+  const summary = document.querySelector("#devicePasskeySettings summary");
+  const { secret, recovery } = form.elements;
+  let busy = false;
+  async function refresh(message) {
+    const slot = await manager.devicePasskey();
+    if (!current()) return;
+    remove.hidden = !slot;
+    summary.textContent = slot ? "Manage vault passkey" : "Enable passkey on this device";
+    form.querySelectorAll("[data-passkey-enroll]").forEach(element => { element.hidden = Boolean(slot); });
+    status.textContent = message || (slot ? "Vault passkey enabled on this device." : "");
+  }
+  async function run(operation) {
+    if (busy || !current()) return;
+    busy = true;
+    const controls = [...form.elements];
+    controls.forEach(control => { control.disabled = true; });
+    form.setAttribute("aria-busy", "true");
+    try { await operation(); }
+    catch (issue) { if (current()) status.textContent = passkeys.errorMessage(issue, "Use your vault passphrase or recovery key."); }
+    finally {
+      busy = false; form.setAttribute("aria-busy", "false");
+      controls.forEach(control => { control.disabled = false; });
+    }
+  }
+  recovery.addEventListener("change", () => {
+    secret.value = ""; secret.autocomplete = recovery.checked ? "off" : "current-password";
+    document.querySelector("#devicePasskeySecretLabel").textContent = recovery.checked ? "Recovery key" : "Vault passphrase";
+    secret.focus();
+  });
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const reuse = event.submitter?.value === "reuse";
+    void run(async () => {
+      let confirmation = secret.value;
+      secret.value = "";
+      try {
+        await manager.flush();
+        await window.ManimanVault.unlockEnvelope(manager.getEnvelope(), confirmation, { recovery: recovery.checked });
+        if (!current()) return;
+        status.textContent = "Waiting for passkey…";
+        const binding = await passkeys.enroll(cloud.client, { ownerId: owner.ownerId, reuse, stillCurrent: current });
+        if (!binding) {
+          await refresh("Passkey available for account sign-in. Use your passphrase or recovery key to unlock this vault.");
+          return;
+        }
+        try {
+          await manager.rememberDevicePasskey(confirmation, binding, { recovery: recovery.checked, stillCurrent: current });
+        } finally { binding.prf.fill(0); }
+        await refresh();
+        if (current()) summary.focus();
+      } finally { confirmation = ""; }
+    });
+  });
+  remove.addEventListener("click", () => {
+    if (busy || !current() || !confirmDestructiveAction("Remove passkey vault unlock?", "This device will ask for a vault passphrase or recovery key.")) return;
+    void run(async () => {
+      await manager.forgetDevicePasskey();
+      await refresh("Vault passkey removed from this device.");
+      if (current()) summary.focus();
+    });
+  });
+  void refresh().catch(() => {});
 }
 
 const ACTION_ICON_SHAPES = {

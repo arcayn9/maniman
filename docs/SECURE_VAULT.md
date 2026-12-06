@@ -1,6 +1,6 @@
 # Encrypted vault implementation
 
-The initial implementation stores financial state as an encrypted snapshot in IndexedDB. The local server accepts only encrypted envelopes, stores `data/maniman.vault.json`, and exposes only explicitly allowed app files. Service-worker caches contain the app shell, never state API responses, configuration or arbitrary documents. Existing plaintext files are preserved outside the served file set.
+The initial implementation stores financial state as an encrypted snapshot in IndexedDB. The local server accepts only encrypted envelopes, stores `data/maniman.vault.json`, and exposes only explicitly allowed app files. The service worker caches allowlisted app assets. Passkey pilot builds also cache their generated public configuration for offline startup. Existing plaintext files are preserved outside the served file set.
 
 ## Setup, unlock, export and recovery
 
@@ -17,6 +17,8 @@ An unlocked tab can normally resume after an ordinary reload. The service worker
 Activity renews a bounded 1–120 minute lease; heartbeat messages do not extend inactivity. Explicit lock, sign-out and account changes forget/revoke the grant. The worker accepts only same-origin in-scope window messages. Browser reclamation, restarts, suspension or unsupported APIs can remove RAM state at any time: resume fails closed to the normal passphrase/recovery dialog. This is best-effort convenience, not a persistent device unlock. Encrypted IndexedDB is a durable working copy distinct from the app-shell cache, but browser storage can still be removed or evicted. Maintain independent encrypted backups and verify cloud status before relying on another device.
 
 Supabase authentication tokens remain persisted by its SDK to restore account sign-in. They do not decrypt the vault. Clearing a stale account session does not clear encrypted financial data.
+
+The opt-in passkey pilot wraps the vault data key for the enrolled browser installation and stores that wrapped copy separately in IndexedDB. The passphrase, sync and recovery paths use the existing vault envelope. See the [pilot setup and fallback flow](PASSKEY_IMPLEMENTATION.md).
 
 ## Envelope and local storage
 

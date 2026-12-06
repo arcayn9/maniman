@@ -14,6 +14,10 @@ Create a private workspace and add the accounts you use.
 
 A vault passphrase unlocks financial records; a cloud login password signs into the hosting account. They serve different purposes. Neither support nor a cloud password reset can recreate a lost vault passphrase and recovery key.
 
+If your host offers passkeys, open Settings → Vault & sync → Enable passkey on this device. Confirm your vault passphrase or recovery key, then create or use an existing Maniman passkey. Use Unlock with passkey on this install and enroll separately on each device. Keep your recovery key for new devices and backups.
+
+If Google sign-in is offered, choose Connect Google while signed in to your existing Maniman account. Check that Google connected in Settings, then use Continue with Google on the sign-in screen. Unlock the vault with your passkey, passphrase or recovery key.
+
 ## Navigate, choose a period and read action icons
 
 Find screens on desktop and mobile without changing stored history.

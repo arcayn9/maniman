@@ -345,7 +345,7 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .format-help { border: 1px solid var(--line); border-radius: var(--radius-small); background: var(--surface-strong); overflow: hidden; }
 .format-help > summary { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; min-height: 46px; padding: 12px 14px; list-style: none; font-weight: 600; }
 .format-help > summary::-webkit-details-marker { display: none; }
-.cloud-conflict-content { padding: 0 14px 14px; }
+.cloud-conflict-content, .device-passkey-form { padding: 0 14px 14px; }
 .format-pills { display: flex; flex-wrap: wrap; gap: 6px; }
 .format-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; border-top: 1px solid var(--line); background: var(--line); }
 .format-example { display: grid; align-content: start; gap: 8px; min-width: 0; padding: 14px; background: var(--surface); }
