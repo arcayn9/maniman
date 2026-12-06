@@ -7,10 +7,12 @@ const { createDocument } = require("./helpers/fake-dom.cjs");
 function setup(auth) {
   const document = createDocument();
   const shell = document.createElement("div"); shell.className = "shell"; shell.inert = false; document.body.append(shell);
-  const context = vm.createContext({ document, URL, location: { href: "https://app.example/app/?old=1#ignored" } });
+  const redirects = [], stored = new Map();
+  const context = vm.createContext({ document, URL, location: { href: "https://app.example/app/?old=1#ignored", assign: url => redirects.push(url) },
+    sessionStorage: { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) } });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../lib/account-access.js"), "utf8"), context);
   const access = context.ManimanAccountAccess;
-  return { document, shell, access, client: { auth }, button: (text) => document.body.querySelectorAll("button").find((button) => button.textContent === text) };
+  return { document, shell, access, client: { auth }, redirects, button: (text) => document.body.querySelectorAll("button").find((button) => button.textContent === text) };
 }
 
 test("account dialog signs in before vault access and clears its account password", async () => {
@@ -66,4 +68,33 @@ test("provider failures remain visible, recoverable and distinct from vault secr
   assert.match(app.access.errorMessage({ status: 429 }), /Wait/);
   assert.match(app.access.errorMessage({ code: "unexpected_failure" }), /email provider/);
   await app.button("Use local-only on this device").dispatch("click"); await done;
+});
+
+test("Google linking confirms the existing account and refuses a callback for another owner", async () => {
+  const linked = { id: "account-a", identities: [{ provider: "google" }] };
+  const request = [];
+  const result = { data: { url: "https://accounts.google.com/synthetic" } };
+  const app = setup({
+    linkIdentity: async params => { request.push(params); return result; },
+    getUser: async () => ({ data: { user: linked } })
+  });
+  await app.access.startGoogle(app.client, "account-a");
+  assert.equal(request[0].provider, "google");
+  assert.equal(request[0].options.redirectTo, "https://app.example/app/");
+  assert.equal(app.redirects[0], result.data.url);
+  assert.equal((await app.access.finishGoogleLink(app.client, { user: linked })).user.id, "account-a");
+  assert.equal(await app.access.finishGoogleLink(app.client, { user: linked }), null);
+
+  await app.access.startGoogle(app.client, "account-a");
+  assert.equal((await app.access.finishGoogleLink(app.client, { user: { id: "account-b" } })).rejectSession, true);
+});
+
+test("opted-in account methods can start without entering an email or account password", async () => {
+  const passkeys = { supported: () => true, signIn: async () => ({ session: { user: { id: "account-a" } } }) };
+  const app = setup({ signInWithOAuth: async () => ({ data: { url: "https://accounts.google.com/synthetic" } }) });
+  const pending = app.access.requestSession({ client: app.client, passkeys, google: true });
+  await app.button("Continue with Google").dispatch("click");
+  assert.equal(app.redirects.length, 1);
+  await app.button("Sign in with a passkey").dispatch("click");
+  assert.equal((await pending).session.user.id, "account-a");
 });

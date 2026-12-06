@@ -27,6 +27,8 @@ function buildStaticSite({ rootDir = path.resolve(__dirname, ".."), env = proces
   const config = browserConfig(env);
   const browserPdfPreview = env.MANIMAN_ENABLE_BROWSER_PDF_PREVIEW === "true";
   if (env.MANIMAN_ENABLE_PDF_CONVERSION === "true" && config.supabaseUrl) config.statementConversion = true;
+  if (env.MANIMAN_ENABLE_PASSKEYS === "true" && config.supabaseUrl) config.passkeys = true;
+  if (env.MANIMAN_ENABLE_GOOGLE_SIGN_IN === "true" && config.supabaseUrl) config.googleSignIn = true;
   const sources = [...PUBLIC_FILES].filter((file) => file !== "config.js");
   // Validate every input before replacing an existing generated artifact.
   for (const file of sources) {
@@ -44,6 +46,12 @@ function buildStaticSite({ rootDir = path.resolve(__dirname, ".."), env = proces
       const destination = path.join(staging, file);
       fs.mkdirSync(path.dirname(destination), { recursive: true });
       fs.copyFileSync(path.join(root, file), destination);
+    }
+    if (config.passkeys) {
+      // The generated config contains only public client settings. Use the cached
+      // copy if a previously enrolled installation starts while offline.
+      const worker = path.join(staging, "sw.js");
+      fs.writeFileSync(worker, fs.readFileSync(worker, "utf8").replace("const CACHE_PUBLIC_CONFIG = false;", "const CACHE_PUBLIC_CONFIG = true;"));
     }
     if (browserPdfPreview) {
       const { buildBrowserPdf } = require("./browser-statement/build.cjs");

@@ -1,5 +1,6 @@
 importScripts("./lib/session-broker.js");
-const CACHE_NAME = "maniman-shell-v12";
+const CACHE_NAME = "maniman-shell-v13";
+const CACHE_PUBLIC_CONFIG = false;
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -9,12 +10,14 @@ const APP_SHELL = [
   "./icons/maniman-icon.svg",
   "./lib/statement-contract.js",
   "./lib/secure-storage.js",
+  "./lib/passkeys.js",
   "./lib/vault-access.js",
   "./lib/user-guide.js",
   "./lib/account-access.js",
   "./lib/vault-session.js",
   "./lib/session-broker.js",
-  "./vendor/supabase-2.119.0.js"
+  "./vendor/supabase-2.119.0.js",
+  ...(CACHE_PUBLIC_CONFIG ? ["./config.js"] : [])
 ];
 
 self.addEventListener("install", (event) => {
@@ -34,7 +37,7 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || url.search || url.pathname.startsWith("/api/") || url.pathname.endsWith("/config.js")) return;
+  if (url.origin !== self.location.origin || url.search || url.pathname.startsWith("/api/")) return;
   const allowed = new Set(APP_SHELL.map((item) => new URL(item, self.registration.scope).href));
   if (!allowed.has(url.href)) return;
   event.respondWith(fetch(event.request).then((response) => {
