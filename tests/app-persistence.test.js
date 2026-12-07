@@ -17,7 +17,7 @@ function baseState() {
   };
 }
 function harness() {
-  const elements = new Map(), events = new Map(), readers = [], timers = [], messages = [];
+  const elements = new Map(), events = new Map(), documentEvents = new Map(), readers = [], timers = [], messages = [];
   let unlocked = true, namespace = "local", envelope = { format: "test-vault", revision: 1 }, saves = 0, accessRequests = 0;
   const element = (selector) => {
     if (!elements.has(selector)) elements.set(selector, { value: "", handlers: {}, addEventListener(event, handler) { this.handlers[event] = handler; }, replaceChildren() { this.cleared = true; }, setAttribute() {}, querySelectorAll() { return []; } });
@@ -32,7 +32,7 @@ function harness() {
   };
   const context = vm.createContext({
     console, Event: class Event { constructor(type) { this.type = type; } },
-    document: { addEventListener() {}, querySelector: element, querySelectorAll: () => [] },
+    document: { addEventListener(name, handler) { documentEvents.set(name, handler); }, querySelector: element, querySelectorAll: () => [] },
     location: { protocol: "http:", reload() {} },
     localStorage: { getItem: () => null, removeItem() {} },
     fetch: async () => ({ ok: false, status: 404 }),
@@ -51,7 +51,7 @@ function harness() {
   context.note = (message) => messages.push(message);
   vm.runInContext("showToast = note; updateStorageBadge = () => {}; render = () => {};", context);
   const app = {
-    context, secure, elements, element, readers, timers, messages,
+    context, secure, elements, element, readers, timers, messages, documentEvents,
     evaluate: (expression) => vm.runInContext(expression, context),
     call(name, ...args) { context.__args = JSON.stringify(args); return vm.runInContext(`${name}(...JSON.parse(__args))`, context); },
     setState(value) { context.__value = JSON.stringify(value); vm.runInContext("state = JSON.parse(__value)", context); },
@@ -146,6 +146,79 @@ test("unreadable server422 and unsupported non-null remote vault never offer emp
   cloud.evaluate('cloud.user = {id:"owner-A"}; cloud.client = fakeClient;');
   await assert.rejects(cloud.call("loadState"), /remote vault is unreadable or uses an unsupported format/);
   assert.equal(cloud.accessRequests, 0);
+});
+
+test("foregrounding an expired vault hides the workspace and prompts once without reloading", async () => {
+  const app = harness();
+  const prompt = deferred();
+  const submitted = deferred();
+  const remote = deferred();
+  let reloads = 0, prompts = 0;
+  app.context.location.reload = () => { reloads += 1; };
+  app.context.clock = 1;
+  app.evaluate("Date.now = () => clock");
+  app.context.fetch = () => remote.promise;
+  app.context.ManimanVaultAccess.requestAccess = async () => {
+    prompts += 1;
+    assert.equal(app.secure.isUnlocked(), false);
+    assert.equal(app.element(".shell").hidden, true);
+    prompt.resolve();
+    await submitted.promise;
+    app.unlocked(true);
+    return baseState();
+  };
+  app.call("bindVaultControls");
+  const visibility = app.documentEvents.get("visibilitychange");
+  app.context.document.hidden = true;
+  visibility();
+  assert.equal(app.element(".shell").hidden, true);
+  app.context.clock = 10_000;
+  app.context.document.hidden = false;
+  visibility();
+  assert.equal(app.element(".shell").hidden, false);
+  assert.equal(prompts, 0);
+
+  app.context.document.hidden = true;
+  visibility();
+  app.context.clock = 901_000;
+  app.context.document.hidden = false;
+  const locking = visibility();
+  app.context.dispatchEvent({ type: "pageshow" });
+  visibility();
+  await prompt.promise;
+  assert.equal(prompts, 1);
+  assert.equal(app.getState(), null);
+  assert.equal(app.element("#viewRoot").cleared, true);
+  assert.equal(reloads, 0);
+  submitted.resolve();
+  await Promise.resolve();
+  assert.equal(app.element(".shell").hidden, true);
+  remote.resolve({ ok: false, status: 404 });
+  await locking;
+  assert.equal(app.element(".shell").hidden, false);
+  assert.equal(app.evaluate("activeView"), "transactions");
+  assert.equal(reloads, 0);
+});
+
+test("the workspace is shielded while an in-flight device save finishes before locking", async () => {
+  const app = harness();
+  const write = deferred();
+  const prompt = deferred();
+  app.secure.flush = () => write.promise;
+  app.context.ManimanVaultAccess.requestAccess = async () => {
+    prompt.resolve();
+    app.unlocked(true);
+    return baseState();
+  };
+  app.call("bindVaultControls");
+  const locking = app.element("#vaultLockBtn").handlers.click();
+  assert.equal(app.secure.isUnlocked(), true);
+  assert.equal(app.element(".shell").hidden, true);
+  assert.ok(app.getState());
+  write.resolve();
+  await prompt.promise;
+  await locking;
+  assert.equal(app.element(".shell").hidden, false);
 });
 
 test("JSONB key reordering does not create an encrypted-snapshot conflict", async () => {

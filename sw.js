@@ -1,5 +1,5 @@
 importScripts("./lib/session-broker.js");
-const CACHE_NAME = "maniman-shell-v13";
+const CACHE_NAME = "maniman-shell-v14";
 const CACHE_PUBLIC_CONFIG = false;
 const APP_SHELL = [
   "./",

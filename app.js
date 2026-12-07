@@ -100,6 +100,7 @@ const cloud = {
   user: null,
   revision: null,
   saving: false,
+  writeComplete: null,
   pendingSave: false,
   lastError: "",
   readFailed: false,
@@ -114,6 +115,9 @@ const dom = {};
 document.addEventListener("DOMContentLoaded", () => init().catch(showStartupError));
 
 function showStartupError(error) {
+  window.ManimanVaultSession?.forget();
+  window.ManimanSecureStorage?.lock();
+  state = null;
   const root = document.querySelector("#viewRoot");
   if (!root) return;
   const message = document.createElement("p"); message.setAttribute("role", "alert");
@@ -127,7 +131,7 @@ function showStartupError(error) {
       try { await changeAccountBeforeUnlock(); } catch (issue) { message.textContent = issue.message; }
     }); root.append(change);
   }
-  const shell = document.querySelector(".shell"); if (shell) shell.inert = false;
+  const shell = document.querySelector(".shell"); if (shell) { shell.inert = false; shell.hidden = false; }
 }
 
 async function init() {
@@ -148,10 +152,8 @@ async function init() {
   const passkey = await chooseAccountBeforeVault();
   try { state = await loadState(passkey); }
   finally { passkey?.binding?.prf.fill(0); }
-  restoreDeviceView();
+  restoreWorkspaceView();
   bindVaultControls();
-  activeView = state.settings.lastView === "wallets" ? "accounts" : state.settings.lastView || "dashboard";
-  selectedActivityAccountId = state.accounts[0]?.id || "";
 
   dom.navItems.forEach((button) => {
     button.addEventListener("click", () => {
@@ -199,6 +201,12 @@ async function init() {
   render();
   window.ManimanVaultSession?.remember(window.ManimanSecureStorage, state.settings.vaultAutoLockMinutes || 15);
   if (cloud.user && !secureRemoteConflict) await syncEncryptedState();
+}
+
+function restoreWorkspaceView() {
+  restoreDeviceView();
+  activeView = state.settings.lastView === "wallets" ? "accounts" : state.settings.lastView || "dashboard";
+  selectedActivityAccountId = state.accounts[0]?.id || "";
 }
 
 function emptyVaultState() {
@@ -493,14 +501,39 @@ async function loadState(passkey = null) {
   const owner = { ownerId, epoch, namespace };
   if (!vaultContextMatches(owner, false)) throw new Error("Vault owner changed while opening storage. Reload to unlock the active account.");
   secureRemoteConflict = false;
-  const remote = ownerId ? await loadStateFromCloud() : await loadStateFromApi();
+  const localEnvelope = secure.getEnvelope();
+  const access = {
+    accountLabel: ownerId ? `Cloud account: ${cloud.user.email || "signed in"}. This vault uses the same passphrase on all your devices.` : "Local-only vault on this browser. Account sign-in and vault unlock are separate.",
+    onChangeAccount: cloud.configured ? changeAccountBeforeUnlock : null,
+    passkeys: ownerId ? cloud.passkeys : null
+  };
+  // Keep the existing cloud reconciliation, but let a saved local vault
+  // present the unlock prompt without waiting for a network round trip.
+  const remoteRead = (async () => {
+    await (ownerId ? cloud.writeComplete : secureServerSyncQueue);
+    if (!vaultContextMatches(owner, false)) throw new Error("Vault owner changed while opening storage.");
+    return ownerId ? loadStateFromCloud() : loadStateFromApi();
+  })().then(remote => ({ remote }), error => ({ error }));
+  let opened = localEnvelope ? await window.ManimanVaultSession?.resume(secure) : null;
+  if (passkey?.binding) {
+    try {
+      if (!opened && localEnvelope && passkey.ownerId === ownerId && vaultContextMatches(owner, false)) {
+        opened = await secure.unlockDevicePasskey(passkey.binding);
+      }
+    } catch (_) { /* Account sign-in can succeed without a device enrollment. */ }
+    finally { passkey.binding.prf.fill(0); }
+  }
+  if (localEnvelope && !opened && vaultContextMatches(owner, false)) {
+    opened = await window.ManimanVaultAccess.requestAccess({ ...access, initialState: emptyVaultState() });
+  }
+  const { remote, error } = await remoteRead;
+  if (error) throw error;
   if (!vaultContextMatches(owner, false)) throw new Error("Vault owner changed while reading storage. Reload to unlock the active account.");
   const encryptedRemote = window.ManimanVault.isEnvelope(remote) ? remote : null;
   const recognizedLegacy = remote !== null && remote !== undefined && !remote.format && Array.isArray(remote.accounts || remote.wallets) && Array.isArray(remote.transactions);
   if (remote !== null && remote !== undefined && !encryptedRemote && !recognizedLegacy) {
     throw new Error("The existing remote vault is unreadable or uses an unsupported format. Preserve that copy and recover it before creating or syncing another vault.");
   }
-  const localEnvelope = secure.getEnvelope();
   if (ownerId && cloud.readFailed && !localEnvelope) throw new Error("The cloud vault could not be checked. Reconnect and retry; no separate empty vault was created on this device.");
   let refreshEnvelope = null;
   if (localEnvelope && encryptedRemote && stableStatementStringify(localEnvelope) !== stableStatementStringify(encryptedRemote)) {
@@ -519,19 +552,11 @@ async function loadState(passkey = null) {
   const legacy = !localEnvelope && !encryptedRemote
     ? (recognizedLegacy ? remote : (!ownerId ? loadCachedState() : null))
     : null;
-  const initialState = legacy ? prepareBackupState(legacy) : emptyVaultState();
-  const localCandidate = ownerId && !localEnvelope && !encryptedRemote && !cloud.readFailed && typeof secure.localCandidate === "function" ? await secure.localCandidate() : null;
-  const accountLabel = ownerId ? `Cloud account: ${cloud.user.email || "signed in"}. This vault uses the same passphrase on all your devices.` : "Local-only vault on this browser. Account sign-in and vault unlock are separate.";
-  let opened = await window.ManimanVaultSession?.resume(secure);
-  if (passkey?.binding) {
-    try {
-      if (!opened && localEnvelope && passkey.ownerId === ownerId && vaultContextMatches(owner, false)) {
-        opened = await secure.unlockDevicePasskey(passkey.binding);
-      }
-    } catch (_) { /* A login passkey can succeed without a valid device enrollment. */ }
-    finally { passkey.binding.prf.fill(0); }
+  if (!opened) {
+    const initialState = legacy ? prepareBackupState(legacy) : emptyVaultState();
+    const localCandidate = ownerId && !encryptedRemote && !cloud.readFailed && typeof secure.localCandidate === "function" ? await secure.localCandidate() : null;
+    opened = await window.ManimanVaultAccess.requestAccess({ ...access, initialState, remoteEnvelope: encryptedRemote, migration: !!legacy, localCandidate });
   }
-  if (!opened) opened = await window.ManimanVaultAccess.requestAccess({ initialState, remoteEnvelope: encryptedRemote, migration: !!legacy, localCandidate, accountLabel, onChangeAccount: cloud.configured ? changeAccountBeforeUnlock : null, passkeys: ownerId ? cloud.passkeys : null });
   if (refreshEnvelope) opened = await secure.adoptRemote(refreshEnvelope);
   if (ownerId && recognizedLegacy && localEnvelope) {
     const oldCloud = prepareBackupState(remote);
@@ -615,32 +640,79 @@ function saveState() {
 }
 
 function bindVaultControls() {
-  const lock = async () => {
-    cloud.passkeys?.abort();
-    try { await window.ManimanSecureStorage.flush(); }
-    catch (_) { showToast("Save failed. Keep this tab open and retry before locking."); return; }
-    window.ManimanVaultSession?.forget();
-    window.ManimanSecureStorage.lock();
-    window.dispatchEvent(new Event("maniman-vault-locked"));
-    state = null;
-    document.querySelector("#viewRoot")?.replaceChildren();
-    location.reload();
-  };
-  document.querySelector("#vaultLockBtn")?.addEventListener("click", lock);
-  document.querySelector("#mobileVaultLockBtn")?.addEventListener("click", lock);
+  const shell = document.querySelector(".shell");
+  const secure = window.ManimanSecureStorage;
   let deadline = 0;
-  const resetTimer = () => {
-    if (deadline && Date.now() >= deadline) { lock(); return; }
+  let reopening = false;
+  const shield = () => { if (shell) shell.hidden = true; };
+  const showWorkspace = () => { if (shell && !document.hidden) shell.hidden = false; };
+  const armTimer = () => {
     clearTimeout(secureInactivityTimer);
     const minutes = Number(state?.settings?.vaultAutoLockMinutes || 15);
     const delay = Math.max(1, Math.min(120, minutes)) * 60000;
     deadline = Date.now() + delay;
     secureInactivityTimer = setTimeout(lock, delay);
+  };
+  const lock = async () => {
+    if (reopening || !secure?.isUnlocked()) return;
+    reopening = true;
+    shield();
+    clearTimeout(secureInactivityTimer);
+    cloud.passkeys?.abort();
+    window.ManimanVaultSession?.forget();
+    const owner = captureVaultContext();
+    try { await secure.flush(); }
+    catch (_) {
+      reopening = false;
+      if (!vaultContextMatches(owner)) return;
+      armTimer();
+      showWorkspace();
+      showToast("Save failed. Keep this tab open and retry before locking.");
+      return;
+    }
+    if (!vaultContextMatches(owner)) {
+      reopening = false;
+      return;
+    }
+    secureAuthEpoch += 1;
+    secure.lock();
+    window.dispatchEvent(new Event("maniman-vault-locked"));
+    state = null;
+    document.querySelector("#viewRoot")?.replaceChildren();
+    const toast = document.querySelector("#toast");
+    if (toast) { toast.hidden = true; toast.textContent = ""; }
+    try {
+      state = await loadState();
+      restoreWorkspaceView();
+      render();
+      if (shell) shell.inert = vaultOperationDepth > 0;
+      armTimer();
+      showWorkspace();
+      window.ManimanVaultSession?.remember(secure, state.settings.vaultAutoLockMinutes || 15);
+      if (cloud.user && !secureRemoteConflict) void syncEncryptedState();
+    } catch (issue) { showStartupError(issue); }
+    finally { reopening = false; }
+  };
+  document.querySelector("#vaultLockBtn")?.addEventListener("click", lock);
+  document.querySelector("#mobileVaultLockBtn")?.addEventListener("click", lock);
+  const resume = () => {
+    if (document.hidden) { shield(); return; }
+    if (reopening || !state) return;
+    if (Date.now() >= deadline) return lock();
+    showWorkspace();
+  };
+  const activity = () => {
+    if (reopening || document.hidden || !state) return;
+    if (Date.now() >= deadline) return lock();
+    armTimer();
     window.ManimanVaultSession?.touch();
   };
-  for (const event of ["pointerdown", "keydown"]) document.addEventListener(event, resetTimer, { passive: true });
-  document.addEventListener("visibilitychange", () => { if (!document.hidden && deadline && Date.now() >= deadline) lock(); });
-  resetTimer();
+  for (const event of ["pointerdown", "keydown"]) document.addEventListener(event, activity, { passive: true });
+  document.addEventListener("visibilitychange", resume);
+  window.addEventListener("pagehide", shield);
+  window.addEventListener("pageshow", resume);
+  armTimer();
+  resume();
 }
 
 async function initCloudClient() {
@@ -759,6 +831,8 @@ async function saveStateToCloud() {
   const client = cloud.client;
   if (owner.namespace !== `user:${owner.ownerId}`) return;
   if (cloud.saving) { cloud.pendingSave = true; return; }
+  let finishWrite;
+  cloud.writeComplete = new Promise(resolve => { finishWrite = resolve; });
   cloud.saving = true;
   cloud.pendingSave = false;
   syncStatus = "syncing";
@@ -792,6 +866,8 @@ async function saveStateToCloud() {
     syncStatus = "unsynced";
     showToast(cloud.lastError);
   } finally {
+    cloud.writeComplete = null;
+    finishWrite();
     cloud.saving = false;
     if (vaultContextMatches(owner)) {
       updateStorageBadge();
@@ -1255,6 +1331,7 @@ function createBlankState() {
 }
 
 function render() {
+  if (!state) return;
   dom.monthPicker.value = state.settings.selectedMonth;
   dom.currencySelect.value = state.settings.currency;
   dom.mobileCurrencySelect.value = state.settings.currency;
