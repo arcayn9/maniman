@@ -352,7 +352,7 @@ Protect the active session and recover with your saved key.
 1. To leave the app safely, use Lock vault in the desktop Vault or mobile App menu. Inactivity also locks after your configured timeout.
 2. To return, enter the vault passphrase and select Unlock workspace. Password-manager use and paste are supported.
 3. If you cannot use the passphrase, select Use recovery key on the unlock screen and paste the recovery key you saved during setup.
-4. An active tab can normally reload without another unlock until it locks. A browser restart, suspended or reclaimed worker, or unsupported browser may require your passphrase again; this does not erase records.
+4. An active tab can normally reload without another unlock until it locks. When you return after auto-lock, the app opens the vault prompt directly. A browser restart or reclaimed worker can also make the vault ask for an unlock.
 5. After unlocking, export an encrypted backup and keep the recovery key secure.
 
 There is no implemented in-app passphrase-change or recovery-key-rotation screen. If both the passphrase and recovery key are lost, cloud password reset cannot decrypt the records. Locking clears active access; it does not erase the encrypted vault. Reload convenience uses a nonextractable key held only in service-worker RAM and a random per-tab capability in sessionStorage. No vault passphrase, recovery key or decryption key is persisted for it.
