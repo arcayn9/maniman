@@ -18,6 +18,12 @@ Then visit `http://127.0.0.1:4173`. If cloud is configured, sign in or explicitl
 
 The server binds to loopback by default. Non-loopback hosting requires `MANIMAN_LOCAL_TOKEN`; use HTTPS for browser encryption on other devices. Hosted phone/laptop access uses the same account and vault passphrase, with conservative encrypted sync. Owner RLS was checked read-only; live email delivery and physical two-device behavior still need release verification. See [implementation status](docs/IMPLEMENTATION_STATUS.md).
 
+## Game Mode catalogue
+
+Enable Game Mode in **Settings → Preferences**, then open **Quests & rewards**. A local or hosted app lazy-loads the versioned catalogue bundled under `game-mode/` and caches it after first use. Player progress is part of the encrypted vault. The catalogue contains only shared rules and vector art. See the [badge specifications](https://arcayn9-dev.youtrack.cloud/articles/MAN-A-32).
+
+To publish the same immutable catalogue revision in Supabase, apply the reviewed migration in `supabase/migrations/`. Run `npm run game:publish` with `SUPABASE_URL` and a legacy `SUPABASE_SERVICE_ROLE_KEY` set in a trusted terminal. The command verifies that the stored revision matches the bundled catalogue and refuses to overwrite a different payload at the same version. Keep the service-role key outside the app build environment. When changing the catalogue, use a new revision and update the client resource URL and service-worker cache key together.
+
 ## Local PDF conversion and statement JSON import
 
 ### Preview direct PDF import in Maniman

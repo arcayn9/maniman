@@ -61,6 +61,8 @@ const STATEMENT_FIELD_ALIASES = {
 
 let state;
 let activeView = "dashboard";
+let gameEngine = null;
+let gameLoading = null;
 const defaultLedgerView = Object.freeze({ scope: "month", month: "", query: "", type: "all", account: "all",
   tag: "all", sort: "date", direction: "desc", page: 0 });
 let ledgerView = { ...defaultLedgerView };
@@ -298,6 +300,21 @@ function validateBackupState(value) {
     return { valid: false, errors: ["Choose a supported Maniman application backup."] };
   }
   if (value.version !== undefined && ![1, 2, 3, 4].includes(value.version)) fail("version");
+  if (value.game !== undefined) {
+    const game = value.game;
+    if (!record(game) || game.version !== 1 || typeof game.enabled !== "boolean" || typeof game.zone !== "string" ||
+        !["xp", "highWater", "shields", "expirations", "completedWeeks"].every(field => Number.isSafeInteger(game[field]) && game[field] >= 0) ||
+        !["counts", "spans", "awards", "rewards", "outcomes", "targets", "goalTargets", "tombstones"].every(field => record(game[field]))) {
+      fail("game");
+    } else {
+      try { new Intl.DateTimeFormat("en", { timeZone: game.zone }); }
+      catch (_) { fail("game.zone"); }
+      if (game.weekly != null && (!record(game.weekly) || !date(game.weekly.week) ||
+          !["active", "complete"].includes(game.weekly.status) || !Array.isArray(game.weekly.objectives))) fail("game.weekly");
+      if (game.pending !== undefined && (!Array.isArray(game.pending) || game.pending.some(item =>
+        !record(item) || !Number.isFinite(item.at) || !Array.isArray(item.events) || item.events.some(event => !record(event))))) fail("game.pending");
+    }
+  }
   if (value.settings !== undefined && !record(value.settings)) fail("settings");
   if (record(value.settings)) {
     optionalFields(value.settings, "settings", ["currency", "lastView"], string);
@@ -1047,6 +1064,7 @@ function normalizeState(value = {}) {
     statementMappings: Array.isArray(value.statementMappings) ? value.statementMappings : [],
     rejectedTransferPairs: normalizeRejectedTransferPairs(value.rejectedTransferPairs, transactions)
   };
+  if (value.game?.version === 1) next.game = value.game;
 
   // Older saved records without currency used USD. New-state defaults must not
   // silently relabel those amounts when the starter currency changes.
@@ -1220,7 +1238,8 @@ function normalizeTransactions(transactions, accounts, categories) {
       statementEvidence: Array.isArray(tx.statementEvidence) ? tx.statementEvidence : [],
       statementOrigin: tx.statementOrigin && typeof tx.statementOrigin === "object" ? tx.statementOrigin : null,
       classificationStatus: tx.classificationStatus || "",
-      paymentRail: typeof tx.paymentRail === "string" ? tx.paymentRail : ""
+      paymentRail: typeof tx.paymentRail === "string" ? tx.paymentRail : "",
+      ...(Number.isInteger(tx.gameCredit) && tx.gameCredit > 0 && tx.gameCredit <= 7 ? { gameCredit: tx.gameCredit } : {})
     };
   }).filter((tx) => tx.amount > 0 && tx.accountId);
 }
@@ -1332,6 +1351,7 @@ function createBlankState() {
 
 function render() {
   if (!state) return;
+  if (activeView === "game" && !state.game?.enabled) activeView = "dashboard";
   dom.monthPicker.value = state.settings.selectedMonth;
   dom.currencySelect.value = state.settings.currency;
   dom.mobileCurrencySelect.value = state.settings.currency;
@@ -1341,7 +1361,7 @@ function render() {
     else item.removeAttribute("aria-current");
   });
   const screenTitle = document.querySelector("#screenTitle");
-  if (screenTitle) screenTitle.textContent = ({ dashboard: "Overview", transactions: "Transactions", imports: "Statements", accounts: "Accounts", budgets: "Budgets", stats: "Insights", goals: "Goals", bills: "Bills", settings: "Settings", guide: "User’s Guide" })[activeView] || "Overview";
+  if (screenTitle) screenTitle.textContent = ({ dashboard: "Overview", transactions: "Transactions", imports: "Statements", accounts: "Accounts", budgets: "Budgets", stats: "Insights", goals: "Goals", bills: "Bills", settings: "Settings", guide: "User’s Guide", game: "Game Mode" })[activeView] || "Overview";
   document.querySelectorAll(".mobile-more-nav[open], .topbar-menu[open]").forEach((menu) => menu.removeAttribute("open"));
   updateStorageBadge();
 
@@ -1355,11 +1375,13 @@ function render() {
     goals: renderGoals,
     bills: renderBills,
     guide: renderGuide,
+    game: () => `${pageHeader("Quests & rewards", "", '<button type="button" class="button ghost" data-jump-view="dashboard">Back to Overview</button>')}<div data-game-slot></div>`,
     settings: renderSettings
   }[activeView] || renderDashboard;
 
   dom.viewRoot.innerHTML = renderer();
   bindViewEvents();
+  mountGameMode();
 }
 
 function updateStorageBadge() {
@@ -1392,6 +1414,7 @@ function renderDashboard() {
 
   return `
     ${pageHeader("Your money, at a glance", `Recorded activity · ${monthLabel(month)}`, "")}
+    ${state.game?.enabled ? "<div data-game-slot></div>" : ""}
     <section class="workspace-summary" aria-label="Monthly summary">
       ${metricCard("Recorded spending", formatMoney(expense), "Transfers excluded")}
       ${metricCard("Recorded income", formatMoney(income), "Transfers excluded")}
@@ -3061,7 +3084,19 @@ function renderSettings() {
           </label>
         </div>
       </article>
-
+      <article class="card section-gap-small">
+        <div class="card-header"><h2 class="card-title">Game Mode</h2></div>
+        <p class="muted">Earn badges for recording and reviewing your finances. Take on optional daily and weekly quests.</p>
+        <form data-game-settings class="stack">
+          ${state.game?.enabled ? `<p class="muted">Quest time zone · ${escapeHtml(state.game.zone)}</p>` : state.game ? "" : `
+            <label class="field"><span class="field-label">Quest time zone</span>
+              <input class="control" name="zone" value="${escapeHtml(Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC")}" required>
+            </label>`}
+          <div class="row-actions"><button type="submit" class="button ghost">${state.game?.enabled ? "Turn off Game Mode" : "Turn on Game Mode"}</button>
+            ${state.game?.enabled ? '<button type="button" class="button" data-open-game>Quests &amp; rewards</button>' : ""}</div>
+          <p role="status" data-game-settings-status hidden></p>
+        </form>
+      </article>
     </section>
     <section id="settings-vault" class="settings-grid section-gap-small" data-settings-area="vault" ${settingsPane === "vault" ? "" : "hidden"}>
       <article class="card">
@@ -3250,6 +3285,8 @@ function bindViewEvents() {
   if (activeView === "goals") bindGoalEvents();
   if (activeView === "bills") bindBillEvents();
   if (activeView === "settings") bindSettingsEvents();
+  document.querySelector("[data-game-settings]")?.addEventListener("submit", saveGamePreference);
+  document.querySelector("[data-open-game]")?.addEventListener("click", openGameMode);
   if (activeView === "guide") window.ManimanGuide.bind(dom.viewRoot);
 
   bindTransactionRowActions();
@@ -3262,11 +3299,133 @@ function bindViewEvents() {
 const searchablePickers = new WeakMap();
 let pickerSequence = 0;
 
-function focusPicker(control, options) {
-  if (!control) return;
-  const picker = searchablePickers.get(control);
-  picker?.sync();
-  (picker?.input || control).focus(options);
+function loadGameMode() {
+  if (gameEngine) return Promise.resolve(gameEngine);
+  if (gameLoading) return gameLoading;
+  const load = (element, url) => new Promise((resolve, reject) => {
+    const tag = document.createElement(element);
+    if (element === "link") { tag.rel = "stylesheet"; tag.href = url; }
+    else tag.src = url;
+    tag.onload = resolve;
+    tag.onerror = () => { tag.remove(); reject(new Error("Game Mode assets are unavailable.")); };
+    document.head.append(tag);
+  });
+  gameLoading = Promise.all([
+    window.ManimanGameProgress ? null : load("script", "game-mode/progress.js"),
+    window.ManimanGameView ? null : load("script", "game-mode/view.js"),
+    window.ManimanGameWorkspace ? null : load("script", "game-mode/workspace.js"),
+    document.querySelector('link[href="game-mode/view.css"]') ? null : load("link", "game-mode/view.css"),
+    fetch("game-mode/catalogue-v1.json", { credentials: "same-origin" }).then(response => {
+      if (!response.ok) throw new Error("The badge catalogue is unavailable.");
+      return response.json();
+    })
+  ]).then(([, , , , catalogue]) => {
+    gameEngine = window.ManimanGameProgress.createEngine(catalogue);
+    return gameEngine;
+  }).finally(() => { gameLoading = null; });
+  return gameLoading;
+}
+
+function gameSourceKeys(transaction) {
+  if (transaction.billId) return ["bill:" + transaction.billId + ":" + transaction.date.slice(0, 7)];
+  if (transaction.statementEvidence?.length) return transaction.statementEvidence.map(id => "row:" + id);
+  return ["entry:" + transaction.id];
+}
+
+function gameActivity(next, { recorded = [], reviewed = [], tagged = [], events = [], removed = [] } = {}) {
+  if (!next.game || (!next.game.enabled && !removed.length)) return;
+  let game = next.game;
+  const actions = [...events];
+  if (removed.length) {
+    const tombstones = { ...game.tombstones };
+    for (const transaction of removed) {
+      if (!transaction.gameCredit) continue;
+      for (const id of gameSourceKeys(transaction)) tombstones[id] = (tombstones[id] || 0) | transaction.gameCredit;
+    }
+    game = { ...game, tombstones };
+  }
+  if (!game.enabled) { next.game = game; return; }
+  if (recorded.length || reviewed.length || tagged.length) {
+    const requests = new Map();
+    for (const [ids, bit] of [[recorded, 1], [reviewed, 2], [tagged, 4]]) {
+      for (const id of ids) requests.set(id, (requests.get(id) || 0) | bit);
+    }
+    next.transactions = next.transactions.map(transaction => {
+      const proposed = requests.get(transaction.id);
+      if (!proposed) return transaction;
+      const previous = gameSourceKeys(transaction).reduce((flags, id) => flags | (game.tombstones[id] || 0), transaction.gameCredit || 0);
+      const added = proposed & ~previous;
+      if (added & 1) actions.push({ kind: "record", date: transaction.date });
+      if (added & 2) actions.push({ kind: "review" });
+      if (added & 4) actions.push({ kind: "tag" });
+      return { ...transaction, gameCredit: previous | proposed };
+    });
+  }
+  const pending = game.pending || [];
+  if (!actions.length && !pending.length) { next.game = game; return; }
+  if (!gameEngine) {
+    next.game = { ...game, pending: [...pending, { at: Date.now(), events: actions }] };
+    return;
+  }
+  for (const item of pending) game = gameEngine.update(game, { events: item.events, now: item.at });
+  next.game = gameEngine.update(game, { events: actions });
+  delete next.game.pending;
+}
+
+async function saveGamePreference(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+  const owner = captureVaultContext();
+  const status = form.querySelector("[data-game-settings-status]");
+  const submit = form.querySelector("button");
+  submit.disabled = true;
+  status.hidden = false;
+  status.textContent = "Preparing Game Mode…";
+  try {
+    const enabled = !state.game?.enabled;
+    if (enabled) await loadGameMode();
+    if (!vaultContextMatches(owner)) return;
+    const previous = state.game;
+    const zone = String(new FormData(form).get("zone") || "UTC").trim();
+    const game = previous ? { ...previous, enabled } : window.ManimanGameProgress.createProgress(zone);
+    const next = { ...state, game };
+    if (enabled) {
+      if (game.pending?.length) gameActivity(next);
+      else next.game = gameEngine.update(game);
+    }
+    await saveLedgerUpdate(next, () => {
+      render();
+      document.querySelector("[data-game-settings] button")?.focus({ preventScroll: true });
+      showToast(enabled ? "Game Mode enabled. Quests and badges are on Overview." : "Game Mode is off.");
+    }, () => { status.textContent = "Game Mode could not be saved. Try again."; });
+  } catch (error) {
+    if (vaultContextMatches(owner)) status.textContent = error instanceof RangeError
+      ? "Enter an IANA time zone such as Asia/Kolkata."
+      : "Game Mode needs its first catalogue download. Connect and try again.";
+  } finally { submit.disabled = false; }
+}
+
+function openGameMode() {
+  activeView = "game";
+  render();
+  const heading = dom.viewRoot.querySelector("h1");
+  if (heading) { heading.tabIndex = -1; heading.focus(); }
+}
+
+function mountGameMode() {
+  const slot = document.querySelector("[data-game-slot]");
+  if (!slot || !state.game?.enabled || !window.ManimanSecureStorage?.isUnlocked()) return;
+  if (!gameEngine) {
+    slot.innerHTML = '<p class="muted section-gap-small" role="status">Loading Game Mode…</p>';
+    loadGameMode().then(() => { if (slot.isConnected) mountGameMode(); }).catch(() => {
+      if (!slot.isConnected) return;
+      slot.innerHTML = '<p class="muted" role="status">Game Mode catalogue is unavailable.</p><button class="button ghost" type="button">Retry</button>';
+      slot.querySelector("button").addEventListener("click", mountGameMode);
+    });
+    return;
+  }
+  window.ManimanGameWorkspace.mount(slot);
 }
 
 function bindSearchablePickers(root) {
@@ -3531,6 +3690,7 @@ function openInlineTransactionEditor(button) {
       next.accounts = [...state.accounts, selectedAccount];
     }
     ensureTags(nextTransaction.tags, next);
+    gameActivity(next, { reviewed: [id], tagged: nextTransaction.tags.length ? [id] : [] });
     const owner = captureVaultContext();
     feedback.hidden = true;
     setVaultOperationBusy(true);
@@ -3581,14 +3741,14 @@ function bindDashboardEvents() {
   };
 
   text.addEventListener("input", updatePreview);
-  form.addEventListener("submit", (event) => {
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const parsed = parseQuickEntries(text.value);
     if (!parsed.length) {
       showToast("Add an amount to log an entry.");
       return;
     }
-    addTransactions(parsed);
+    if (!await addTransactions(parsed)) return;
     showToast(`${parsed.length} entr${parsed.length === 1 ? "y" : "ies"} logged.`);
     render();
   });
@@ -3744,21 +3904,22 @@ function renderMetadataList(collection, title, open = false) {
 }
 
 async function saveLedgerUpdate(next, onSaved, onFailure) {
-  if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+  if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return false;
   const owner = captureVaultContext();
   setVaultOperationBusy(true);
   try {
     await window.ManimanSecureStorage.save(next);
   } catch (_) {
     if (vaultContextMatches(owner)) onFailure();
-    return;
+    return false;
   } finally {
     setVaultOperationBusy(false);
   }
-  if (!vaultContextMatches(owner)) return;
+  if (!vaultContextMatches(owner)) return false;
   state = next;
   onSaved();
   void syncEncryptedState();
+  return true;
 }
 
 function openMetadataEditor(collection, id) {
@@ -3966,6 +4127,7 @@ function bindLabelManager() {
     const changed = changeTransactionLabels(next, labelId, eligible, add);
     if (!changed.length) return showToast("No selected transactions need that tag change.");
     if (!add && !confirmDestructiveAction("Remove tag from transactions?", `The tag will be removed from ${changed.length} selected entries.`)) return;
+    if (add) gameActivity(next, { tagged: changed });
     saveLabelChange(next, () => { lastLabelEdit = { labelId, changed, add }; },
       `Updated tags on ${changed.length} transactions.`);
   }));
@@ -4028,11 +4190,11 @@ function bindTransactionEvents() {
   }));
   const form = document.querySelector("#transactionForm");
   bindTransactionFormFields(form);
-  form.addEventListener("submit", event => {
+  form.addEventListener("submit", async event => {
     event.preventDefault();
     const tx = transactionFromForm(form);
     if (!tx) return;
-    addTransactions([{ ...tx, billId: null, importBatchId: "" }]);
+    if (!await addTransactions([{ ...tx, billId: null, importBatchId: "" }], { tagged: tx.tags.length ? [tx.id] : [] })) return;
     showToast("Entry added.");
     render();
   });
@@ -4205,6 +4367,10 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
         if (plan.changes.some(change => change.tags.some(tag => !tag.after)) &&
             !confirmDestructiveAction("Remove tags from selected entries?", "This applies the tag removals shown in the preview.")) return;
         const { next, count } = applyLedgerBulkChanges(state, plan.changes);
+        gameActivity(next, {
+          reviewed: plan.changes.filter(change => change.category || change.transfer).map(change => change.id),
+          tagged: plan.changes.filter(change => change.tags.some(tag => tag.after)).map(change => change.id)
+        });
         await saveLedgerUpdate(next, () => {
           lastLedgerBulk = plan.changes;
           ledgerBulk = null;
@@ -4479,7 +4645,7 @@ function transactionFromForm(form, editingId = null, receiverDraft = null) {
 }
 
 function bindBudgetEvents() {
-  document.querySelector("#saveBudgetsBtn").addEventListener("click", () => {
+  document.querySelector("#saveBudgetsBtn").addEventListener("click", async () => {
     const nextBudgets = [];
     document.querySelectorAll(".budget-limit").forEach((input) => {
       const amount = Number(input.value);
@@ -4492,10 +4658,15 @@ function bindBudgetEvents() {
         });
       }
     });
-    state.budgets = nextBudgets;
-    saveState();
-    showToast("Budgets saved.");
-    render();
+    const next = { ...state, budgets: nextBudgets };
+    if (state.game?.enabled) {
+      const categories = new Map(transactionCategories("expense").map(category => [category.name, category.id]));
+      gameActivity(next, { events: nextBudgets.filter(budget => categories.has(budget.category)).map(budget => ({
+        kind: "budget", scope: categories.get(budget.category), period: state.settings.selectedMonth,
+        created: !state.budgets.some(existing => existing.category === budget.category && existing.limit > 0)
+      })) });
+    }
+    await saveLedgerUpdate(next, () => { showToast("Budgets saved."); render(); }, () => showToast("Budgets could not be saved."));
   });
 }
 
@@ -4628,7 +4799,7 @@ function bindAccountEvents() {
     render();
   });
 
-  document.querySelector("#transferForm").addEventListener("submit", (event) => {
+  document.querySelector("#transferForm").addEventListener("submit", async (event) => {
     event.preventDefault();
     const from = document.querySelector("#transferFrom").value;
     const to = document.querySelector("#transferTo").value;
@@ -4637,7 +4808,7 @@ function bindAccountEvents() {
       showToast("Choose two accounts and a positive transfer amount.");
       return;
     }
-    addTransactions([{
+    if (!await addTransactions([{
       id: uid("tx"),
       type: "transfer",
       amount,
@@ -4649,8 +4820,7 @@ function bindAccountEvents() {
       note: "",
       tags: detectTags(document.querySelector("#transferDescription").value),
       billId: null
-    }]);
-    saveState();
+    }])) return;
     showToast("Transfer recorded.");
     render();
   });
@@ -4814,30 +4984,30 @@ function saveAccountChange(next, message) {
 }
 
 function bindGoalEvents() {
-  document.querySelector("#goalForm").addEventListener("submit", (event) => {
+  document.querySelector("#goalForm").addEventListener("submit", async (event) => {
     event.preventDefault();
-    state.goals.push({
+    const goal = {
       id: uid("goal"),
       name: document.querySelector("#goalName").value.trim(),
       target: Number(document.querySelector("#goalTarget").value || 0),
       saved: Number(document.querySelector("#goalSaved").value || 0),
       dueDate: document.querySelector("#goalDue").value,
       color: "#4d69c8"
-    });
-    saveState();
-    showToast("Goal added.");
-    render();
+    };
+    const next = { ...state, goals: [...state.goals, goal] };
+    gameActivity(next, { events: [{ kind: "goal", ...goal, created: true }] });
+    await saveLedgerUpdate(next, () => { showToast("Goal added."); render(); }, () => showToast("Goal could not be saved."));
   });
 
   document.querySelectorAll("[data-save-goal]").forEach((button) => {
-    button.addEventListener("click", () => {
+    button.addEventListener("click", async () => {
       const goal = state.goals.find((item) => item.id === button.dataset.saveGoal);
       const input = document.querySelector(`[data-goal-saved="${button.dataset.saveGoal}"]`);
       if (!goal || !input) return;
-      goal.saved = Math.max(0, Number(input.value || 0));
-      saveState();
-      showToast("Goal updated.");
-      render();
+      const updated = { ...goal, saved: Math.max(0, Number(input.value || 0)) };
+      const next = { ...state, goals: state.goals.map(item => item.id === goal.id ? updated : item) };
+      gameActivity(next, { events: [{ kind: "goal", ...updated }] });
+      await saveLedgerUpdate(next, () => { showToast("Goal updated."); render(); }, () => showToast("Goal could not be saved."));
     });
   });
 
@@ -6521,6 +6691,8 @@ function buildTransferCleanupPlan(ledger, debitId, creditId, keepId = "") {
   next.statementObservations ||= [];
   next.importBatches ||= [];
   const merged = { ...match.merged, statementEvidence: [], importBatchId: "", statementOrigin: null };
+  const credited = ledger.transactions.reduce((flags, tx) => ids.has(tx.id) ? flags | (tx.gameCredit || 0) : flags, 0);
+  if (credited) merged.gameCredit = credited;
   for (const observation of next.statementObservations) {
     if (!ids.has(observation.transactionId)) continue;
     observation.transactionId = merged.id;
@@ -6610,6 +6782,18 @@ async function commitTransferCleanup(debitId, creditId, keepId = "") {
   const next = buildTransferCleanupPlan(state, debitId, creditId, keepId);
   if (!next) return showToast("This transfer match changed. Review the entries again.");
   if (!confirmDestructiveAction("Merge these transfer entries?", "One ledger entry will be removed. Linked statement records will stay with the surviving transfer.")) return;
+  if (state.game?.enabled) {
+    const legs = state.transactions.filter(tx => tx.id === debitId || tx.id === creditId);
+    const survivor = next.transactions.find(tx => tx.id === debitId || tx.id === creditId);
+    const identity = transferPairKey(legs.map(tx => tx.statementEvidence?.[0] || tx.id));
+    const evidence = new Set(legs.flatMap(tx => tx.statementEvidence || []));
+    const hasReference = state.statementObservations.some(observation => evidence.has(observation.id) && transferReferences(observation.data).size);
+    const events = [{ kind: "reconcile", type: "transfer", id: identity, manual: !hasReference }];
+    if (survivor && isCreditAccount(findAccount(survivor.toAccountId)) && !isCreditAccount(findAccount(survivor.accountId))) {
+      events.push({ kind: "reconcile", type: "repayment", id: identity });
+    }
+    gameActivity(next, { events, removed: legs.filter(tx => tx.id !== survivor?.id) });
+  }
   setVaultOperationBusy(true);
   try {
     await window.ManimanSecureStorage.save(next);
@@ -8189,6 +8373,10 @@ function openStatementRemoval(batchId) {
     }
     const next = project();
     if (!next) return;
+    if (state.game) {
+      const retained = new Set(next.transactions.map(tx => tx.id));
+      gameActivity(next, { removed: state.transactions.filter(tx => !retained.has(tx.id)) });
+    }
     saving = true;
     feedback.hidden = true;
     for (const control of form.elements) control.disabled = true;
@@ -8256,6 +8444,7 @@ async function commitPendingStatementImport() {
   if (button) button.disabled = true;
   setVaultOperationBusy(true);
   try {
+    applyReviewedStatementGameProgress(plan, pending);
     await window.ManimanSecureStorage.save(plan.nextState);
     if (pendingStatementImport !== pending || !window.ManimanSecureStorage.isUnlocked()) return;
     state = plan.nextState;
@@ -8271,7 +8460,65 @@ async function commitPendingStatementImport() {
   } finally { setVaultOperationBusy(false); }
 }
 
-function importTransactionText(text, fileName = "", options = {}) {
+function applyReviewedStatementGameProgress(plan, pending) {
+  const next = plan.nextState;
+  if (!next.game?.enabled) return;
+  const newIds = new Set(plan.batch.createdTransactionIds);
+  const observations = new Set(plan.batch.observationIds);
+  const reviewed = new Set();
+  const tagged = new Set();
+  const events = [];
+  const live = new Map(next.transactions.map(tx => [tx.id, tx]));
+  if (newIds.size) events.push({ kind: "import" });
+  for (const observation of next.statementObservations) {
+    if (!observations.has(observation.id)) continue;
+    const tx = live.get(observation.transactionId);
+    if (!tx) continue;
+    reviewed.add(tx.id);
+    if (tx.tags?.length) tagged.add(tx.id);
+    if (!newIds.has(tx.id) && tx.type !== "transfer") events.push({ kind: "reconcile", type: "overlap", id: observation.id });
+  }
+  const transferObservations = new Map();
+  for (const observation of next.statementObservations) {
+    if (!reviewed.has(observation.transactionId) || live.get(observation.transactionId)?.type !== "transfer") continue;
+    if (!transferObservations.has(observation.transactionId)) transferObservations.set(observation.transactionId, []);
+    transferObservations.get(observation.transactionId).push(observation);
+  }
+  for (const [id, matched] of transferObservations) {
+    const tx = live.get(id);
+    const debit = matched.find(item => item.accountId === tx.accountId && item.data.direction === "debit");
+    const credit = matched.find(item => item.accountId === tx.toAccountId && item.data.direction === "credit");
+    if (!debit || !credit) continue;
+    const identity = transferPairKey([debit.id, credit.id]);
+    events.push({ kind: "reconcile", type: "transfer", id: identity });
+    if (isCreditAccount(next.accounts.find(account => account.id === tx.toAccountId)) &&
+        !isCreditAccount(next.accounts.find(account => account.id === tx.accountId))) {
+      events.push({ kind: "reconcile", type: "repayment", id: identity });
+    }
+  }
+  for (const coverage of plan.batch.statements) {
+    const source = pending.document.statements.find(section => section.statementId === coverage.statementId);
+    if (!source) continue;
+    const identity = [coverage.accountId, coverage.period.start, coverage.period.end].join(":");
+    if (isCreditStatement(source)) {
+      if (window.ManimanStatement.verifiedCardClosing(source)) events.push({ kind: "reconcile", type: "card", id: identity });
+      continue;
+    }
+    const balances = source.balances;
+    if (source.extraction?.status !== "complete" || source.extraction.excludedRows?.length ||
+        !Number.isSafeInteger(balances?.opening?.amountMinor) || !Number.isSafeInteger(balances?.closing?.amountMinor) ||
+        balances.opening.position !== "start" || balances.closing.position !== "end" ||
+        balances.opening.date !== coverage.period.start || balances.closing.date !== coverage.period.end ||
+        !["positive_asset_balance", "signed_balance"].includes(balances.signConvention)) continue;
+    const movement = source.transactions.reduce((total, row) => total + BigInt(row.amountMinor) * (row.direction === "credit" ? 1n : -1n), 0n);
+    if (BigInt(balances.opening.amountMinor) + movement === BigInt(balances.closing.amountMinor)) {
+      events.push({ kind: "reconcile", type: "statement", id: identity });
+    }
+  }
+  gameActivity(next, { recorded: [...newIds], reviewed: [...reviewed], tagged: [...tagged], events });
+}
+
+async function importTransactionText(text, fileName = "", options = {}) {
   if (vaultOperationDepth > 0) return showToast("Wait for the current vault operation to finish before importing another file.");
   if (text.length > 20 * 1024 * 1024) return showToast("Import content must be 20 MB or smaller.");
   try {
@@ -8290,8 +8537,9 @@ function importTransactionText(text, fileName = "", options = {}) {
     });
     result.checkpoint.importBatchId = importBatchId;
   }
+  const next = { ...state, accounts: state.accounts.map(account => ({ ...account, balanceCheckpoints: [...(account.balanceCheckpoints || [])] })) };
   const checkpointAdded = result.checkpoint && options.createCheckpoint !== false
-    ? addBalanceCheckpoint(result.checkpoint.accountId, result.checkpoint)
+    ? addBalanceCheckpoint(result.checkpoint.accountId, result.checkpoint, next)
     : false;
 
   if (!unique.length && !checkpointAdded) {
@@ -8299,8 +8547,9 @@ function importTransactionText(text, fileName = "", options = {}) {
     return;
   }
 
-  if (unique.length) addTransactions(unique);
-  saveState();
+  if (unique.length) {
+    if (!await addTransactions(unique, { imported: true, ledger: next })) return;
+  } else if (!await saveLedgerUpdate(next, () => {}, () => showToast("The balance checkpoint could not be saved."))) return;
   const parts = [];
   if (unique.length) parts.push(`${unique.length} entr${unique.length === 1 ? "y" : "ies"} imported`);
   if (skipped) parts.push(`${skipped} duplicate${skipped === 1 ? "" : "s"} skipped`);
@@ -8477,10 +8726,11 @@ function statementCheckpointFromRows(rows, options = {}) {
   }, null);
 }
 
-function addTransactions(transactions) {
-  transactions.forEach((tx) => ensureTags(tx.tags || []));
-  state.transactions.push(...transactions);
-  saveState();
+function addTransactions(transactions, { tagged = [], imported = false, ledger = state } = {}) {
+  const next = { ...ledger, transactions: [...ledger.transactions, ...transactions], tags: [...ledger.tags] };
+  transactions.forEach(tx => ensureTags(tx.tags || [], next));
+  gameActivity(next, { recorded: transactions.map(tx => tx.id), tagged, events: imported ? [{ kind: "import" }] : [] });
+  return saveLedgerUpdate(next, () => {}, () => showToast("The transactions could not be saved. Try again."));
 }
 
 function uniqueTransactions(transactions) {
@@ -8512,8 +8762,8 @@ function transactionFingerprint(tx) {
   ].join("|");
 }
 
-function addBalanceCheckpoint(accountId, checkpoint) {
-  const account = findAccount(accountId);
+function addBalanceCheckpoint(accountId, checkpoint, ledger = state) {
+  const account = ledger.accounts.find(item => item.id === accountId);
   const date = normalizeOptionalDate(checkpoint?.date);
   const balance = Number(checkpoint?.balance);
   if (!account || !date || !Number.isFinite(balance)) return false;
@@ -8661,6 +8911,7 @@ function deleteTransaction(id) {
     "This entry will be removed from the ledger and its totals.";
   if (!confirmDestructiveAction("Delete transaction?", warning)) return;
   state.transactions = state.transactions.filter((tx) => tx.id !== id);
+  gameActivity(state, { removed: [removed] });
   const removedCheckpoints = cleanupImportCheckpointsAfterDelete(removed);
   saveState();
   showToast(removedCheckpoints ? "Entry and linked checkpoint deleted." : "Entry deleted.");
@@ -8673,7 +8924,7 @@ function cleanupImportCheckpointsAfterDelete(tx) {
   return removeBalanceCheckpoints((checkpoint) => checkpoint.importBatchId === tx.importBatchId);
 }
 
-function toggleBillPaid(id) {
+async function toggleBillPaid(id) {
   const bill = state.bills.find((item) => item.id === id);
   if (!bill) return;
 
@@ -8681,12 +8932,15 @@ function toggleBillPaid(id) {
   if (isBillPaid(bill, month)) {
     if (state.transactions.some(tx => tx.billId === bill.id && tx.date.startsWith(month)) &&
         !confirmDestructiveAction("Mark bill unpaid?", "The linked payment entries for this month will be removed.")) return;
-    bill.paidMonths = bill.paidMonths.filter((paidMonth) => paidMonth !== month);
-    state.transactions = state.transactions.filter((tx) => !(tx.billId === bill.id && tx.date.startsWith(month)));
+    const removed = state.transactions.filter(tx => tx.billId === id && tx.date.startsWith(month));
+    const next = { ...state, bills: state.bills.map(item => item.id === id ? { ...item, paidMonths: item.paidMonths.filter(value => value !== month) } : item),
+      transactions: state.transactions.filter(tx => !removed.includes(tx)) };
+    gameActivity(next, { removed });
+    if (!await saveLedgerUpdate(next, () => {}, () => showToast("Bill status could not be saved."))) return;
     showToast("Bill marked unpaid.");
   } else {
-    bill.paidMonths.push(month);
-    addTransactions([{
+    const next = { ...state, bills: state.bills.map(item => item.id === id ? { ...item, paidMonths: [...item.paidMonths, month] } : item) };
+    if (!await addTransactions([{
       id: uid("tx"),
       type: "expense",
       amount: bill.amount,
@@ -8698,11 +8952,10 @@ function toggleBillPaid(id) {
       note: "Recurring bill",
       tags: detectTags(`${bill.name} ${bill.category}`),
       billId: bill.id
-    }]);
+    }], { ledger: next })) return;
     showToast("Bill paid and logged.");
   }
 
-  saveState();
   render();
 }
 
