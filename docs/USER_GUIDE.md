@@ -303,9 +303,9 @@ Limits are reusable category limits, not separately saved plans for each month. 
 Turn on Game Mode to track progress from your Maniman activity.
 
 1. Open Settings → Preferences. Confirm your quest time zone and select Turn on Game Mode.
-2. Open Quests & rewards from Overview or Settings. Choose a daily task, or commit to a weekly recording, review and planning goal.
+2. Your first completed action can finish the daily quest automatically. Open Quests from the progress row to choose a specific daily task or commit to a weekly goal.
 3. Record transactions, review categories or tags, and check a budget or goal in the usual screens. Use Review and reconcile to confirm classifications and independently checked balances.
-4. Open Badge collection and choose a family to see your progress. Earned badges can be pinned and frames can be equipped.
+4. Select your badge count on an activity page to open Earned. Select All badges to browse by family. Open a badge's Details to pin it.
 5. For a budget outcome badge, set next month's target before the month starts, then check the closed month after confirming its spending.
 
 A committed weekly quest can cost 20 XP when it expires. Equip an XP Shield before Sunday ends to cover that deduction. The published catalogue is cached after first use and your progress lives in your encrypted vault.

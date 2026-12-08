@@ -64,6 +64,35 @@ test("daily work advances the weekly objective once and completion earns exactly
   assert.equal(engine.update(game, { command: weekly, now: start + 3 * day }).xp, 50);
 });
 
+test("ordinary work completes one automatic daily quest, and an explicit objective still takes precedence", () => {
+  const saved = engine.update(make(), { events: [{ kind: "record", date: "2026-12-07" }], now: start });
+  assert.deepEqual(saved.daily, { day: "2026-12-07", task: "dates", target: 1, complete: true });
+  assert.equal(saved.counts.daily, 1);
+  assert.ok(saved.awards["daily.1"]);
+  const sameDay = engine.update(saved, { events: [review, budget], now: start });
+  assert.equal(sameDay.counts.daily, 1);
+  const chosen = engine.update(make(), { command: { type: "daily", task: "review", target: 3 }, now: start });
+  const worked = engine.update(chosen, { events: [{ kind: "record", date: "2026-12-07" }], now: start });
+  assert.equal(worked.daily.complete, false);
+  assert.equal(worked.daily.task, "review");
+});
+
+test("earned gallery exposes every awarded family and the activity link retains contextual objectives", () => {
+  const view = vm.createContext({});
+  vm.runInContext(fs.readFileSync(require.resolve("../game-mode/view.js"), "utf8"), view);
+  const game = engine.update(make(), { command: weekly, events: [{ kind: "record", date: "2026-12-07" }, review], now: start });
+  const content = view.ManimanGameView.earned(game, engine, new Map());
+  for (const title of ["First Entry", "First Review", "First Daily Quest"]) assert.match(content, new RegExp(title));
+  const context = engine.dateContext(game, start);
+  const ledger = view.ManimanGameView.activity(game, engine, context, "transactions", require("../game-mode/progress.js").LABELS);
+  assert.match(ledger, /value="earned"/);
+  assert.match(ledger, /Record transactions for distinct dates/);
+  assert.match(ledger, /1\/3/);
+  const budgets = view.ManimanGameView.activity(game, engine, context, "budgets", require("../game-mode/progress.js").LABELS);
+  assert.match(budgets, /Review a spending limit/);
+  assert.doesNotMatch(budgets, /distinct dates/);
+});
+
 test("expiry settles once, can drop a level and uses a pre-equipped shield exactly once", () => {
   const game = engine.update({ ...make(), xp: 105, highWater: 105, shields: 1 }, { command: weekly, now: start });
   const missed = engine.update(game, { now: nextWeek });

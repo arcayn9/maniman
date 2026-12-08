@@ -1,7 +1,7 @@
 importScripts("./lib/session-broker.js");
-const CACHE_NAME = "maniman-shell-v15";
-const GAME_CACHE_NAME = "maniman-game-v1";
-const GAME_ASSETS = ["./game-mode/catalogue-v1.json", "./game-mode/progress.js", "./game-mode/view.js", "./game-mode/view.css", "./game-mode/workspace.js"];
+const CACHE_NAME = "maniman-shell-v16";
+const GAME_CACHE_NAME = "maniman-game-v2";
+const GAME_ASSETS = ["catalogue-v1.json", "progress.js", "view.js", "view.css", "workspace.js"].map(file => "./game-mode/" + file + "?v=2");
 const CACHE_PUBLIC_CONFIG = false;
 const APP_SHELL = [
   "./",
@@ -40,10 +40,9 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   if (event.request.method !== "GET") return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || url.search || url.pathname.startsWith("/api/")) return;
-  const allowed = new Set(APP_SHELL.map((item) => new URL(item, self.registration.scope).href));
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
   const game = GAME_ASSETS.some(item => new URL(item, self.registration.scope).href === url.href);
-  if (!allowed.has(url.href) && !game) return;
+  if (!game && (url.search || !APP_SHELL.some(item => new URL(item, self.registration.scope).href === url.href))) return;
   if (game) {
     event.respondWith(caches.open(GAME_CACHE_NAME).then(async cache => {
       const cached = await cache.match(event.request);

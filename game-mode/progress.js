@@ -17,7 +17,7 @@
     dates: "Record transactions for distinct dates", import: "Save a reviewed statement",
     balance: "Reconcile an account balance", review: "Confirm classifications",
     transfer: "Match a transfer", overlap: "Resolve a statement overlap",
-    budget: "Review a spending limit", goal: "Check a savings goal"
+    budget: "Review a spending limit", goal: "Check a savings goal", tag: "Confirm a tag"
   };
   const RECON = {
     transfer: ["transfer", "active-transfer"],
@@ -229,6 +229,7 @@
           break;
         case "tag":
           add(game, "tag", day);
+          tally(game, "tag");
           break;
         case "import":
           tally(game, "import");
@@ -279,7 +280,12 @@
       refresh(game, context);
       if (command?.type === "toggle") game.enabled = command.enabled;
       if (!game.enabled) return game;
+      const beforeDay = { ...game.day.activity };
       for (const event of events) recordActivity(game, event, context);
+      if (!game.daily && command?.type !== "daily") {
+        const task = Object.keys(game.day.activity).find(id => game.day.activity[id] > (beforeDay[id] || 0));
+        if (task) game.daily = { day: context.day, task, target: 1, complete: false };
+      }
       if (command?.type === "daily" && !game.daily && Object.hasOwn(LABELS, command.task) && Number.isSafeInteger(command.target) && command.target > 0) {
         game.daily = { day: context.day, task: command.task, target: command.target, complete: false };
       }
