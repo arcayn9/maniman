@@ -61,6 +61,9 @@ const STATEMENT_FIELD_ALIASES = {
 
 let state;
 let activeView = "dashboard";
+let gamePanel = "earned";
+let mobileEntryAccountId = "";
+let gameRewardNotice = "";
 let gameEngine = null;
 let gameLoading = null;
 const defaultLedgerView = Object.freeze({ scope: "month", month: "", query: "", type: "all", account: "all",
@@ -196,6 +199,8 @@ async function init() {
   });
 
   dom.exportBtn.addEventListener("click", exportData);
+  document.querySelector("[data-mobile-add]")?.addEventListener("click", openMobileEntry);
+  window.addEventListener("maniman-vault-locked", closeMobileEntry);
   dom.mobileExportBtn.addEventListener("click", exportData);
   dom.importFile.addEventListener("change", importData);
   dom.mobileImportFile.addEventListener("change", importData);
@@ -1352,6 +1357,9 @@ function createBlankState() {
 function render() {
   if (!state) return;
   if (activeView === "game" && !state.game?.enabled) activeView = "dashboard";
+  if (dom.viewRoot.dataset) dom.viewRoot.dataset.currentView = activeView;
+  const shell = document.querySelector(".shell");
+  if (shell?.dataset) shell.dataset.currentView = activeView;
   dom.monthPicker.value = state.settings.selectedMonth;
   dom.currencySelect.value = state.settings.currency;
   dom.mobileCurrencySelect.value = state.settings.currency;
@@ -1375,11 +1383,14 @@ function render() {
     goals: renderGoals,
     bills: renderBills,
     guide: renderGuide,
-    game: () => `${pageHeader("Quests & rewards", "", '<button type="button" class="button ghost" data-jump-view="dashboard">Back to Overview</button>')}<div data-game-slot></div>`,
+    game: () => `${pageHeader("Quests & rewards", "", "")}<div data-game-slot></div>`,
     settings: renderSettings
   }[activeView] || renderDashboard;
 
   dom.viewRoot.innerHTML = renderer();
+  if (state.game?.enabled && ["dashboard", "transactions", "imports", "budgets", "accounts", "goals", "bills"].includes(activeView)) {
+    dom.viewRoot.querySelector(".view-header")?.insertAdjacentHTML("afterend", '<div data-game-slot></div>');
+  }
   bindViewEvents();
   mountGameMode();
 }
@@ -1414,23 +1425,18 @@ function renderDashboard() {
 
   return `
     ${pageHeader("Your money, at a glance", `Recorded activity · ${monthLabel(month)}`, "")}
-    ${state.game?.enabled ? "<div data-game-slot></div>" : ""}
     <section class="workspace-summary" aria-label="Monthly summary">
       ${metricCard("Recorded spending", formatMoney(expense), "Transfers excluded")}
       ${metricCard("Recorded income", formatMoney(income), "Transfers excluded")}
       ${metricCard("Net cash flow", formatMoney(net), "Income minus spending")}
     </section>
-    <div class="workspace-review-banner">
-      <div><strong>${pendingStatementImport ? "Statement ready for review" : "Keep your picture up to date"}</strong><p>${pendingStatementImport ? "Confirm account, period and transaction treatment before saving." : "Import statements, check overlaps and confirm how each payment is recorded."}</p></div>
+    <div class="workspace-review-banner${pendingStatementImport ? " has-pending" : ""}">
+      <strong>${pendingStatementImport ? "Statement ready for review" : "Statement imports"}</strong>
       <button class="button ghost" type="button" data-jump-view="imports" data-statement-destination="import">${pendingStatementImport ? "Continue review" : "Open Statements"}</button>
     </div>
     <details class="workspace-quick-entry card">
-      <summary>Quick entry <span class="muted">Log a payment in your own words</span></summary>
+      <summary>Quick entry</summary>
       <div>
-        <div class="card-header">
-          <h2 class="card-title">Quick add</h2>
-          <span class="chip">Auto tags</span>
-        </div>
         <form id="quickAddForm" class="quick-entry">
           <textarea id="quickText" class="control" aria-label="Quick transaction entries" placeholder="coffee 4.50 cash yesterday&#10;salary 3000 main savings&#10;transfer 250 main savings to index fund"></textarea>
           <div id="quickPreview" class="preview-list"></div>
@@ -3310,12 +3316,15 @@ function loadGameMode() {
     tag.onerror = () => { tag.remove(); reject(new Error("Game Mode assets are unavailable.")); };
     document.head.append(tag);
   });
+  // A tab can receive updated app code before the next worker takes control.
+  // Version the optional files so that worker cannot serve an incompatible view.
+  const asset = filename => "game-mode/" + filename + "?v=2";
   gameLoading = Promise.all([
-    window.ManimanGameProgress ? null : load("script", "game-mode/progress.js"),
-    window.ManimanGameView ? null : load("script", "game-mode/view.js"),
-    window.ManimanGameWorkspace ? null : load("script", "game-mode/workspace.js"),
-    document.querySelector('link[href="game-mode/view.css"]') ? null : load("link", "game-mode/view.css"),
-    fetch("game-mode/catalogue-v1.json", { credentials: "same-origin" }).then(response => {
+    window.ManimanGameProgress ? null : load("script", asset("progress.js")),
+    window.ManimanGameView ? null : load("script", asset("view.js")),
+    window.ManimanGameWorkspace ? null : load("script", asset("workspace.js")),
+    document.querySelector('link[href="game-mode/view.css?v=2"]') ? null : load("link", asset("view.css")),
+    fetch(asset("catalogue-v1.json"), { credentials: "same-origin" }).then(response => {
       if (!response.ok) throw new Error("The badge catalogue is unavailable.");
       return response.json();
     })
@@ -3406,22 +3415,131 @@ async function saveGamePreference(event) {
   } finally { submit.disabled = false; }
 }
 
-function openGameMode() {
+function openGameMode(panel = "earned") {
+  gamePanel = ["earned", "quests", "catalogue"].includes(panel) ? panel : "earned";
   activeView = "game";
   render();
   const heading = dom.viewRoot.querySelector("h1");
   if (heading) { heading.tabIndex = -1; heading.focus(); }
 }
 
+function closeMobileEntry() {
+  const dialog = document.querySelector("#mobileEntryDialog");
+  if (!dialog) return;
+  if (dialog.open) dialog.close();
+  dialog.replaceChildren();
+}
+
+function openMobileEntry() {
+  if (!state || vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+  if (!state.accounts.length) {
+    activeView = "accounts";
+    render();
+    return showToast("Add an account to record a transaction.");
+  }
+  const dialog = document.querySelector("#mobileEntryDialog");
+  if (!dialog || dialog.open) return;
+  const owner = captureVaultContext();
+  const fromAccount = state.accounts.find(account => account.id === mobileEntryAccountId) || state.accounts[0];
+  const accounts = state.accounts.map(account =>
+    `<option value="${escapeHtml(account.id)}" ${account.id === fromAccount.id ? "selected" : ""}>${escapeHtml(account.name)}</option>`).join("");
+  const currency = escapeHtml(state.settings.currency);
+  dialog.innerHTML = `<form class="mobile-entry-form">
+    <header class="card-header"><h2 id="mobileEntryTitle" class="card-title">Add transaction</h2>
+      <button type="button" class="button ghost icon" data-close-mobile-entry aria-label="Close add transaction"><svg class="ui-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </header>
+    <label class="field"><span class="field-label">Amount · ${currency}</span><input name="amount" class="control" type="number" inputmode="decimal" min="0.001" step="any" required></label>
+    <label class="field"><span class="field-label">Description</span><input name="description" class="control" type="text" enterkeyhint="done" required></label>
+    <div class="mobile-entry-pair">
+      <label class="field"><span class="field-label">Type</span><select name="type" class="control"><option value="expense">Expense</option><option value="income">Income</option><option value="transfer">Transfer</option></select></label>
+      <label class="field"><span class="field-label">Account</span><select name="account" class="control">${accounts}</select></label>
+    </div>
+    <label class="field" data-mobile-to hidden><span class="field-label">To account</span><select name="destination" class="control"><option value="">Choose account</option>${accounts}</select></label>
+    <details class="mobile-entry-details"><summary>Date &amp; category</summary>
+      <div class="mobile-entry-pair">
+        <label class="field"><span class="field-label">Date</span><input name="date" class="control" type="date" value="${todayIso()}" required></label>
+        <label class="field" data-mobile-category><span class="field-label">Category</span><select name="category" class="control"></select></label>
+      </div>
+    </details>
+    <p role="alert" class="statement-error" hidden></p>
+    <button class="button mobile-entry-save" type="submit">Save transaction</button>
+  </form>`;
+  const form = dialog.querySelector("form");
+  const alert = form.querySelector("[role=alert]");
+  const to = form.querySelector("[data-mobile-to]");
+  const category = form.querySelector("[data-mobile-category]");
+  const sync = () => {
+    const transfer = form.elements.type.value === "transfer";
+    to.hidden = !transfer;
+    form.elements.destination.disabled = !transfer;
+    form.elements.destination.required = transfer;
+    category.hidden = transfer;
+    form.elements.category.disabled = transfer;
+    form.elements.category.innerHTML = '<option value="">Suggest category</option>' + transactionCategories(form.elements.type.value).map(item =>
+      `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join("");
+  };
+  form.elements.type.addEventListener("change", sync);
+  sync();
+  let saving = false;
+  dialog.oncancel = event => { if (saving) event.preventDefault(); };
+  dialog.onclose = () => { if (!dialog.open) dialog.replaceChildren(); };
+  form.querySelector("[data-close-mobile-entry]").addEventListener("click", () => { if (!saving) closeMobileEntry(); });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (saving || !vaultContextMatches(owner)) return;
+    const values = new FormData(form);
+    const type = values.get("type");
+    const description = String(values.get("description")).trim();
+    const accountId = values.get("account");
+    const date = values.get("date");
+    const amount = Number(values.get("amount"));
+    const toAccountId = type === "transfer" ? values.get("destination") : "";
+    const factor = 10 ** window.ManimanStatement.currencyExponent(state.settings.currency);
+    const amountMinor = Math.round(amount * factor);
+    const error = !description ? "Enter a description." :
+      !Number.isSafeInteger(amountMinor) || amountMinor <= 0 || Math.abs(amount * factor - amountMinor) > 0.000001 ? "Enter a positive amount in the vault currency." :
+      !findAccount(accountId) ? "Choose an account." :
+      type === "transfer" && (!findAccount(toAccountId) || toAccountId === accountId) ? "Choose two different accounts." :
+      !isCalendarDate(date) ? "Choose a valid date." : "";
+    if (error) { alert.textContent = error; alert.hidden = false; return; }
+    const entry = {
+      id: uid("tx"), type, description, accountId, toAccountId, date, amount: amountMinor / factor,
+      category: type === "transfer" ? "Transfer" : transactionCategoryName(values.get("category"), state.transactionCategories) || detectCategory(description, type),
+      note: "", tags: detectTags(description), billId: null, importBatchId: ""
+    };
+    saving = true;
+    const submit = form.querySelector("[type=submit]");
+    submit.disabled = true;
+    try {
+      if (!await addTransactions([entry], { reviewed: values.get("category") ? [entry.id] : [] })) {
+        if (vaultContextMatches(owner)) { alert.textContent = "Save failed. Try again."; alert.hidden = false; }
+        return;
+      }
+      if (!vaultContextMatches(owner)) return;
+      mobileEntryAccountId = accountId;
+      closeMobileEntry();
+      render();
+      showToast("Transaction saved.");
+    } finally {
+      saving = false;
+      submit.disabled = false;
+    }
+  });
+  dialog.showModal();
+  form.elements.amount.focus();
+}
+
 function mountGameMode() {
   const slot = document.querySelector("[data-game-slot]");
   if (!slot || !state.game?.enabled || !window.ManimanSecureStorage?.isUnlocked()) return;
   if (!gameEngine) {
-    slot.innerHTML = '<p class="muted section-gap-small" role="status">Loading Game Mode…</p>';
+    if (activeView === "game") slot.innerHTML = '<p class="muted section-gap-small" role="status">Loading Game Mode…</p>';
     loadGameMode().then(() => { if (slot.isConnected) mountGameMode(); }).catch(() => {
       if (!slot.isConnected) return;
-      slot.innerHTML = '<p class="muted" role="status">Game Mode catalogue is unavailable.</p><button class="button ghost" type="button">Retry</button>';
-      slot.querySelector("button").addEventListener("click", mountGameMode);
+      if (activeView === "game") {
+        slot.innerHTML = '<p class="muted" role="status">Game Mode catalogue is unavailable.</p><button class="button ghost" type="button">Retry</button>';
+        slot.querySelector("button").addEventListener("click", mountGameMode);
+      }
     });
     return;
   }
@@ -3711,6 +3829,7 @@ function openInlineTransactionEditor(button) {
       lastLabelEdit.changed = lastLabelEdit.changed.filter(item => item !== id);
       if (!lastLabelEdit.changed.length) lastLabelEdit = null;
     }
+    summarizeGameAwards(state, next);
     state = next;
     render();
     window.scrollTo({ ...scroll, behavior: "instant" });
@@ -3916,6 +4035,7 @@ async function saveLedgerUpdate(next, onSaved, onFailure) {
     setVaultOperationBusy(false);
   }
   if (!vaultContextMatches(owner)) return false;
+  summarizeGameAwards(state, next);
   state = next;
   onSaved();
   void syncEncryptedState();
@@ -5314,7 +5434,7 @@ function pageHeader(title, subtitle, action) {
     <div class="view-header">
       <div>
         <h1 class="view-title">${escapeHtml(title)}</h1>
-        <p class="view-subtitle">${escapeHtml(subtitle)}</p>
+        ${subtitle ? `<p class="view-subtitle">${escapeHtml(subtitle)}</p>` : ""}
       </div>
       ${action || ""}
     </div>
@@ -6325,6 +6445,10 @@ function statementMappingAccounts(currentState, key) {
 }
 
 function clearVaultReviewState() {
+  closeMobileEntry();
+  mobileEntryAccountId = "";
+  gameRewardNotice = "";
+  gamePanel = "earned";
   clearStatementImport();
   statementTab = "import";
   accountTool = "";
@@ -6804,6 +6928,7 @@ async function commitTransferCleanup(debitId, creditId, keepId = "") {
     setVaultOperationBusy(false);
   }
   if (!vaultContextMatches(owner)) return;
+  summarizeGameAwards(state, next);
   state = next;
   if (keepId) ledgerBulk = null;
   render();
@@ -8447,6 +8572,7 @@ async function commitPendingStatementImport() {
     applyReviewedStatementGameProgress(plan, pending);
     await window.ManimanSecureStorage.save(plan.nextState);
     if (pendingStatementImport !== pending || !window.ManimanSecureStorage.isUnlocked()) return;
+    summarizeGameAwards(state, plan.nextState);
     state = plan.nextState;
     clearStatementImport();
     statementTab = "history";
@@ -8726,10 +8852,10 @@ function statementCheckpointFromRows(rows, options = {}) {
   }, null);
 }
 
-function addTransactions(transactions, { tagged = [], imported = false, ledger = state } = {}) {
+function addTransactions(transactions, { tagged = [], reviewed = [], imported = false, ledger = state } = {}) {
   const next = { ...ledger, transactions: [...ledger.transactions, ...transactions], tags: [...ledger.tags] };
   transactions.forEach(tx => ensureTags(tx.tags || [], next));
-  gameActivity(next, { recorded: transactions.map(tx => tx.id), tagged, events: imported ? [{ kind: "import" }] : [] });
+  gameActivity(next, { recorded: transactions.map(tx => tx.id), tagged, reviewed, events: imported ? [{ kind: "import" }] : [] });
   return saveLedgerUpdate(next, () => {}, () => showToast("The transactions could not be saved. Try again."));
 }
 
@@ -9446,13 +9572,23 @@ function checkpointLabel(checkpoint) {
   return `${prefix} ${formatDate(checkpoint.date)}: ${formatMoney(checkpoint.balance)}`;
 }
 
+function summarizeGameAwards(previous, next) {
+  if (!next?.game?.enabled || next.game.awards === previous?.game?.awards) return;
+  const earned = Object.keys(next.game.awards || {}).filter(id => !Object.hasOwn(previous?.game?.awards || {}, id));
+  if (!earned.length) return;
+  const badge = earned.length === 1 && gameEngine?.badges.get(earned[0].split("@")[0]);
+  gameRewardNotice = badge ? `${badge.title} unlocked.` : `${earned.length} ${earned.length === 1 ? "badge" : "badges"} unlocked.`;
+}
+
 function showToast(message) {
-  dom.toast.textContent = message;
+  const reward = gameRewardNotice;
+  gameRewardNotice = "";
+  dom.toast.textContent = reward ? `${message} ${reward}` : message;
   dom.toast.hidden = false;
   window.clearTimeout(showToast.timer);
   showToast.timer = window.setTimeout(() => {
     dom.toast.hidden = true;
-  }, 2600);
+  }, reward ? 4800 : 2600);
 }
 
 function emptyState(message) {

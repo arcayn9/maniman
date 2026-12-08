@@ -40,6 +40,10 @@ Confirmed product requirements and implementation status are in `docs/EXPENSE_AN
 
 ## Product Principles
 
+- Put the next financial action within reach. Start with a compact summary and show details when the user needs them.
+- Make mobile entry usable with a short form. Remember useful choices within the open session and confirm progress where the work happens.
+- Surface spending and wealth changes with amounts, time periods, and supporting transactions or account balances the user can inspect.
+
 - Count a real financial event once while retaining its evidence.
 - Make uncertain classification and incomplete coverage visible.
 - Learn confirmed mappings while preserving user overrides.

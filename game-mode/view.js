@@ -32,23 +32,68 @@
     </select></label>`;
   }
 
-  function overview(game, engine, context) {
+  const pageTasks = {
+    dashboard: ["dates", "import", "review", "tag", "transfer", "overlap", "balance", "budget", "goal"],
+    transactions: ["dates", "review", "tag", "transfer"], imports: ["dates", "import", "review", "overlap"],
+    accounts: ["balance", "transfer"], budgets: ["budget"], goals: ["goal"], bills: ["dates"]
+  };
+
+  function earnedBadges(game, engine) {
+    return Object.entries(game.awards).reverse().sort((a, b) => String(b[1]).localeCompare(String(a[1]))).flatMap(([award, date]) => {
+      const [id, scope] = award.split("@");
+      const badge = engine.badges.get(id);
+      return badge ? [{ ...badge, award, date, scope: scope ? decodeURIComponent(scope) : "" }] : [];
+    });
+  }
+
+  function activity(game, engine, context, page, labels) {
+    const badges = earnedBadges(game, engine);
+    const featured = badges.find(badge => badge.award === game.pinned) || badges[0];
+    const tasks = pageTasks[page] || [];
+    const daily = game.daily?.day === context.day ? game.daily : null;
+    const weekly = game.weekly?.week === context.week ? game.weekly.objectives.find(item => tasks.includes(item.task) && !item.complete) : null;
+    const showDaily = daily && tasks.includes(daily.task);
+    const weeklyProgress = weekly ? Math.min(game.week?.activity[weekly.task] || 0, weekly.target) : 0;
+    const dailyProgress = showDaily ? Math.min(game.day?.activity[daily.task] || 0, daily.target) : 0;
+    const today = showDaily ? (daily.complete ? "Daily done" : `${labels[daily.task]} · ${dailyProgress}/${daily.target}`)
+      : !daily ? "Daily quest" : "";
+    return `<aside class="game-activity" aria-label="Game progress">
+      <button class="button ghost game-activity-reward" type="button" data-game-action="open" value="earned">
+        ${featured ? artwork(featured, engine) : ""}<span>${badges.length ? `${badges.length} ${badges.length === 1 ? "badge" : "badges"}` : "Rewards"}</span>
+      </button>
+      ${weekly || today ? `<button class="button ghost game-activity-objective" type="button" data-game-action="open" value="quests">
+        ${weekly ? `<span>${html(labels[weekly.task])}</span><strong>${weeklyProgress}/${weekly.target}</strong>` : `<span>${html(today)}</span>`}
+      </button>` : ""}
+      <span class="game-activity-xp">${game.xp.toLocaleString()} XP</span>
+    </aside>`;
+  }
+
+  function earned(game, engine, names) {
+    const badges = earnedBadges(game, engine);
     const level = engine.level(game.xp);
-    const next = engine.catalogue.levels[level];
-    const pinned = game.pinned && engine.badges.get(game.pinned.split("@")[0]);
+    const high = engine.catalogue.levels[level];
+    const low = engine.catalogue.levels[level - 1];
     const frame = engine.catalogue.rewards.find(reward => reward.kind === "frame" && reward.id === game.equippedFrame);
+    const featured = badges.find(badge => badge.award === game.pinned) || badges[0];
     const accent = ["accent-blue", "accent-mint"].includes(game.equippedAccent) ? " game-" + game.equippedAccent : "";
-    return `<section class="card game-overview section-gap-small${accent}" aria-labelledby="gameOverviewTitle">
-      <div class="card-header"><h2 class="card-title" id="gameOverviewTitle">Game Mode</h2><span class="chip">Level ${level}</span></div>
-      <div class="game-overview-body">${frame ? `<svg class="game-profile game-${frame.id}" viewBox="0 0 48 48" role="img" aria-label="${html(frame.title)}">
-        <circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="3"/>
-        <circle cx="24" cy="19" r="6" fill="currentColor"/><path d="M12 36a12 12 0 0 1 24 0" fill="currentColor"/>
-      </svg>` : ""}${pinned ? artwork(pinned, engine) : ""}<div>
-        <strong>${game.xp.toLocaleString()} XP</strong>
-        ${next === undefined ? "" : `<p class="muted">${(next - game.xp).toLocaleString()} XP to Level ${level + 1}</p>`}
-        <p class="muted">${game.daily?.day === context.day && game.daily.complete ? "Daily quest complete" : "Daily quest available"} · ${game.shields} XP ${game.shields === 1 ? "Shield" : "Shields"}</p>
-      </div>${button("open", "Quests & rewards", "", true)}</div>
-    </section>`;
+    return `<div class="game-earned">
+      <section class="game-earned-header${accent}" aria-label="Level and rewards">
+        ${frame ? `<svg class="game-profile game-${frame.id}" viewBox="0 0 48 48" role="img" aria-label="${html(frame.title)}"><circle cx="24" cy="24" r="20" fill="none" stroke="currentColor" stroke-width="3"/><circle cx="24" cy="19" r="6" fill="currentColor"/><path d="M12 36a12 12 0 0 1 24 0" fill="currentColor"/></svg>` : featured ? artwork(featured, engine) : ""}
+        <div><strong>Level ${level} · ${game.xp.toLocaleString()} XP</strong>
+          ${high ? `<progress max="${high - low}" value="${game.xp - low}" aria-label="XP toward Level ${level + 1}"></progress>` : ""}
+        </div>
+        <span class="chip">${game.shields} ${game.shields === 1 ? "shield" : "shields"}</span>
+      </section>
+      ${badges.length ? `<div class="game-earned-grid">${badges.map(badge => `<article class="game-earned-badge">
+        ${artwork(badge, engine)}
+        <h3>${html(badge.title)}</h3>
+        ${badge.scope ? `<p class="muted">${html(names.get(badge.scope) || (engine.families.get(badge.family).scope === "account" ? "Previous account" : "Previous category"))}</p>` : ""}
+        <details><summary>Details</summary><p>${html(badge.criteria)}</p><p class="muted">Earned ${html(badge.date)}</p>
+        ${button("pin", game.pinned === badge.award ? "Unpin badge" : "Pin badge", badge.award, true)}</details>
+      </article>`).join("")}</div>` : '<p class="muted">Your earned badges will appear here after your first recorded or reviewed activity.</p>'}
+      ${Object.keys(game.rewards).length ? `<details class="format-help"><summary>Profile rewards</summary><div class="game-reward-actions">${engine.catalogue.rewards.filter(reward => Object.hasOwn(game.rewards, reward.id)).map(reward =>
+        button("equip", `${[game.equippedFrame, game.equippedAccent].includes(reward.id) ? "Remove" : "Equip"} ${reward.title}`, reward.id, true)).join("")}</div></details>` : ""}
+    </div>`;
   }
 
   function quests(game, options, context, labels) {
@@ -58,21 +103,21 @@
     const weekWork = game.week?.key === context.week ? game.week.activity : {};
     return `<div class="game-quest-layout">
       <section class="card" aria-labelledby="gameDailyTitle"><h3 class="card-title" id="gameDailyTitle">Daily quest</h3>
-        ${daily ? `<ul class="game-objectives">${objective(daily, dayWork, labels)}</ul><p class="muted">${daily.complete ? "Completed today" : "Ends tonight"}</p>` :
-          options.daily.length ? `<form class="stack" data-game-form="daily">${questSelect(options.daily, labels, "daily", "Today’s objective")}<button class="button" type="submit">Start daily quest</button></form>` :
-            '<p class="muted">Daily quests appear when there is activity to record or review.</p>'}
+        ${daily ? `<ul class="game-objectives">${objective(daily, dayWork, labels)}</ul><span class="chip${daily.complete ? " green" : ""}">${daily.complete ? "Complete" : "Today"}</span>` :
+          options.daily.length ? `<p class="muted">Your first completed action can count today.</p><details class="format-help"><summary>Choose an objective</summary><form class="stack" data-game-form="daily">${questSelect(options.daily, labels, "daily", "Today’s objective")}<button class="button" type="submit">Set objective</button></form></details>` :
+            '<p class="muted">Add or review an entry to start.</p>'}
       </section>
       <section class="card" aria-labelledby="gameWeeklyTitle"><h3 class="card-title" id="gameWeeklyTitle">Weekly quest</h3>
         ${weekly ? `<ul class="game-objectives">${weekly.objectives.map(item => objective(item, weekWork, labels)).join("")}</ul>
           <p class="muted">${weekly.status === "complete" ? "Quest completed" : "Ends Sunday · +15 XP for completion · −20 XP if missed"}</p>
           ${weekly.status === "active" ? weekly.shield ? '<p class="muted">XP Shield equipped</p>' : game.shields ? button("shield", "Equip XP Shield", "", true) : "" : ""}` :
-          Object.values(options.weekly).every(items => items.length) ? `<form class="stack" data-game-form="weekly">
+          Object.values(options.weekly).every(items => items.length) ? `<details class="format-help"><summary>Choose weekly goals</summary><form class="stack" data-game-form="weekly">
             ${questSelect(options.weekly.capture, labels, "capture", "Recording or reconciliation")}
             ${questSelect(options.weekly.review, labels, "review", "Review")}
             ${questSelect(options.weekly.plan, labels, "plan", "Planning")}
             <p class="muted">Ends Sunday · Up to 50 XP · −20 XP if missed</p>
             <button class="button" type="submit">Commit to weekly quest</button>
-          </form>` : '<p class="muted">Weekly quests open when recording, review and planning objectives are available.</p>'}
+          </form></details>` : '<p class="muted">Add a budget or goal and record activity to unlock a weekly quest.</p>'}
         ${game.lastWeek?.status === "expired" ? `<p class="muted">${game.lastWeek.shield ? "An XP Shield protected the last missed quest." : "The last committed quest expired · −20 XP applied."}</p>` : ""}
       </section>
     </div>`;
@@ -145,5 +190,5 @@
     return `<label class="field"><span class="field-label">${label}</span><select class="control" name="${name}" required>${options}</select></label>`;
   }
 
-  root.ManimanGameView = { overview, quests, rewards, workbench };
+  root.ManimanGameView = { activity, earned, earnedBadges, quests, rewards, workbench };
 })(globalThis);

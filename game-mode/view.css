@@ -7,6 +7,50 @@
   gap: 12px;
 }
 
+.game-activity {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-block: 0 12px;
+}
+
+.game-activity .button { gap: 6px; padding-inline: 8px; }
+.game-activity .game-medal { inline-size: 28px; block-size: 28px; }
+.game-activity-objective { flex-wrap: wrap; text-align: start; }
+.game-activity-objective strong,
+.game-activity-xp { font-variant-numeric: tabular-nums; }
+.game-activity-xp { padding-inline: 4px; color: var(--muted); }
+.game-navigation { margin-bottom: 12px; }
+.game-earned-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-tint);
+}
+.game-earned-header > div { flex: 1 1 140px; }
+.game-earned-header progress { display: block; width: 100%; margin-top: 6px; accent-color: var(--brand); }
+.game-earned-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(148px, 1fr));
+  gap: 10px;
+  margin-block: 12px;
+}
+.game-earned-badge {
+  padding: 12px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.game-earned-badge h3 { font-size: 1rem; margin: 8px 0 0; overflow-wrap: anywhere; }
+.game-earned-badge p { margin: 6px 0; }
+.game-earned-badge summary { min-height: 44px; align-content: center; color: var(--brand); cursor: pointer; }
+
 .game-overview-body {
   align-items: center;
 }
@@ -118,4 +162,5 @@
   .game-badge-list {
     grid-template-columns: minmax(0, 1fr);
   }
+  .game-earned-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

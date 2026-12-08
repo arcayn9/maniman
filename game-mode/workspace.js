@@ -61,18 +61,24 @@
       void saveLedgerUpdate(next, render, () => showToast("Game Mode progress could not be refreshed."));
     }
     if (activeView !== "game") {
-      slot.innerHTML = window.ManimanGameView.overview(game, gameEngine, context);
-      slot.querySelector("[data-game-action=open]").addEventListener("click", openGameMode);
+      slot.innerHTML = window.ManimanGameView.activity(game, gameEngine, context, activeView, window.ManimanGameProgress.LABELS);
+      slot.querySelectorAll("[data-game-action=open]").forEach(control => control.addEventListener("click", () => openGameMode(control.value)));
       return;
     }
-    const work = gameWorkbench(context);
-    const choices = gameChoices(state, game, context, work);
+    const tabs = [["earned", "Earned"], ["quests", "Quests"], ["catalogue", "All badges"]];
+    const toolbar = `<div class="transaction-tools game-navigation" role="group" aria-label="Game Mode sections">
+      ${tabs.map(([value, label]) => `<button class="transaction-tool" type="button" data-game-action="panel" value="${value}" aria-pressed="${gamePanel === value}">${label}</button>`).join("")}
+    </div>`;
+    const work = gamePanel === "quests" ? gameWorkbench(context) : null;
+    const choices = work ? gameChoices(state, game, context, work) : null;
     const family = gameEngine.families.get(gameSelection.familyKey);
     const scopes = family.scope === "account" ? state.accounts : family.scope === "category" ? transactionCategories("expense") : [];
     if (!scopes.some(item => item.id === gameSelection.scope)) gameSelection.scope = scopes[0]?.id || "";
-    slot.innerHTML = window.ManimanGameView.quests(game, choices, context, window.ManimanGameProgress.LABELS)
-      + window.ManimanGameView.rewards(game, gameEngine, { ...gameSelection, scopes })
-      + window.ManimanGameView.workbench(work);
+    const names = new Map([...state.accounts, ...state.transactionCategories].map(item => [item.id, item.name]));
+    slot.innerHTML = toolbar + (gamePanel === "earned" ? window.ManimanGameView.earned(game, gameEngine, names) :
+      gamePanel === "catalogue" ? window.ManimanGameView.rewards(game, gameEngine, { ...gameSelection, scopes }) :
+        window.ManimanGameView.quests(game, choices, context, window.ManimanGameProgress.LABELS)
+        + `<details class="format-help section-gap-small"><summary>Review and reconcile</summary>${window.ManimanGameView.workbench(work)}</details>`);
     slot.onchange = event => {
       if (event.target.matches("[data-game-family]")) {
         gameSelection = { familyKey: event.target.value, scope: "", showAll: false };
@@ -88,6 +94,12 @@
       const control = event.target.closest("[data-game-action]");
       if (!control) return;
       const type = control.dataset.gameAction;
+      if (type === "panel") {
+        gamePanel = control.value;
+        mountGameMode();
+        slot.querySelector('[data-game-action="panel"][aria-pressed="true"]')?.focus();
+        return;
+      }
       if (type === "all") {
         gameSelection.showAll = !gameSelection.showAll;
         mountGameMode();
@@ -96,7 +108,7 @@
       }
       void saveGameInteraction({ type, id: control.value }, [], control);
     };
-    slot.onsubmit = event => { event.preventDefault(); void submitGameForm(event.target, context, choices, work); };
+    slot.onsubmit = event => { event.preventDefault(); if (work) void submitGameForm(event.target, context, choices, work); };
   }
 
   async function saveGameInteraction(command, events, control, extra = {}) {
@@ -111,7 +123,6 @@
       next.game.balanceChecks[item.accountId] = { ...next.game.balanceChecks[item.accountId], [month]: item.date };
       delete next.balanceCheck;
     }
-    const granted = Object.keys(next.game.awards).length - Object.keys(state.game.awards).length;
     const formType = control?.form?.dataset.gameForm;
     const action = control?.dataset.gameAction;
     return saveLedgerUpdate(next, () => {
@@ -119,7 +130,7 @@
       const target = action ? dom.viewRoot.querySelector(`[data-game-action="${action}"]`) :
         formType ? dom.viewRoot.querySelector(`[data-game-form="${formType}"] button`) : null;
       (target || dom.viewRoot.querySelector("[data-game-family]"))?.focus({ preventScroll: true });
-      showToast(granted > 0 ? `${granted} ${granted === 1 ? "badge earned" : "badges earned"}.` : "Game Mode progress saved.");
+      showToast("Progress saved.");
     }, () => showToast("Game Mode progress could not be saved."));
   }
 
