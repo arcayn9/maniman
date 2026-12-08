@@ -16,6 +16,12 @@ Maintain durable product and project documentation in the Maniman YouTrack knowl
 
 If YouTrack is unavailable, disclose the tracking limitation and reconcile updates when access returns. Never claim an issue or article was updated without confirmation. Do not put private statements, financial outputs, vault backups or credentials in issues or articles.
 
+## UI design and review
+
+- Follow Maniman's approved Finance Workspace design in `DESIGN.md`. Reuse existing components, theme tokens and responsive layout patterns for new screens and changes to existing ones.
+- Use the Impeccable skill to audit and verify UI changes. Check the affected screens on desktop and mobile, in light and dark themes, with synthetic data.
+- UI/UX Pro Max informed the original Finance Workspace direction. Use it as supporting guidance when exploring a new visual direction at the user's request.
+
 ## Pull requests
 
 Use a feature branch based on current `main`. Use a separate worktree when it helps preserve existing local edits. Verify the change, open a GitHub PR and link it to the YouTrack issue. Keep unrelated edits out of the PR. Merge or deploy when the user requests it.
