@@ -73,6 +73,7 @@ let transferCleanupPage = 0;
 let activeTransactionTool = "";
 let ledgerBulk = null;
 let lastLedgerBulk = null;
+let assignmentRuleDraft = null;
 const defaultReportFilters = Object.freeze({ accountId: "", income: true, expense: true });
 const reportDirections = Object.freeze({ income: "Incoming", expense: "Outgoing" });
 let reportRange = { mode: "month" };
@@ -390,6 +391,20 @@ function validateBackupState(value) {
   list(value.labelRules, "labelRules", (rule, path) => {
     if (!record(rule) || !token(rule.labelId) || !["description", "counterparty"].includes(rule.field) ||
         typeof rule.phrase !== "string" || rule.phrase.length > 120 || !labelMatchPhrase(rule.phrase)) fail(path);
+  });
+  const assignmentRuleIds = new Set();
+  list(value.assignmentRules, "assignmentRules", (rule, path) => {
+    if (!record(rule) || !token(rule.id) || assignmentRuleIds.has(rule.id) || typeof rule.enabled !== "boolean" ||
+        typeof rule.name !== "string" || !rule.name.trim() || rule.name.length > 80 ||
+        !record(rule.match) || !record(rule.categoryIds)) return fail(path);
+    assignmentRuleIds.add(rule.id);
+    const match = rule.match;
+    if (typeof match.query !== "string" || match.query.length > 240 || !["all", "expense", "income", "transfer"].includes(match.type) ||
+        !(match.accountId === "" || token(match.accountId)) || !["all", "none", "tag"].includes(match.tagMode) ||
+        (match.tagMode === "tag" ? !token(match.tagId) : match.tagId !== "") ||
+        !["expense", "income"].every(type => rule.categoryIds[type] === "" || token(rule.categoryIds[type]))) return fail(path);
+    ids(rule.tagIds, path + ".tagIds", token);
+    if (!hasAssignmentCriteria(match) || !(rule.categoryIds.expense || rule.categoryIds.income || rule.tagIds?.length)) fail(path);
   });
   const reportIds = new Set();
   list(value.savedReports, "savedReports", (report, path) => {
@@ -1060,6 +1075,7 @@ function normalizeState(value = {}) {
     transactionCategories,
     tags: normalizeTags(value.tags || starter.tags),
     labelRules: Array.isArray(value.labelRules) ? value.labelRules : [],
+    assignmentRules: Array.isArray(value.assignmentRules) ? value.assignmentRules : [],
     savedReports: Array.isArray(value.savedReports) ? value.savedReports : [],
     budgets: Array.isArray(value.budgets) ? value.budgets : starter.budgets,
     goals: Array.isArray(value.goals) ? value.goals : starter.goals,
@@ -1600,6 +1616,7 @@ function renderTransactions() {
         ${renderTransactionForm()}
       </section>
       ${renderLabelManager()}
+      ${renderAssignmentRules()}
       ${renderTransferCleanup(suggestions)}
       <article class="card ledger-card">
         <div class="stack compact-stack">
@@ -1645,14 +1662,16 @@ function renderTransactions() {
 
 function renderTransactionTools(suggestionCount) {
   const tools = [
-    ["add", "Add transaction", "addTransactionTool"],
-    ["tags", "Manage tags", "manageTags"],
-    ["transfers", "Review duplicate transfers", "transferCleanup"]
+    ["add", "Add transaction", "addTransactionTool", "Add"],
+    ["tags", "Manage tags", "manageTags", "Tags"],
+    ["rules", "Rules", "assignmentRules", "Rules"],
+    ["transfers", "Review duplicate transfers", "transferCleanup", "Duplicates"]
   ];
   return `<div class="transaction-tools" role="group" aria-label="Transaction tools">
-    ${tools.map(([id, label, panel]) => `<button id="transaction-tool-${id}" class="transaction-tool" type="button"
+    ${tools.map(([id, label, panel, compact]) => `<button id="transaction-tool-${id}" class="transaction-tool" type="button" aria-label="${label}"
       data-transaction-tool="${id}" aria-controls="${panel}" aria-expanded="${activeTransactionTool === id}">
-      <span>${label}${id === "transfers" && suggestionCount ? ` <span class="muted">· ${suggestionCount}</span>` : ""}</span>
+      <span class="transaction-tool-full">${label}${id === "transfers" && suggestionCount ? ` <span class="muted">· ${suggestionCount}</span>` : ""}</span>
+      <span class="transaction-tool-compact">${compact}</span>
       ${actionIcon("chevron-down")}</button>`).join("")}
     <button id="selectManualTransferEntries" class="transaction-tool-link" type="button" data-select-transfer-merge="[]"
       ${activeTransactionTool === "transfers" ? "" : "hidden"}>Select entries to merge</button>
@@ -1691,12 +1710,15 @@ function filterLedgerTransactions(transactions, month, view) {
   const bounds = view.scope === "all" ? null : calendarMonthBounds(month);
   const accountId = view.account === "all" ? "" : view.account;
   const query = view.query.trim().toLowerCase();
-  return transactions.filter(tx =>
-    (!bounds || tx.date >= bounds.start && tx.date <= bounds.end) &&
-    (view.type === "all" || tx.type === view.type) &&
+  return transactions.filter(tx => (!bounds || tx.date >= bounds.start && tx.date <= bounds.end) &&
+    matchesTransactionSearch(tx, query, view.type, accountId, view.tag));
+}
+
+function matchesTransactionSearch(tx, query, type, accountId, tag) {
+  return (type === "all" || tx.type === type) &&
     (!accountId || tx.accountId === accountId || tx.toAccountId === accountId) &&
-    matchesLedgerTag(tx, view.tag) &&
-    (!query || `${tx.description} ${tx.category} ${tx.note} ${(tx.tags || []).join(" ")}`.toLowerCase().includes(query)));
+    matchesLedgerTag(tx, tag) &&
+    (!query || `${tx.description} ${tx.category} ${tx.note} ${(tx.tags || []).join(" ")}`.toLowerCase().includes(query));
 }
 
 function currentLedgerResult() {
@@ -1759,6 +1781,206 @@ function matchesLedgerTag(tx, filter) {
   return filter === "none" ? !tags.some(Boolean) : tags.includes(filter.slice(4));
 }
 
+function hasAssignmentCriteria(match) {
+  return Boolean(match.query.trim() || match.type !== "all" || match.accountId || match.tagMode !== "all");
+}
+
+function resolveAssignmentRule(rule, ledger) {
+  const { match, categoryIds } = rule;
+  if (match.accountId && !ledger.accounts.some(account => account.id === match.accountId)) return null;
+  const matchTag = match.tagMode === "tag" && ledger.tags.find(tag => tag.id === match.tagId);
+  if (match.tagMode === "tag" && !matchTag) return null;
+  const categories = {};
+  for (const type of ["expense", "income"]) {
+    if (!categoryIds[type]) continue;
+    const category = ledger.transactionCategories.find(item => item.id === categoryIds[type] && item.type === type);
+    if (!category) return null;
+    categories[type] = category;
+  }
+  const tags = rule.tagIds.map(id => ledger.tags.find(tag => tag.id === id));
+  if (tags.some(tag => !tag)) return null;
+  return { rule, categories, tags, query: match.query.trim().toLowerCase(), tagFilter: matchTag ? "tag:" + matchTag.name : match.tagMode };
+}
+
+function activeAssignmentRules(ledger) {
+  return (ledger.assignmentRules || []).filter(rule => rule.enabled)
+    .map(rule => resolveAssignmentRule(rule, ledger)).filter(Boolean);
+}
+
+function transactionAssignments(tx, rules) {
+  const categories = new Map();
+  const tags = new Map();
+  const names = [];
+  for (const { rule, categories: assigned, tags: added, query, tagFilter } of rules) {
+    const { match } = rule;
+    const category = assigned[tx.type];
+    if ((!category && !added.length) || !matchesTransactionSearch(tx, query, match.type, match.accountId, tagFilter)) continue;
+    if (category) categories.set(category.id, category);
+    for (const tag of added) tags.set(tag.id, tag);
+    names.push(rule.name);
+  }
+  return { category: categories.size === 1 ? categories.values().next().value : null, conflict: categories.size > 1, tags: [...tags.values()], names };
+}
+
+function newAssignmentRule(options = {}) {
+  const tagName = ledgerView.tag.startsWith("tag:") ? ledgerView.tag.slice(4) : "";
+  const tag = tagName && state.tags.find(item => item.name === tagName);
+  return {
+    id: "", name: "", enabled: true,
+    match: { query: ledgerView.query.trim(), type: ledgerView.type, accountId: ledgerView.account === "all" ? "" : ledgerView.account,
+      tagMode: tagName ? "tag" : ledgerView.tag === "none" ? "none" : "all", tagId: tag?.id || "" },
+    categoryIds: { expense: options.expense || "", income: options.income || "" },
+    tagIds: [...new Set([...(options.addTagIds || []), ...(options.addTag ? [options.addTag] : [])])]
+  };
+}
+
+function renderAssignmentRules() {
+  const rules = state.assignmentRules || [];
+  const draft = assignmentRuleDraft;
+  const option = (value, label, selected) => `<option value="${escapeHtml(value)}" ${value === selected ? "selected" : ""}>${escapeHtml(label)}</option>`;
+  const pick = (items, selected) => (selected && !items.some(item => item.id === selected) ? option(selected, "Unavailable · choose again", selected) : "") +
+    items.map(item => option(item.id, item.name, selected)).join("");
+  const draftTags = draft ? [...state.tags, ...draft.tagIds.filter(id => !state.tags.some(tag => tag.id === id))
+    .map(id => ({ id, name: "Unavailable tag · remove to save" }))] : [];
+  return `<section id="assignmentRules" class="card stack compact-stack" aria-label="Transaction assignment rules" ${activeTransactionTool === "rules" ? "" : "hidden"}>
+    ${draft ? `<form id="assignmentRuleForm" class="stack compact-stack">
+      <label class="field"><span class="field-label">Rule name</span><input class="control" name="name" maxlength="80" required value="${escapeHtml(draft.name)}"></label>
+      <label class="field"><span class="field-label">Search text</span><input class="control" name="query" maxlength="240" value="${escapeHtml(draft.match.query)}" placeholder="Merchant or description"></label>
+      <details class="format-help" ${draft.match.type !== "all" || draft.match.accountId || draft.match.tagMode !== "all" ? "open" : ""}>
+        <summary>Match filters</summary><div class="workspace-filter-form">
+        <label class="field"><span class="field-label">Type</span><select class="control" name="type">${[["all", "All types"], ["expense", "Expense"], ["income", "Income"], ["transfer", "Transfer"]].map(([value, label]) => option(value, label, draft.match.type)).join("")}</select></label>
+        <label class="field"><span class="field-label">Account</span><select class="control" name="accountId">${option("", "All accounts", draft.match.accountId)}${pick(state.accounts, draft.match.accountId)}</select></label>
+        <label class="field"><span class="field-label">Existing tag</span><select class="control" name="tagFilter">
+          ${option("all", "Any tags", draft.match.tagMode)}${option("none", "No tags", draft.match.tagMode)}
+          ${draft.match.tagMode === "tag" && !state.tags.some(tag => tag.id === draft.match.tagId)
+            ? option("tag:" + draft.match.tagId, "Unavailable · choose again", "tag:" + draft.match.tagId) : ""}
+          ${state.tags.map(tag => option("tag:" + tag.id, tag.name, "tag:" + draft.match.tagId)).join("")}</select></label>
+      </div></details>
+      <div class="workspace-filter-form assignment-categories">
+        ${["expense", "income"].map(type => `<label class="field" data-assignment-category="${type}"><span class="field-label">${titleCase(type)} category</span>
+          <select class="control" name="${type}">${option("", "Keep category", draft.categoryIds[type])}${pick(transactionCategories(type), draft.categoryIds[type])}</select></label>`).join("")}
+      </div>
+      ${draftTags.length ? `<details class="format-help"><summary data-assignment-tag-summary>Tags to add${draft.tagIds.length ? ` · ${draft.tagIds.length} selected` : ""}</summary>
+        <div class="assignment-rule-tags">${draftTags.map(tag => `<label class="statement-review-check"><input type="checkbox" name="addTag" value="${escapeHtml(tag.id)}"
+          ${draft.tagIds.includes(tag.id) ? "checked" : ""}> ${escapeHtml(tag.name)}</label>`).join("")}</div>
+      </details>` : ""}
+      <p id="assignmentRulePreview" class="muted" role="status"></p>
+      <p class="statement-error" role="alert" hidden></p>
+      <div class="row-actions"><button class="button" type="submit">Save rule</button><button class="button ghost" type="button" data-assignment-action="cancel">Cancel</button></div>
+    </form>` : `<div class="row-actions"><button class="button ghost" type="button" data-assignment-action="new">New rule from filters</button></div>
+      ${rules.length ? `<ul class="assignment-rule-list">${rules.map(rule => {
+        const resolved = resolveAssignmentRule(rule, state);
+        const conditions = [rule.match.query && `“${rule.match.query}”`, rule.match.type !== "all" && titleCase(rule.match.type),
+          findAccount(rule.match.accountId)?.name, rule.match.tagMode === "none" ? "No tags" : state.tags.find(tag => tag.id === rule.match.tagId)?.name].filter(Boolean);
+        const assignments = resolved ? [...Object.values(resolved.categories).map(category => category.name), ...resolved.tags.map(tag => tag.name)] : [];
+        return `<li><div><strong>${escapeHtml(rule.name)}</strong> ${!rule.enabled ? '<small class="muted">Paused</small>' : ""}
+          <p class="muted">${resolved ? escapeHtml(conditions.join(" · ") + " → " + assignments.join(", ")) : "Update a missing account, category or tag."}</p></div>
+          <div class="row-actions"><button class="button ghost small" type="button" data-assignment-action="matches" value="${escapeHtml(rule.id)}" ${resolved ? "" : "disabled"}>Review matches</button>
+            <button class="button ghost small" type="button" data-assignment-action="edit" value="${escapeHtml(rule.id)}">Edit</button>
+            <button class="button ghost small" type="button" data-assignment-action="toggle" value="${escapeHtml(rule.id)}">${rule.enabled ? "Pause" : "Resume"}</button>
+            <button class="button ghost small icon" type="button" data-assignment-action="delete" value="${escapeHtml(rule.id)}" aria-label="Delete ${escapeHtml(rule.name)}">${actionIcon("trash")}</button></div>
+        </li>`;
+      }).join("")}</ul>` : '<p class="muted">Save a transaction search and its category or tags for future imports.</p>'}`}
+  </section>`;
+}
+
+function bindAssignmentRules() {
+  const panel = document.querySelector("#assignmentRules");
+  if (!panel) return;
+  const form = panel.querySelector("#assignmentRuleForm");
+  const read = () => {
+    const values = new FormData(form);
+    const tag = values.get("tagFilter");
+    return {
+      id: assignmentRuleDraft.id, name: String(values.get("name")).trim(), enabled: assignmentRuleDraft.enabled,
+      match: { query: String(values.get("query")).trim(), type: values.get("type"), accountId: values.get("accountId"),
+        tagMode: tag.startsWith("tag:") ? "tag" : tag, tagId: tag.startsWith("tag:") ? tag.slice(4) : "" },
+      categoryIds: { expense: values.get("expense") || "", income: values.get("income") || "" }, tagIds: values.getAll("addTag")
+    };
+  };
+  const refreshPreview = () => {
+    for (const label of form.querySelectorAll("[data-assignment-category]")) {
+      label.hidden = form.elements.type.value !== "all" && form.elements.type.value !== label.dataset.assignmentCategory;
+      label.querySelector("select").disabled = label.hidden;
+    }
+    const { match, tagIds } = read();
+    const summary = form.querySelector("[data-assignment-tag-summary]");
+    if (summary) summary.textContent = tagIds.length ? `Tags to add · ${tagIds.length} selected` : "Tags to add";
+    const tag = match.tagMode === "tag" ? "tag:" + state.tags.find(item => item.id === match.tagId)?.name : match.tagMode;
+    const preview = form.querySelector("#assignmentRulePreview");
+    if (!hasAssignmentCriteria(match)) {
+      preview.textContent = "Add search text or choose a type, account, or existing tag.";
+      return;
+    }
+    const matches = filterLedgerTransactions(state.transactions, "", { scope: "all", query: match.query, type: match.type, account: match.accountId || "all", tag });
+    preview.textContent = `${matches.length} existing ${matches.length === 1 ? "match" : "matches"} in all history. Saved rules apply to future imports.`;
+  };
+  const save = (rules, message) => saveLedgerUpdate({ ...state, assignmentRules: rules }, () => {
+    if (pendingStatementImport) pendingStatementImport.reviewed = false;
+    assignmentRuleDraft = null;
+    render();
+    document.querySelector('[data-assignment-action="new"]')?.focus();
+    showToast(message);
+  }, () => showToast("The rule could not be saved. Try again."));
+  if (form) {
+    refreshPreview();
+    form.addEventListener("input", refreshPreview);
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      const rule = read();
+      const alert = form.querySelector("[role=alert]");
+      const error = !rule.name ? "Enter a rule name." :
+        rule.match.query.length > 240 ? "Use search text of 240 characters or fewer." :
+        !hasAssignmentCriteria(rule.match) ? "Set at least one match condition." :
+        !(rule.categoryIds.expense || rule.categoryIds.income || rule.tagIds.length) ? "Choose a category or at least one tag to add." :
+        !resolveAssignmentRule(rule, state) ? "Choose an available account, category and tags." : "";
+      if (error) { alert.textContent = error; alert.hidden = false; return; }
+      const rules = state.assignmentRules || [];
+      rule.id ||= uid("rule");
+      const next = assignmentRuleDraft.id ? rules.map(item => item.id === rule.id ? rule : item) : [...rules, rule];
+      void save(next, "Rule saved.");
+    });
+  }
+  panel.addEventListener("click", event => {
+    const button = event.target.closest("[data-assignment-action]");
+    if (!button || vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
+    const { assignmentAction: action } = button.dataset;
+    const rules = state.assignmentRules || [];
+    const rule = rules.find(item => item.id === button.value);
+    if (action === "new" || action === "edit" && rule) return editAssignmentRule(rule || newAssignmentRule());
+    if (action === "cancel") {
+      assignmentRuleDraft = null;
+      render();
+      document.querySelector('[data-assignment-action="new"]')?.focus();
+    }
+    if (!rule) return;
+    if (action === "toggle") void save(rules.map(item => item.id === rule.id ? { ...rule, enabled: !rule.enabled } : item), rule.enabled ? "Rule paused." : "Rule enabled.");
+    if (action === "delete" && confirmDestructiveAction("Delete rule?", "Future imports will stop using this rule.")) {
+      void save(rules.filter(item => item.id !== rule.id), "Rule deleted.");
+    }
+    if (action === "matches") {
+      const resolved = resolveAssignmentRule(rule, state);
+      if (!resolved) return;
+      ledgerView = { ...defaultLedgerView, scope: "all", query: rule.match.query, type: rule.match.type,
+        account: rule.match.accountId || "all", tag: resolved.tagFilter };
+      ledgerBulk = { key: ledgerBulkKey(), selected: new Set(), options: { ...rule.categoryIds, addTagIds: rule.tagIds }, preview: null, error: "" };
+      activeTransactionTool = "";
+      render();
+      const heading = document.querySelector("#ledgerHeading");
+      heading.focus();
+      heading.scrollIntoView({ block: "start" });
+    }
+  });
+}
+
+function editAssignmentRule(rule) {
+  assignmentRuleDraft = rule;
+  activeTransactionTool = "rules";
+  render();
+  const name = document.querySelector("#assignmentRuleForm input[name=name]");
+  name?.focus();
+}
+
 function ledgerBulkKey() {
   return JSON.stringify([ledgerView.scope, ledgerView.scope === "month" ? state.settings.selectedMonth : "",
     ledgerView.query.trim().toLowerCase(), ledgerView.type, ledgerView.account, ledgerView.tag]);
@@ -1776,10 +1998,11 @@ function buildLedgerBulkPlan(ledger, view, selected, options) {
     if (!category) return { error: "A category changed. Choose it again." };
     categoryByType.set(type, category);
   }
-  const added = ledger.tags.find(tag => tag.id === options.addTag);
+  const addedIds = new Set([...(options.addTagIds || []), ...(options.addTag ? [options.addTag] : [])]);
+  const added = ledger.tags.filter(tag => addedIds.has(tag.id));
   const removed = ledger.tags.find(tag => tag.id === options.removeTag);
-  if (options.addTag && !added || options.removeTag && !removed) return { error: "A tag changed. Choose it again." };
-  if (added && added.id === removed?.id) return { error: "Choose different tags to add and remove." };
+  if (added.length !== addedIds.size || options.removeTag && !removed) return { error: "A tag changed. Choose it again." };
+  if (removed && addedIds.has(removed.id)) return { error: "Choose different tags to add and remove." };
   const rows = filterLedgerTransactions(ledger.transactions, ledger.settings.selectedMonth, view);
   const ids = new Set(selected);
   const matched = rows.filter(tx => ids.has(tx.id));
@@ -1808,7 +2031,7 @@ function buildLedgerBulkPlan(ledger, view, selected, options) {
       before: { id: previous?.id || "", name: tx.category }, after: { id: category.id, name: category.name }
     } : null;
     const tags = [];
-    if (added && !(tx.tags || []).includes(added.name)) tags.push({ id: added.id, name: added.name, after: true });
+    for (const tag of added) if (!(tx.tags || []).includes(tag.name)) tags.push({ id: tag.id, name: tag.name, after: true });
     if (removed && (tx.tags || []).includes(removed.name)) tags.push({ id: removed.id, name: removed.name, after: false });
     if (transfer || categoryEdit || tags.length) changes.push({ id: tx.id, type: tx.type, category: categoryEdit, tags,
       ...(transfer ? { transfer } : {}) });
@@ -1890,7 +2113,10 @@ function renderLedgerBulkPanel(result) {
       ${[["addTag", "Add tag"], ["removeTag", "Remove tag"]].map(([name, label]) => `<label class="field"><span class="field-label">${label}</span>
         <select data-picker="Search tags" ${name === "addTag" ? "data-create-tag" : ""} class="control" name="${name}">${tagPickerOptions(options[name])}</select></label>`).join("")}
       <button class="button ghost" type="submit" ${selected.size ? "" : "disabled"}>Preview changes</button>
+      ${!options.transferAccountId && !options.removeTag && (options.expense || options.income || options.addTag || options.addTagIds?.length)
+        ? '<button class="button ghost" id="saveAssignmentFromBulk" type="button">Save as rule</button>' : ""}
     </form>
+    ${options.addTagIds?.length ? `<p class="muted">Rule tags · ${escapeHtml(state.tags.filter(tag => options.addTagIds.includes(tag.id)).map(tag => tag.name).join(", "))}</p>` : ""}
     ${error ? `<p class="statement-error" role="alert">${escapeHtml(error)}</p>` : ""}
     ${preview ? `<div class="stack compact-stack">
       <details class="format-help ledger-bulk-preview" open><summary>${preview.length} ${preview.length === 1 ? "entry" : "entries"} will change</summary>
@@ -3546,6 +3772,13 @@ function mountGameMode() {
   window.ManimanGameWorkspace.mount(slot);
 }
 
+function focusPicker(control, options) {
+  if (!control) return;
+  const picker = searchablePickers.get(control);
+  picker?.sync();
+  (picker?.input || control).focus(options);
+}
+
 function bindSearchablePickers(root) {
   root.querySelectorAll("select[data-picker]").forEach(select => {
     if (searchablePickers.has(select)) return;
@@ -4282,6 +4515,7 @@ function bindTransactionFormFields(form) {
 
 function bindTransactionEvents() {
   bindLabelManager();
+  bindAssignmentRules();
   document.querySelectorAll("[data-transaction-tool]").forEach(button => button.addEventListener("click", () => {
     const tool = button.dataset.transactionTool;
     showTransactionTool(activeTransactionTool === tool ? "" : tool);
@@ -4443,6 +4677,9 @@ function bindLedgerBulk(panel, list, refresh, refreshBulk) {
     if (vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
     const id = event.target.closest("button")?.id;
     switch (id) {
+      case "saveAssignmentFromBulk":
+        if (ledgerBulk && !ledgerBulk.options.transferAccountId && !ledgerBulk.options.removeTag) editAssignmentRule(newAssignmentRule(ledgerBulk.options));
+        break;
       case "startLedgerBulk":
         ledgerBulk = { key: ledgerBulkKey(), selected: new Set(), options: {}, preview: null, error: "" };
         refresh();
@@ -6457,6 +6694,7 @@ function clearVaultReviewState() {
   labelReview = null;
   lastLabelEdit = null;
   activeTransactionTool = "";
+  assignmentRuleDraft = null;
   ledgerView = { ...defaultLedgerView };
   transferCleanupPage = 0;
   ledgerBulk = null;
@@ -7320,6 +7558,19 @@ function statementCategoryChoices(type, selectedId = "", { group = false } = {})
     ${categories.map(category => `<option value="${escapeHtml(category.id)}" ${category.id === selectedId ? "selected" : ""}>${escapeHtml(category.name)}</option>`).join("")}`;
 }
 
+function statementRuleAssignments(ledger, row, choice, accountId, rules) {
+  if (!rules.length) return { tags: [], names: [] };
+  const type = choice.type || (row.direction === "credit" ? "income" : "expense");
+  const tagIds = new Set([...(choice.labelIds || []), ...(choice.explicitTagIds || [])]);
+  const assignments = transactionAssignments({
+    type, accountId, toAccountId: choice.toAccountId,
+    description: maskNarratedAccountNumbers(row.description), note: "",
+    category: type === "transfer" ? "Transfer" : transactionCategoryName(choice.categoryId, ledger.transactionCategories) || unassignedCategory(type, ledger.transactionCategories),
+    tags: tagIds.size ? ledger.tags.filter(tag => tagIds.has(tag.id)).map(tag => tag.name) : []
+  }, rules);
+  return { ...assignments, tags: assignments.tags.filter(tag => !tagIds.has(tag.id)) };
+}
+
 function classifyStatementRow(choice, type) {
   if (choice.type !== type) {
     choice.type = type;
@@ -7626,6 +7877,7 @@ function renderStatementImportPreview() {
   const pageRows = flattened.slice(start, end);
   const profile = input.source?.profile;
   const usesNarrationId = narrationTransferProfiles.has(profile);
+  const assignmentRules = activeAssignmentRules(state);
   const verified = new Map(validation.valid && usesNarrationId ?
     statementBulkTransferGroups(input, pending.sections, state, { includeReviewed: true })
       .flat().map(item => [item.key, item.tx]) : []);
@@ -7672,9 +7924,14 @@ function renderStatementImportPreview() {
       return `<label class="statement-review-check"><input type="checkbox" checked data-explicit-statement-tag="${escapeHtml(id)}" data-label-row="${rowKey}">
         ${escapeHtml(tag?.name || "Unavailable tag")} · Staged tag</label>`;
     }).join("");
+    const assignment = existingObservation || choice.linkTransactionId ? { tags: [], names: [] } :
+      statementRuleAssignments(state, row, choice, config.accountId, assignmentRules);
+    const ruleTags = assignment.tags.map(tag => `<label class="statement-review-check"><input type="checkbox" data-assignment-statement-tag="${escapeHtml(tag.id)}"
+      data-label-row="${rowKey}" ${choice.dismissedRuleTagIds?.includes(tag.id) ? "" : "checked"}> ${escapeHtml(tag.name)}</label>`).join("");
+    const ruleMatch = assignment.names.length ? `<p class="muted">Rule · ${escapeHtml(assignment.names[0])}${assignment.names.length > 1 ? ` +${assignment.names.length - 1}` : ""}${assignment.conflict ? " · Choose a category" : ""}</p>` : "";
     const category = !choice.linkTransactionId && ["expense", "income"].includes(choice.type) ?
       `<span class="mobile-only field-label">Category</span><select data-picker="Search categories" class="control" aria-label="Transaction category" data-statement-row="${rowKey}" data-statement-field="categoryId">
-        ${statementCategoryChoices(choice.type, choice.categoryId)}</select>` : "";
+        ${statementCategoryChoices(choice.type, choice.categoryId ?? assignment.category?.id ?? "")}</select>` : "";
     const isTransfer = choice.type === "transfer" || verifiedMatch && choice.linkTransactionId === verifiedMatch.id ||
       candidates.some(tx => tx.id === choice.linkTransactionId && tx.type === "transfer") ||
       state.transactions.some(tx => existingObservation && tx.id === existingObservation.transactionId && tx.type === "transfer");
@@ -7689,7 +7946,7 @@ function renderStatementImportPreview() {
       <td role="cell" class="statement-movement">${escapeHtml(formatStatementMovement(row))}<br>${escapeHtml(isTransfer ? transferDirectionLabel(row.direction) : row.direction)}</td>
       <td role="cell" class="statement-treatment"><span class="mobile-only field-label">Treatment</span>${existingObservation ? `<span class="chip">Already imported</span>` : `<select class="control" aria-label="Transaction treatment" data-statement-row="${rowKey}" data-statement-field="type"><option value="">Choose treatment</option>${["expense", "income", "transfer"].map((type) => `<option value="${type}" ${choice.type === type ? "selected" : ""}>${card && type === "income" ? "Card credit or refund" : titleCase(type)}</option>`).join("")}</select>
         ${category}${choice.type === "transfer" && !choice.linkTransactionId ? renderStatementTransferAccountPicker(pending, row, choice, config.accountId, rowKey) : ""}
-        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}${tx.date !== row.transactionDate ? " · " + formatDate(tx.date) : ""}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}`}</td></tr>`;
+        ${candidates.length ? `<select class="control" aria-label="Link existing transaction" data-statement-row="${rowKey}" data-statement-field="linkTransactionId" data-verified-match="${escapeHtml(verifiedMatch?.id || "")}"><option value="">Create a new transaction</option>${candidates.map((tx) => `<option value="${escapeHtml(tx.id)}" ${choice.linkTransactionId === tx.id ? "selected" : ""}>${opposite.some(item => item.id === tx.id) ? tx.type === "transfer" ? "Link other side: " : "Link and convert: " : "Link: "}${escapeHtml(tx.description)}${tx.date !== row.transactionDate ? " · " + formatDate(tx.date) : ""}</option>`).join("")}</select>` : ""}${transferHint}${labelSuggestions}${stagedTags}${ruleMatch}${ruleTags}`}</td></tr>`;
   }).join("");
   return `<article id="statementImportPreview" class="card statement-preview">
     ${header}
@@ -7893,6 +8150,16 @@ function bindStatementImportEvents() {
     if (input.checked) checked.add(input.dataset.reviewLabel);
     else checked.delete(input.dataset.reviewLabel);
     choice.labelIds = [...checked];
+    invalidateStatementReview(pending);
+  }));
+  document.querySelectorAll("[data-assignment-statement-tag]").forEach(input => input.addEventListener("change", () => {
+    const [section, row] = input.dataset.labelRow.split(":").map(Number);
+    const choice = pending.sections[section].rows[row];
+    const dismissed = new Set(choice.dismissedRuleTagIds);
+    const tagId = input.dataset.assignmentStatementTag;
+    if (input.checked) dismissed.delete(tagId);
+    else dismissed.add(tagId);
+    choice.dismissedRuleTagIds = [...dismissed];
     invalidateStatementReview(pending);
   }));
   document.querySelectorAll("[data-explicit-statement-tag]").forEach(input => input.addEventListener("change", () => {
@@ -8122,6 +8389,7 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
   const currentCurrency = currentState.settings.currency;
   const categoriesById = new Map((currentState.transactionCategories || []).map(category => [category.id, category]));
   const tagsById = new Map((currentState.tags || []).map(tag => [tag.id, tag]));
+  const assignmentRules = balancesOnly ? [] : activeAssignmentRules(currentState);
   const usesNarrationId = narrationTransferProfiles.has(input.source.profile);
   const stagedLinks = configuration.sections?.some(section => section.rows?.some(row => row.bulkTransferLink));
   const verifiedLinks = new Map(usesNarrationId || stagedLinks ? statementBulkTransferGroups(input, configuration.sections, currentState,
@@ -8255,8 +8523,10 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
           return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: enter a valid transaction description.`);
         }
         if (choice.type === "expense" && row.direction !== "debit" || choice.type === "income" && row.direction !== "credit") return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: treatment conflicts with the statement direction.`);
-        const category = categoriesById.get(choice.categoryId);
-        if (choice.type !== "transfer" && choice.categoryId && category?.type !== choice.type) {
+        const assignment = statementRuleAssignments(currentState, row, choice, account.id, assignmentRules);
+        const categoryId = choice.categoryId ?? assignment.category?.id;
+        const category = categoriesById.get(categoryId);
+        if (choice.type !== "transfer" && categoryId && category?.type !== choice.type) {
           return errors.push(`Account ${sectionIndex + 1}, row ${rowIndex + 1}: choose an available category for this treatment.`);
         }
         const explicitTags = choice.explicitTagIds || [];
@@ -8293,7 +8563,8 @@ function buildStatementImportPlan(input, currentState, configuration, { balances
         }
         const tags = balancesOnly ? [] : [...new Set([
           ...statementLabelSuggestions(currentState, input.source.profile, row).filter(({ label }) => choice.labelIds?.includes(label.id)).map(({ label }) => label.name),
-          ...explicitTags.map(id => tagsById.get(id).name)
+          ...explicitTags.map(id => tagsById.get(id).name),
+          ...assignment.tags.filter(tag => !choice.dismissedRuleTagIds?.includes(tag.id)).map(tag => tag.name)
         ])];
         transaction = { id: uid("tx"), type: choice.type, amount: row.amountMinor / factor, amountMinor: row.amountMinor, currency: row.currency, date: row.transactionDate, description: reviewedStatementDescription(row, choice), category: choice.type === "transfer" ? "Transfer" : category?.name || unassignedCategory(choice.type, next.transactionCategories), accountId: fromAccountId, toAccountId, note: "", tags, billId: null, importBatchId: batch.id, classificationStatus: "purpose_unassigned", paymentRail: row.hints?.paymentRail || "", statementEvidence: [] };
         next.transactions.push(transaction);
@@ -8687,12 +8958,13 @@ async function importTransactionText(text, fileName = "", options = {}) {
 function parseTransactionUpload(text, fileName = "", options = {}) {
   const trimmed = text.trim();
   if (!trimmed) return { transactions: [], checkpoint: null };
+  const assignmentRules = activeAssignmentRules(state);
 
   if (fileName.toLowerCase().endsWith(".json") || trimmed.startsWith("[") || trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed);
       const rows = Array.isArray(parsed) ? parsed : Array.isArray(parsed.transactions) ? parsed.transactions : [];
-      return importResultFromRows(rows, { ...options, preferDayFirst: false });
+      return importResultFromRows(rows, { ...options, preferDayFirst: false, assignmentRules });
     } catch (error) {
       return { transactions: [], checkpoint: null };
     }
@@ -8700,10 +8972,17 @@ function parseTransactionUpload(text, fileName = "", options = {}) {
 
   const firstLine = trimmed.split(/\r?\n/)[0] || "";
   if (firstLine.includes(",") && looksLikeCsvHeader(firstLine)) {
-    return importResultFromRows(parseCsvRows(trimmed), { ...options, preferDayFirst: true, fileName });
+    return importResultFromRows(parseCsvRows(trimmed), { ...options, preferDayFirst: true, fileName, assignmentRules });
   }
 
-  return { transactions: parseQuickEntries(trimmed, options), checkpoint: null };
+  return { transactions: parseQuickEntries(trimmed, options).map(tx => applyImportedAssignments(tx, assignmentRules)), checkpoint: null };
+}
+
+function applyImportedAssignments(tx, rules, hasExplicitCategory = false) {
+  if (!rules.length) return tx;
+  const assignment = transactionAssignments(tx, rules);
+  const category = hasExplicitCategory ? tx.category : assignment.category?.name || tx.category;
+  return { ...tx, category, tags: [...new Set([...tx.tags, ...assignment.tags.map(tag => tag.name)])] };
 }
 
 function importResultFromRows(rows, options = {}) {
@@ -8804,14 +9083,15 @@ function transactionFromObject(row, options = {}) {
     || findAccount(options.defaultAccountId)
     || detectAccount(description)
     || state.accounts[0];
-  const category = type === "transfer" ? "Transfer" : valueFromRow(row, STATEMENT_FIELD_ALIASES.category) || detectCategory(description, type);
+  const explicitCategory = valueFromRow(row, STATEMENT_FIELD_ALIASES.category);
+  const category = type === "transfer" ? "Transfer" : explicitCategory || detectCategory(description, type);
   const explicitTags = normalizeTagInput(valueFromRow(row, STATEMENT_FIELD_ALIASES.tags) || "");
   const tags = explicitTags.length ? explicitTags : detectTags(`${description} ${category}`);
   ensureTags(tags);
 
   if (type === "transfer" && (!account || !toAccount || account.id === toAccount.id)) return null;
 
-  return {
+  return applyImportedAssignments({
     id: valueFromRow(row, ["id"]) || uid("tx"),
     type,
     amount,
@@ -8824,7 +9104,7 @@ function transactionFromObject(row, options = {}) {
     tags,
     billId: null,
     importBatchId: valueFromRow(row, ["importBatchId", "import_batch_id"]) || ""
-  };
+  }, options.assignmentRules || [], Boolean(explicitCategory));
 }
 
 function statementCheckpointFromRows(rows, options = {}) {

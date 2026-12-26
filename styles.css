@@ -446,6 +446,16 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
 .workspace-filter-form > .field { flex: 1 1 9.5rem; min-width: 0; max-width: 18rem; }
 .workspace-filter-form > .field .control { width: 100%; min-width: 0; }
 .workspace-filter-form [hidden] { display: none; }
+.assignment-rule-tags { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+.assignment-rule-tags .statement-review-check { margin: 0; align-items: center; }
+.transaction-tool-compact { display: none; }
+.assignment-categories { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 125px), 1fr)); }
+.assignment-categories > .field { max-width: none; }
+.assignment-rule-list { list-style: none; margin: 0; padding: 0; }
+.assignment-rule-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding-block: 12px; }
+.assignment-rule-list li + li { border-top: 1px solid var(--line); }
+.assignment-rule-list li > div { min-width: 0; overflow-wrap: anywhere; }
+.assignment-rule-list p { margin: 4px 0 0; }
 .report-directions { min-width: 0; margin: 0; padding: 0; border: 0; }
 .report-directions legend { padding: 0; }
 .report-directions > div { display: flex; flex-wrap: wrap; gap: 0 16px; }
@@ -798,6 +808,10 @@ code { padding: 2px 5px; border-radius: 4px; background: var(--surface-tint); co
   .ledger-select-row span { display: inline; }
   .row-actions { justify-content: flex-start; }
   .transaction-tools { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; }
+  .transaction-tools:has(#transaction-tool-rules) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .transaction-tools:has(#transaction-tool-rules) .transaction-tool-full,
+  .transaction-tools:has(#transaction-tool-rules) .transaction-tool > .ui-icon { display: none; }
+  .transaction-tools:has(#transaction-tool-rules) .transaction-tool-compact { display: inline; }
   .account-detail .transaction-tools { display: flex; }
   .transaction-tool { padding-inline: 5px; gap: 4px; overflow-wrap: anywhere; font-size: .875rem; }
   .transaction-tool-link { grid-column: 1 / -1; }

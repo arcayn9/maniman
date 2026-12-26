@@ -62,6 +62,76 @@ function config(document = example) {
 
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
 
+function assignmentRule(query, overrides = {}) {
+  return {
+    id: "sample-rule", name: "Sample rule", enabled: true,
+    match: { query, type: "expense", accountId: "icici", tagMode: "all", tagId: "" },
+    categoryIds: { expense: "cat_food", income: "" }, tagIds: ["tag_food"], ...overrides
+  };
+}
+
+test("saved rules use ledger search conditions, merge tags and withhold conflicting categories", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", state());
+  const primary = assignmentRule("sample cafe", {
+    match: { query: "sample cafe", type: "expense", accountId: "icici", tagMode: "tag", tagId: "tag_travel" }
+  });
+  const competing = assignmentRule("sample cafe", {
+    id: "other-rule", categoryIds: { expense: "cat_home", income: "" }, tagIds: ["tag_travel"]
+  });
+  const tx = { id: "sample-tx", description: "Sample Cafe", type: "expense", accountId: "icici", category: "Other Expense", note: "", tags: ["travel"] };
+  const rules = app.call("activeAssignmentRules", { ...ledger, assignmentRules: [primary, competing, { ...primary, id: "paused", enabled: false }] });
+  assert.equal(rules.length, 2);
+  const result = app.call("transactionAssignments", tx, rules);
+  assert.equal(result.conflict, true);
+  assert.equal(result.category, null);
+  assert.deepEqual(result.tags.map(tag => tag.id), ["tag_food", "tag_travel"]);
+  const withoutTag = app.call("transactionAssignments", { ...tx, tags: [] }, rules);
+  assert.equal(withoutTag.category.id, "cat_home");
+  assert.equal(app.call("transactionAssignments", { ...tx, accountId: "hdfc" }, rules).names.length, 0);
+});
+
+test("reviewed statement rules assign new rows and respect category and tag overrides on import and reimport", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", state());
+  const description = example.statements[0].transactions[0].description;
+  ledger.assignmentRules = [assignmentRule(description, { tagIds: ["tag_food", "tag_travel"] })];
+  assert.equal(app.call("validateBackupState", ledger).valid, true);
+  const defaults = app.call("buildStatementImportPlan", example, ledger, config());
+  assert.equal(defaults.valid, true, JSON.stringify(defaults.errors));
+  const first = defaults.nextState.transactions[0];
+  assert.equal(first.category, ledger.transactionCategories.find(item => item.id === "cat_food").name);
+  assert.deepEqual(first.tags, ["food", "travel"]);
+
+  const reviewed = config();
+  Object.assign(reviewed.sections[0].rows[0], { categoryId: "cat_home", dismissedRuleTagIds: ["tag_food"] });
+  const edited = app.call("buildStatementImportPlan", example, ledger, reviewed);
+  assert.equal(edited.valid, true, JSON.stringify(edited.errors));
+  const overridden = edited.nextState.transactions[0];
+  assert.equal(overridden.category, ledger.transactionCategories.find(item => item.id === "cat_home").name);
+  assert.deepEqual(overridden.tags, ["travel"]);
+  const repeat = app.call("buildStatementImportPlan", example, edited.nextState, config());
+  assert.equal(repeat.valid, true);
+  assert.equal(repeat.noChanges, true);
+  assert.deepEqual(repeat.nextState.transactions[0], overridden);
+});
+
+test("direct upload assignments preserve a category provided in the file and add distinct tags", () => {
+  const app = harness();
+  const ledger = app.call("normalizeState", { ...state(), assignmentRules: [assignmentRule("sample cafe")] });
+  app.context.savedRuleLedger = JSON.stringify(ledger);
+  vm.runInContext("state = JSON.parse(savedRuleLedger)", app.context);
+  const rows = [
+    { description: "Sample Cafe", type: "expense", accountId: "icici", amount: 70 },
+    { description: "Sample Cafe", type: "expense", accountId: "icici", amount: 80, category: "Other", tags: "food,travel" }
+  ];
+  const uploaded = app.call("parseTransactionUpload", JSON.stringify(rows), "synthetic.json");
+  assert.equal(uploaded.transactions[0].category, ledger.transactionCategories.find(item => item.id === "cat_food").name);
+  assert.deepEqual(uploaded.transactions[0].tags, ["food"]);
+  assert.equal(uploaded.transactions[1].category, "Other");
+  assert.deepEqual(uploaded.transactions[1].tags, ["food", "travel"]);
+});
+
 function statementGroupingReview() {
   const input = clone(example);
   const section = input.statements[0];
