@@ -1,5 +1,5 @@
 importScripts("./lib/session-broker.js");
-const CACHE_NAME = "maniman-shell-v16";
+const CACHE_NAME = "maniman-shell-v17";
 const GAME_CACHE_NAME = "maniman-game-v2";
 const GAME_ASSETS = ["catalogue-v1.json", "progress.js", "view.js", "view.css", "workspace.js"].map(file => "./game-mode/" + file + "?v=2");
 const CACHE_PUBLIC_CONFIG = false;

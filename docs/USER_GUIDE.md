@@ -101,6 +101,19 @@ When editing an existing transfer, use Create account under To account to add a 
 
 Open Manage tags and use Choose or create a tag. Preview matching transactions and add or remove the tag on selected rows. Clear search resets the preview and selection while keeping your chosen tag. Use Undo last bulk tag edit to reverse the most recent tag change. Clearing Tags in the transaction editor removes all tags from that entry.
 
+## Save a search as an assignment rule
+
+Reuse a transaction search to assign categories and tags during future imports.
+
+1. In Transactions, set the search text, type, account or tag. Open Rules and choose New rule from filters. You can also choose Save as rule from a bulk category or tag edit.
+2. Name the rule and choose categories or tags to add. Check the matching count and select Save rule.
+3. Review the rule's category and tags on matching statement rows before saving the statement. You can change the category or uncheck proposed tags.
+4. For existing transactions, choose Review matches on the rule, select entries and preview the bulk edit before applying it. Use Rules to edit, pause or delete the rule.
+
+Rules use search text, type, account and tags across periods. The ledger month, sort and page are view settings.
+
+Matches can add several tags. If rules propose different categories, choose a category in statement review. Direct imports keep a category supplied in the file and use the usual category if rules disagree.
+
 ## Convert a PDF statement locally
 
 Keep PDF passwords, extraction and OCR on your computer.
