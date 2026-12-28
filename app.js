@@ -67,7 +67,12 @@ let gameRewardNotice = "";
 let gameEngine = null;
 let gameLoading = null;
 const defaultLedgerView = Object.freeze({ scope: "month", month: "", query: "", type: "all", account: "all",
-  tag: "all", sort: "date", direction: "desc", page: 0 });
+  tag: "all", ruleMatch: null, ruleName: "", sort: "date", direction: "desc", page: 0 });
+const ASSIGNMENT_MAX_CONDITIONS = 12;
+const ASSIGNMENT_MAX_TEXT = 240;
+const assignmentOperators = Object.freeze({
+  contains: "Contains", starts: "Starts with", ends: "Ends with", word: "Contains as a whole word"
+});
 let ledgerView = { ...defaultLedgerView };
 let transferCleanupPage = 0;
 let activeTransactionTool = "";
@@ -399,7 +404,8 @@ function validateBackupState(value) {
         !record(rule.match) || !record(rule.categoryIds)) return fail(path);
     assignmentRuleIds.add(rule.id);
     const match = rule.match;
-    if (typeof match.query !== "string" || match.query.length > 240 || !["all", "expense", "income", "transfer"].includes(match.type) ||
+    if (typeof match.query !== "string" || match.query.length > ASSIGNMENT_MAX_TEXT || !validAssignmentConditions(match) ||
+        !["all", "expense", "income", "transfer"].includes(match.type) ||
         !(match.accountId === "" || token(match.accountId)) || !["all", "none", "tag"].includes(match.tagMode) ||
         (match.tagMode === "tag" ? !token(match.tagId) : match.tagId !== "") ||
         !["expense", "income"].every(type => rule.categoryIds[type] === "" || token(rule.categoryIds[type]))) return fail(path);
@@ -1710,15 +1716,20 @@ function filterLedgerTransactions(transactions, month, view) {
   const bounds = view.scope === "all" ? null : calendarMonthBounds(month);
   const accountId = view.account === "all" ? "" : view.account;
   const query = view.query.trim().toLowerCase();
+  const matchesRuleText = assignmentTextMatcher(view.ruleMatch);
   return transactions.filter(tx => (!bounds || tx.date >= bounds.start && tx.date <= bounds.end) &&
-    matchesTransactionSearch(tx, query, view.type, accountId, view.tag));
+    matchesTransactionSearch(tx, query, view.type, accountId, view.tag) && matchesRuleText(tx));
+}
+
+function searchableTransactionText(tx) {
+  return `${tx.description} ${tx.category} ${tx.note} ${(tx.tags || []).join(" ")}`.toLowerCase();
 }
 
 function matchesTransactionSearch(tx, query, type, accountId, tag) {
   return (type === "all" || tx.type === type) &&
     (!accountId || tx.accountId === accountId || tx.toAccountId === accountId) &&
     matchesLedgerTag(tx, tag) &&
-    (!query || `${tx.description} ${tx.category} ${tx.note} ${(tx.tags || []).join(" ")}`.toLowerCase().includes(query));
+    (!query || searchableTransactionText(tx).includes(query));
 }
 
 function currentLedgerResult() {
@@ -1762,7 +1773,8 @@ function activeLedgerFilters() {
     ["scope", ledgerView.scope === "all" ? "All history" : ""],
     ["type", ledgerView.type !== "all" ? titleCase(ledgerView.type) : ""],
     ["account", findAccount(ledgerView.account)?.name],
-    ["tag", ledgerView.tag === "none" ? "No tags" : ledgerView.tag.startsWith("tag:") ? ledgerView.tag.slice(4) : ""]
+    ["tag", ledgerView.tag === "none" ? "No tags" : ledgerView.tag.startsWith("tag:") ? ledgerView.tag.slice(4) : ""],
+    ["ruleMatch", ledgerView.ruleMatch ? `Rule · ${ledgerView.ruleName}` : ""]
   ].filter(([, label]) => label);
 }
 
@@ -1782,11 +1794,42 @@ function matchesLedgerTag(tx, filter) {
 }
 
 function hasAssignmentCriteria(match) {
-  return Boolean(match.query.trim() || match.type !== "all" || match.accountId || match.tagMode !== "all");
+  return Boolean(match.query.trim() || match.conditions?.length || match.type !== "all" || match.accountId || match.tagMode !== "all");
+}
+
+function validAssignmentConditions(match) {
+  if (match.conditions === undefined) return match.mode === undefined;
+  return ["phrases", "any", "all"].includes(match.mode) &&
+    Array.isArray(match.conditions) && match.conditions.length > 0 && match.conditions.length <= ASSIGNMENT_MAX_CONDITIONS &&
+    match.conditions.every(item => item && typeof item.operator === "string" && Object.hasOwn(assignmentOperators, item.operator) &&
+      (match.mode !== "phrases" || item.operator === "contains") &&
+      typeof item.text === "string" && item.text.length <= ASSIGNMENT_MAX_TEXT && item.text.trim());
+}
+
+function assignmentTextMatcher(match) {
+  if (!match || match.conditions === undefined) return () => true;
+  if (!validAssignmentConditions(match)) return () => false;
+  const checks = match.conditions.map(({ operator, text }) => {
+    const phrase = text.trim().toLowerCase();
+    if (operator === "starts") return value => value.startsWith(phrase);
+    if (operator === "ends") return value => value.endsWith(phrase);
+    if (operator === "word") {
+      const literal = phrase.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const boundary = "[^\\p{L}\\p{M}\\p{N}_]";
+      const word = new RegExp(`(?:^|${boundary})${literal}(?:$|${boundary})`, "u");
+      return value => word.test(value);
+    }
+    return value => value.includes(phrase);
+  });
+  return tx => {
+    const value = match.mode === "phrases" ? searchableTransactionText(tx) : String(tx.description || "").toLowerCase();
+    return match.mode === "all" ? checks.every(check => check(value)) : checks.some(check => check(value));
+  };
 }
 
 function resolveAssignmentRule(rule, ledger) {
   const { match, categoryIds } = rule;
+  if (!validAssignmentConditions(match)) return null;
   if (match.accountId && !ledger.accounts.some(account => account.id === match.accountId)) return null;
   const matchTag = match.tagMode === "tag" && ledger.tags.find(tag => tag.id === match.tagId);
   if (match.tagMode === "tag" && !matchTag) return null;
@@ -1799,7 +1842,8 @@ function resolveAssignmentRule(rule, ledger) {
   }
   const tags = rule.tagIds.map(id => ledger.tags.find(tag => tag.id === id));
   if (tags.some(tag => !tag)) return null;
-  return { rule, categories, tags, query: match.query.trim().toLowerCase(), tagFilter: matchTag ? "tag:" + matchTag.name : match.tagMode };
+  return { rule, categories, tags, query: match.query.trim().toLowerCase(), matchesText: assignmentTextMatcher(match),
+    tagFilter: matchTag ? "tag:" + matchTag.name : match.tagMode };
 }
 
 function activeAssignmentRules(ledger) {
@@ -1811,10 +1855,10 @@ function transactionAssignments(tx, rules) {
   const categories = new Map();
   const tags = new Map();
   const names = [];
-  for (const { rule, categories: assigned, tags: added, query, tagFilter } of rules) {
+  for (const { rule, categories: assigned, tags: added, query, matchesText, tagFilter } of rules) {
     const { match } = rule;
     const category = assigned[tx.type];
-    if ((!category && !added.length) || !matchesTransactionSearch(tx, query, match.type, match.accountId, tagFilter)) continue;
+    if ((!category && !added.length) || !matchesTransactionSearch(tx, query, match.type, match.accountId, tagFilter) || !matchesText(tx)) continue;
     if (category) categories.set(category.id, category);
     for (const tag of added) tags.set(tag.id, tag);
     names.push(rule.name);
@@ -1827,11 +1871,22 @@ function newAssignmentRule(options = {}) {
   const tag = tagName && state.tags.find(item => item.name === tagName);
   return {
     id: "", name: "", enabled: true,
-    match: { query: ledgerView.query.trim(), type: ledgerView.type, accountId: ledgerView.account === "all" ? "" : ledgerView.account,
+    match: { ...(ledgerView.ruleMatch || {}), query: ledgerView.query.trim(), type: ledgerView.type, accountId: ledgerView.account === "all" ? "" : ledgerView.account,
       tagMode: tagName ? "tag" : ledgerView.tag === "none" ? "none" : "all", tagId: tag?.id || "" },
     categoryIds: { expense: options.expense || "", income: options.income || "" },
     tagIds: [...new Set([...(options.addTagIds || []), ...(options.addTag ? [options.addTag] : [])])]
   };
+}
+
+function renderAssignmentCondition({ operator = "contains", text = "" } = {}) {
+  return `<div class="assignment-condition" data-assignment-condition>
+    <label class="field assignment-operator"><span class="field-label">Description</span>
+      <select class="control" name="operator">${Object.entries(assignmentOperators).map(([value, label]) =>
+        `<option value="${value}" ${value === operator ? "selected" : ""}>${label}</option>`).join("")}</select></label>
+    <label class="field"><span class="sr-only">Phrase or condition text</span>
+      <input class="control" name="phrase" maxlength="${ASSIGNMENT_MAX_TEXT}" placeholder="Merchant or description" value="${escapeHtml(text)}"></label>
+    <button class="button ghost icon" type="button" data-assignment-action="remove-condition" aria-label="Remove phrase or condition">${actionIcon("x")}</button>
+  </div>`;
 }
 
 function renderAssignmentRules() {
@@ -1842,10 +1897,21 @@ function renderAssignmentRules() {
     items.map(item => option(item.id, item.name, selected)).join("");
   const draftTags = draft ? [...state.tags, ...draft.tagIds.filter(id => !state.tags.some(tag => tag.id === id))
     .map(id => ({ id, name: "Unavailable tag · remove to save" }))] : [];
+  const advanced = draft?.match.mode === "all" || draft?.match.mode === "any";
+  const conditions = draft?.match.conditions || [{ operator: "contains", text: draft?.match.query || "" }];
   return `<section id="assignmentRules" class="card stack compact-stack" aria-label="Transaction assignment rules" ${activeTransactionTool === "rules" ? "" : "hidden"}>
     ${draft ? `<form id="assignmentRuleForm" class="stack compact-stack">
       <label class="field"><span class="field-label">Rule name</span><input class="control" name="name" maxlength="80" required value="${escapeHtml(draft.name)}"></label>
-      <label class="field"><span class="field-label">Search text</span><input class="control" name="query" maxlength="240" value="${escapeHtml(draft.match.query)}" placeholder="Merchant or description"></label>
+      <div class="stack compact-stack assignment-text" data-assignment-text ${advanced ? 'data-advanced="true"' : ""}>
+        <label class="statement-review-check"><input type="checkbox" name="advanced" ${advanced ? "checked" : ""}> Advanced matching</label>
+        <label class="field" data-assignment-mode ${advanced ? "" : "hidden"}><span class="field-label">Match conditions</span>
+          <select class="control" name="mode">${option("all", "All conditions", draft.match.mode || "all")}${option("any", "Any condition", draft.match.mode)}</select></label>
+        <strong data-assignment-phrases-label ${advanced ? "hidden" : ""}>Match any of these phrases</strong>
+        <div class="stack compact-stack" data-assignment-conditions>${conditions.map(renderAssignmentCondition).join("")}</div>
+        <button class="button ghost small assignment-add" type="button" data-assignment-action="add-condition">${advanced ? "Add condition" : "Add phrase"}</button>
+        ${draft.match.conditions && draft.match.query ? `<label class="field"><span class="field-label">Also match search text</span>
+          <input class="control" name="query" maxlength="${ASSIGNMENT_MAX_TEXT}" value="${escapeHtml(draft.match.query)}"></label>` : ""}
+      </div>
       <details class="format-help" ${draft.match.type !== "all" || draft.match.accountId || draft.match.tagMode !== "all" ? "open" : ""}>
         <summary>Match filters</summary><div class="workspace-filter-form">
         <label class="field"><span class="field-label">Type</span><select class="control" name="type">${[["all", "All types"], ["expense", "Expense"], ["income", "Income"], ["transfer", "Transfer"]].map(([value, label]) => option(value, label, draft.match.type)).join("")}</select></label>
@@ -1865,12 +1931,15 @@ function renderAssignmentRules() {
           ${draft.tagIds.includes(tag.id) ? "checked" : ""}> ${escapeHtml(tag.name)}</label>`).join("")}</div>
       </details>` : ""}
       <p id="assignmentRulePreview" class="muted" role="status"></p>
+      <details class="format-help" data-assignment-preview><summary>Preview matches</summary><div data-assignment-samples></div></details>
       <p class="statement-error" role="alert" hidden></p>
       <div class="row-actions"><button class="button" type="submit">Save rule</button><button class="button ghost" type="button" data-assignment-action="cancel">Cancel</button></div>
     </form>` : `<div class="row-actions"><button class="button ghost" type="button" data-assignment-action="new">New rule from filters</button></div>
       ${rules.length ? `<ul class="assignment-rule-list">${rules.map(rule => {
         const resolved = resolveAssignmentRule(rule, state);
-        const conditions = [rule.match.query && `“${rule.match.query}”`, rule.match.type !== "all" && titleCase(rule.match.type),
+        const phrases = rule.match.conditions?.map(({ operator, text }) =>
+          rule.match.mode === "phrases" ? `“${text}”` : `${assignmentOperators[operator]} “${text}”`);
+        const conditions = [phrases?.join(rule.match.mode === "all" ? " and " : " or "), rule.match.query && `“${rule.match.query}”`, rule.match.type !== "all" && titleCase(rule.match.type),
           findAccount(rule.match.accountId)?.name, rule.match.tagMode === "none" ? "No tags" : state.tags.find(tag => tag.id === rule.match.tagId)?.name].filter(Boolean);
         const assignments = resolved ? [...Object.values(resolved.categories).map(category => category.name), ...resolved.tags.map(tag => tag.name)] : [];
         return `<li><div><strong>${escapeHtml(rule.name)}</strong> ${!rule.enabled ? '<small class="muted">Paused</small>' : ""}
@@ -1888,17 +1957,36 @@ function bindAssignmentRules() {
   const panel = document.querySelector("#assignmentRules");
   if (!panel) return;
   const form = panel.querySelector("#assignmentRuleForm");
+  const conditionRows = () => Array.from(form.querySelectorAll("[data-assignment-condition]"));
   const read = () => {
     const values = new FormData(form);
     const tag = values.get("tagFilter");
+    const advanced = values.has("advanced");
+    const conditions = conditionRows().map(row => ({
+      operator: advanced ? row.querySelector('[name="operator"]').value : "contains",
+      text: row.querySelector('[name="phrase"]').value.trim()
+    }));
+    const extraQuery = String(values.get("query") || "").trim();
+    const useConditions = advanced || conditions.length > 1 || Boolean(extraQuery && conditions[0].text);
     return {
       id: assignmentRuleDraft.id, name: String(values.get("name")).trim(), enabled: assignmentRuleDraft.enabled,
-      match: { query: String(values.get("query")).trim(), type: values.get("type"), accountId: values.get("accountId"),
-        tagMode: tag.startsWith("tag:") ? "tag" : tag, tagId: tag.startsWith("tag:") ? tag.slice(4) : "" },
+      match: { query: useConditions ? extraQuery : extraQuery || conditions[0].text, type: values.get("type"), accountId: values.get("accountId"),
+        tagMode: tag.startsWith("tag:") ? "tag" : tag, tagId: tag.startsWith("tag:") ? tag.slice(4) : "",
+        ...(useConditions ? { mode: advanced ? values.get("mode") : "phrases", conditions } : {}) },
       categoryIds: { expense: values.get("expense") || "", income: values.get("income") || "" }, tagIds: values.getAll("addTag")
     };
   };
   const refreshPreview = () => {
+    const advanced = form.elements.advanced.checked;
+    form.querySelector("[data-assignment-text]").dataset.advanced = String(advanced);
+    form.querySelector("[data-assignment-mode]").hidden = !advanced;
+    form.querySelector("[data-assignment-phrases-label]").hidden = advanced;
+    const rowCount = conditionRows().length;
+    const add = form.querySelector('[data-assignment-action="add-condition"]');
+    add.textContent = advanced ? "Add condition" : "Add phrase";
+    add.disabled = rowCount === ASSIGNMENT_MAX_CONDITIONS;
+    for (const button of form.querySelectorAll('[data-assignment-action="remove-condition"]')) button.hidden = rowCount === 1;
+
     for (const label of form.querySelectorAll("[data-assignment-category]")) {
       label.hidden = form.elements.type.value !== "all" && form.elements.type.value !== label.dataset.assignmentCategory;
       label.querySelector("select").disabled = label.hidden;
@@ -1908,12 +1996,20 @@ function bindAssignmentRules() {
     if (summary) summary.textContent = tagIds.length ? `Tags to add · ${tagIds.length} selected` : "Tags to add";
     const tag = match.tagMode === "tag" ? "tag:" + state.tags.find(item => item.id === match.tagId)?.name : match.tagMode;
     const preview = form.querySelector("#assignmentRulePreview");
-    if (!hasAssignmentCriteria(match)) {
-      preview.textContent = "Add search text or choose a type, account, or existing tag.";
+    const samples = form.querySelector("[data-assignment-samples]");
+    if (!validAssignmentConditions(match) || !hasAssignmentCriteria(match)) {
+      preview.textContent = !validAssignmentConditions(match) ? "Enter text in each phrase or condition." :
+        "Add a phrase or choose a type, account, or existing tag.";
+      samples.replaceChildren();
       return;
     }
-    const matches = filterLedgerTransactions(state.transactions, "", { scope: "all", query: match.query, type: match.type, account: match.accountId || "all", tag });
+    const matches = filterLedgerTransactions(state.transactions, "", { scope: "all", query: match.query, type: match.type,
+      account: match.accountId || "all", tag, ruleMatch: match });
     preview.textContent = `${matches.length} existing ${matches.length === 1 ? "match" : "matches"} in all history. Saved rules apply to future imports.`;
+    if (!form.querySelector("[data-assignment-preview]").open) return;
+    samples.innerHTML = matches.length ? `<ul>${matches.slice(0, 5).map(tx =>
+      `<li>${escapeHtml(tx.description || tx.category)} <span class="muted">· ${escapeHtml(tx.date)}</span></li>`).join("")}</ul>` :
+      '<p class="muted">No existing transactions match.</p>';
   };
   const save = (rules, message) => saveLedgerUpdate({ ...state, assignmentRules: rules }, () => {
     if (pendingStatementImport) pendingStatementImport.reviewed = false;
@@ -1925,12 +2021,14 @@ function bindAssignmentRules() {
   if (form) {
     refreshPreview();
     form.addEventListener("input", refreshPreview);
+    form.querySelector("[data-assignment-preview]").addEventListener("toggle", refreshPreview);
     form.addEventListener("submit", event => {
       event.preventDefault();
       const rule = read();
       const alert = form.querySelector("[role=alert]");
       const error = !rule.name ? "Enter a rule name." :
-        rule.match.query.length > 240 ? "Use search text of 240 characters or fewer." :
+        rule.match.query.length > ASSIGNMENT_MAX_TEXT || !validAssignmentConditions(rule.match) ?
+          "Enter text in every phrase or condition, up to 240 characters each." :
         !hasAssignmentCriteria(rule.match) ? "Set at least one match condition." :
         !(rule.categoryIds.expense || rule.categoryIds.income || rule.tagIds.length) ? "Choose a category or at least one tag to add." :
         !resolveAssignmentRule(rule, state) ? "Choose an available account, category and tags." : "";
@@ -1945,6 +2043,19 @@ function bindAssignmentRules() {
     const button = event.target.closest("[data-assignment-action]");
     if (!button || vaultOperationDepth || !window.ManimanSecureStorage?.isUnlocked()) return;
     const { assignmentAction: action } = button.dataset;
+    if (action === "add-condition" && conditionRows().length < ASSIGNMENT_MAX_CONDITIONS) {
+      form.querySelector("[data-assignment-conditions]").insertAdjacentHTML("beforeend", renderAssignmentCondition());
+      refreshPreview();
+      conditionRows().at(-1).querySelector('[name="phrase"]').focus();
+    }
+    if (action === "remove-condition" && conditionRows().length > 1) {
+      const row = button.closest("[data-assignment-condition]");
+      const next = row.nextElementSibling || row.previousElementSibling;
+      row.remove();
+      refreshPreview();
+      next.querySelector('[name="phrase"]').focus();
+    }
+    if (action === "add-condition" || action === "remove-condition") return;
     const rules = state.assignmentRules || [];
     const rule = rules.find(item => item.id === button.value);
     if (action === "new" || action === "edit" && rule) return editAssignmentRule(rule || newAssignmentRule());
@@ -1962,6 +2073,7 @@ function bindAssignmentRules() {
       const resolved = resolveAssignmentRule(rule, state);
       if (!resolved) return;
       ledgerView = { ...defaultLedgerView, scope: "all", query: rule.match.query, type: rule.match.type,
+        ruleMatch: rule.match.conditions ? rule.match : null, ruleName: rule.name,
         account: rule.match.accountId || "all", tag: resolved.tagFilter };
       ledgerBulk = { key: ledgerBulkKey(), selected: new Set(), options: { ...rule.categoryIds, addTagIds: rule.tagIds }, preview: null, error: "" };
       activeTransactionTool = "";
@@ -1983,7 +2095,7 @@ function editAssignmentRule(rule) {
 
 function ledgerBulkKey() {
   return JSON.stringify([ledgerView.scope, ledgerView.scope === "month" ? state.settings.selectedMonth : "",
-    ledgerView.query.trim().toLowerCase(), ledgerView.type, ledgerView.account, ledgerView.tag]);
+    ledgerView.query.trim().toLowerCase(), ledgerView.type, ledgerView.account, ledgerView.tag, ledgerView.ruleMatch]);
 }
 
 function ledgerTransferFields(tx) {
@@ -4597,7 +4709,12 @@ function bindTransactionEvents() {
     const reset = event.target.closest("[data-reset-ledger-filters]");
     if (!clear && !reset) return;
     const controls = { scope: period, type, account, tag };
-    const fields = reset ? Object.keys(controls) : [clear.dataset.clearLedgerFilter];
+    const fieldToClear = reset ? null : clear.dataset.clearLedgerFilter;
+    if (reset || fieldToClear === "ruleMatch") {
+      ledgerView.ruleMatch = null;
+      ledgerView.ruleName = "";
+    }
+    const fields = reset ? Object.keys(controls) : fieldToClear === "ruleMatch" ? [] : [fieldToClear];
     for (const field of fields) {
       controls[field].value = defaultLedgerView[field];
       searchablePickers.get(controls[field])?.sync();
