@@ -230,6 +230,38 @@ test("concurrent creates cannot overwrite the first vault and recovery key", asy
   assert.deepEqual((await vault.unlockEnvelope(persisted, outcomes[0].value.recoveryKey, { recovery: true })).state, { value: "first" });
 });
 
+test("pending setup is owner-bound and leaves storage unchanged before acknowledgement", async () => {
+  const store = memoryStore();
+  const manager = vault.createManager(store);
+  await manager.begin("user:alice");
+  const pending = await manager.prepareCreation(passphrase, sample);
+  assert.equal(store.values.size, 0);
+  assert.equal(manager.isUnlocked(), false);
+  await manager.begin("user:bob");
+  await assert.rejects(pending.commit(), /session changed/);
+  assert.equal(store.values.size, 0);
+  assert.equal(manager.getEnvelope(), null);
+});
+
+test("pending setup can retry a failed write and cannot overwrite another tab's vault", async () => {
+  const store = memoryStore();
+  const first = vault.createManager(store), second = vault.createManager(store);
+  await first.begin(); await second.begin();
+  const older = await first.prepareCreation(passphrase, { value: "older" });
+  const latest = await second.prepareCreation(passphrase, { value: "latest" });
+  const write = store.set;
+  store.set = async () => { throw new Error("disk full"); };
+  await assert.rejects(latest.commit(), /disk full/);
+  assert.equal(second.isUnlocked(), false);
+  assert.equal(store.values.size, 0);
+  store.set = write;
+  await latest.commit();
+  await assert.rejects(older.commit(), /local copy changed/);
+  assert.equal(first.isUnlocked(), false);
+  const persisted = store.values.get("local");
+  assert.deepEqual((await vault.unlockEnvelope(persisted, latest.recoveryKey, { recovery: true })).state, { value: "latest" });
+});
+
 test("lock during a durable save stays locked and a later unlock reloads the latest snapshot", async () => {
   const store = memoryStore();
   const manager = vault.createManager(store);

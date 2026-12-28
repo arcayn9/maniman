@@ -32,7 +32,7 @@ class Element {
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   get previousSibling() { const index = this.parent.children.indexOf(this); return this.parent.children[index - 1] || null; }
 }
-function setup(manager) {
+function setup(manager, navigator = {}) {
   const document = {
     events: {}, activeElement: null,
     createElement(tag) { return new Element(tag, this); },
@@ -44,7 +44,7 @@ function setup(manager) {
   const body = new Element("body", document); document.body = body; document.activeElement = body;
   // The browser loads access/storage in one realm; share JSON here so restored
   // plain records have the same prototype as the real storage module expects.
-  const context = vm.createContext({ document, JSON, ManimanSecureStorage: manager, ManimanVault: vault });
+  const context = vm.createContext({ document, JSON, navigator, ManimanSecureStorage: manager, ManimanVault: vault });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../lib/vault-access.js"), "utf8"), context);
   return { body, document, access: context.ManimanVaultAccess };
 }
@@ -53,29 +53,53 @@ function manager() {
   return vault.createManager({ async get(key) { return data.get(key); }, async set(key, value) { data.set(key, structuredClone(value)); } });
 }
 
-test("creating a vault verifies recovery through Enter without rerunning the create handler", async () => {
+test("vault setup copies the verified key and saves only after acknowledgement", async () => {
   const storage = manager(); await storage.begin();
-  let creates = 0;
-  const create = storage.create.bind(storage);
-  storage.create = (...args) => { creates += 1; return create(...args); };
-  const { body, access } = setup(storage);
+  let copied = "";
+  const { body, access } = setup(storage, { clipboard: { async writeText(value) { copied = value; } } });
   const finished = access.requestAccess({ initialState: { transactions: [], settings: { currency: "INR" } } });
   const form = body.querySelector("form");
   const fields = form.querySelectorAll("input").filter((input) => input.type === "password");
   fields[0].value = fields[1].value = "synthetic recovery passphrase";
   await form.dispatch("submit");
-  assert.equal(creates, 1);
+  assert.equal(storage.getEnvelope(), null);
+  assert.equal(storage.isUnlocked(), false);
   const recovery = form.querySelector("textarea").value;
-  const verification = form.querySelector("input");
-  verification.value = "wrong recovery key";
+  const copy = form.querySelectorAll("button").find(button => button.textContent === "Copy recovery key");
+  await copy.dispatch("click");
+  assert.equal(copied, recovery);
   await form.dispatch("submit");
-  assert.equal(body.children.length, 1);
-  assert.equal(creates, 1);
-  verification.value = recovery;
+  assert.equal(storage.getEnvelope(), null);
+  form.querySelector("input").checked = true;
   await form.dispatch("submit");
   assert.equal((await finished).settings.currency, "INR");
-  assert.equal(creates, 1);
   assert.equal(body.children.length, 0);
+  storage.lock();
+  assert.equal((await storage.unlock(recovery, { recovery: true })).settings.currency, "INR");
+});
+
+test("Back clears pending setup and restores the original form without saving", async () => {
+  const storage = manager(); await storage.begin();
+  const { body, document, access } = setup(storage);
+  const finished = access.requestAccess({ initialState: { transactions: [] } });
+  const form = body.querySelector("form");
+  const fields = form.querySelectorAll("input").filter(input => input.type === "password");
+  fields[0].value = fields[1].value = "synthetic cancelled passphrase";
+  await form.dispatch("submit");
+  const abandoned = form.querySelector("textarea");
+  await form.querySelectorAll("button").find(button => button.textContent === "Back").dispatch("click");
+  assert.equal(abandoned.value, "");
+  assert.equal(storage.getEnvelope(), null);
+  assert.equal(document.activeElement, fields[0]);
+  assert.ok(fields.every(field => !field.disabled && field.value === ""));
+  fields[0].value = fields[1].value = "synthetic replacement passphrase";
+  await form.dispatch("submit");
+  form.querySelector("input").checked = true;
+  await form.dispatch("submit");
+  await finished;
+  storage.lock();
+  await assert.rejects(storage.unlock("synthetic cancelled passphrase"));
+  assert.deepEqual(await storage.unlock("synthetic replacement passphrase"), { transactions: [] });
 });
 
 test("unlock form reports failure and supports recovery-key mode", async () => {
@@ -151,18 +175,18 @@ test("focus containment follows the new recovery controls and prior inert state 
   fields[0].value = fields[1].value = "synthetic focused create passphrase";
   await form.dispatch("submit");
   const keyDisplay = form.querySelector("textarea");
-  const verify = form.querySelector("input");
+  const saved = form.querySelector("input");
   const done = form.querySelectorAll("button").at(-1);
   assert.equal(keyDisplay.readOnly, true);
   assert.equal(keyDisplay.parent.tag, "label");
   assert.equal(document.activeElement, keyDisplay);
+  saved.checked = true;
+  await saved.dispatch("change");
   done.focus();
   await body.querySelector(".vault-backdrop").dispatch("keydown", { key: "Tab", shiftKey: false });
   assert.equal(document.activeElement, keyDisplay);
-  verify.value = keyDisplay.value;
   await form.dispatch("submit"); await finished;
   assert.equal(keyDisplay.value, "");
-  assert.equal(verify.value, "");
   assert.equal(shell.inert, true);
   assert.equal(shell.hasAttribute("inert"), true);
 });
