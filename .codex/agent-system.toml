@@ -1,0 +1,8 @@
+[workflow]
+clarification = "always"
+plan_approval = "all_implementation"
+ui_render_approval = "required"
+
+[deployment]
+mode = "automated"
+provider = "cloudflare"
