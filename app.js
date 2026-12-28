@@ -605,7 +605,7 @@ async function loadState(passkey = null) {
   }
   if (ownerId && encryptedRemote && !secureRemoteConflict && typeof secure.acknowledge === "function" && stableStatementStringify(secure.getEnvelope()) === stableStatementStringify(encryptedRemote)) await secure.acknowledge(encryptedRemote);
   if (!vaultContextMatches(owner)) throw new Error("Vault owner changed while unlocking. Reload to open the active account.");
-  // Only remove browser plaintext after the encrypted copy and recovery exercise succeed.
+  // Only remove browser plaintext once the verified encrypted copy is saved.
   if (legacy && !ownerId) {
     for (const key of [STORAGE_KEY, ...LEGACY_STORAGE_KEYS]) localStorage.removeItem(key);
   }

@@ -7,7 +7,7 @@ Open **User’s Guide** in the desktop sidebar or the mobile three-line App menu
 Create a private workspace and add the accounts you use.
 
 1. Open Maniman using HTTPS or localhost. If cloud login is configured, sign in or create your account first, or explicitly choose local-only use. Unlock an existing account vault with its existing passphrase; create a passphrase of at least 12 characters only when setting up a new vault.
-2. For a new vault, select Create encrypted vault. Save the recovery key somewhere separate from your encrypted backup, then paste it into the verification field and continue. An existing local-only vault can be explicitly adopted for an empty cloud account without deleting its original copy.
+2. For a new vault, select Create encrypted vault. Save the recovery key somewhere separate from your encrypted backup, check I’ve saved my recovery key, then select Open workspace. Use Back to restart setup before saving. An existing local-only vault can be explicitly adopted for an empty cloud account without deleting its original copy.
 3. Open Accounts. Add your real bank, card, cash and wallet accounts with their opening balances and dates. The initial Main account is a placeholder you can use or replace after adding another account.
 4. Open Transactions to add a payment, or Statements to bring in statements. New vaults use Indian rupees (INR, ₹).
 5. Open Settings → Export encrypted backup and keep the downloaded file. Repeat after important imports or changes.
