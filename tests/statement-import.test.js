@@ -27,7 +27,7 @@ function harness() {
     events,
     call(name, ...args) {
       context.__args = JSON.stringify(args);
-      return JSON.parse(vm.runInContext(`JSON.stringify(${name}(...JSON.parse(__args)))`, context));
+      return JSON.parse(vm.runInContext(`JSON.stringify((${name})(...JSON.parse(__args)))`, context));
     }
   };
 }
@@ -70,6 +70,10 @@ function assignmentRule(query, overrides = {}) {
   };
 }
 
+function assignments(app, transaction, ledger) {
+  return app.call("(tx, ledger) => transactionAssignments(tx, activeAssignmentRules(ledger))", transaction, ledger);
+}
+
 test("saved rules use ledger search conditions, merge tags and withhold conflicting categories", () => {
   const app = harness();
   const ledger = app.call("normalizeState", state());
@@ -80,22 +84,66 @@ test("saved rules use ledger search conditions, merge tags and withhold conflict
     id: "other-rule", categoryIds: { expense: "cat_home", income: "" }, tagIds: ["tag_travel"]
   });
   const tx = { id: "sample-tx", description: "Sample Cafe", type: "expense", accountId: "icici", category: "Other Expense", note: "", tags: ["travel"] };
-  const rules = app.call("activeAssignmentRules", { ...ledger, assignmentRules: [primary, competing, { ...primary, id: "paused", enabled: false }] });
-  assert.equal(rules.length, 2);
-  const result = app.call("transactionAssignments", tx, rules);
+  ledger.assignmentRules = [primary, competing, { ...primary, id: "paused", enabled: false }];
+  assert.equal(app.call("activeAssignmentRules", ledger).length, 2);
+  const result = assignments(app, tx, ledger);
   assert.equal(result.conflict, true);
   assert.equal(result.category, null);
   assert.deepEqual(result.tags.map(tag => tag.id), ["tag_food", "tag_travel"]);
-  const withoutTag = app.call("transactionAssignments", { ...tx, tags: [] }, rules);
+  const withoutTag = assignments(app, { ...tx, tags: [] }, ledger);
   assert.equal(withoutTag.category.id, "cat_home");
-  assert.equal(app.call("transactionAssignments", { ...tx, accountId: "hdfc" }, rules).names.length, 0);
+  assert.equal(assignments(app, { ...tx, accountId: "hdfc" }, ledger).names.length, 0);
+});
+
+test("multi-phrase rules match either literal phrase in preview and import", () => {
+  const app = harness();
+  const rule = assignmentRule("");
+  Object.assign(rule.match, { mode: "phrases", conditions: ["Sample Cafe", "Cafe Partners"].map(text => ({ operator: "contains", text })) });
+  const ledger = app.call("normalizeState", { ...state(), assignmentRules: [rule] });
+  assert.equal(app.call("validateBackupState", ledger).valid, true);
+  const rows = [
+    { id: "a", description: "SAMPLE CAFE lunch" },
+    { id: "b", description: "Different entry", note: "Cafe Partners" },
+    { id: "c", description: "Sample merchant" },
+    { id: "d", description: "Cafe Partners", accountId: "hdfc" }
+  ].map(tx => ({ note: "", tags: [], category: "Other", type: "expense", accountId: "icici", ...tx }));
+  const preview = app.call("filterLedgerTransactions", rows, "", {
+    scope: "all", query: "", type: "expense", account: "icici", tag: "all", ruleMatch: rule.match
+  });
+  assert.deepEqual(preview.map(tx => tx.id), ["a", "b"]);
+  assert.deepEqual(rows.filter(tx => assignments(app, tx, ledger).names.length).map(tx => tx.id), ["a", "b"]);
+});
+
+test("advanced rules group literal description conditions and reject invalid operators", () => {
+  const app = harness();
+  const rule = assignmentRule("");
+  Object.assign(rule.match, { mode: "all", conditions: [
+    { operator: "starts", text: "UPI/" }, { operator: "word", text: "Cafe (A+B)" }, { operator: "ends", text: "/IN" }
+  ] });
+  const ledger = app.call("normalizeState", { ...state(), assignmentRules: [rule] });
+  const matches = (description, category = "Other") => assignments(app,
+    { description, category, type: "expense", accountId: "icici", tags: [] }, ledger).names.length;
+  assert.equal(app.call("validateBackupState", ledger).valid, true);
+  assert.equal(matches("upi/Cafe (A+B)/IN"), 1);
+  assert.equal(matches("UPI/Cafe (A+B)2/IN"), 0);
+  assert.equal(matches("UPI/XCafe (A+B)/IN"), 0);
+  assert.equal(matches("UPI/merchant/IN", "Cafe (A+B)"), 0);
+  assert.equal(matches("ACH/Cafe (A+B)/IN"), 0);
+  ledger.assignmentRules[0].match.mode = "any";
+  assert.equal(matches("ACH/Cafe (A+B)/OUT"), 1);
+  assert.equal(matches("ACH/Cafe AAAB/OUT"), 0);
+  ledger.assignmentRules[0].match.conditions[0].operator = "regex";
+  assert.equal(app.call("validateBackupState", ledger).valid, false);
+  assert.equal(matches("ACH/Cafe (A+B)/IN"), 0);
 });
 
 test("reviewed statement rules assign new rows and respect category and tag overrides on import and reimport", () => {
   const app = harness();
   const ledger = app.call("normalizeState", state());
   const description = example.statements[0].transactions[0].description;
-  ledger.assignmentRules = [assignmentRule(description, { tagIds: ["tag_food", "tag_travel"] })];
+  const rule = assignmentRule("", { tagIds: ["tag_food", "tag_travel"] });
+  Object.assign(rule.match, { mode: "all", conditions: [{ operator: "starts", text: description }] });
+  ledger.assignmentRules = [rule];
   assert.equal(app.call("validateBackupState", ledger).valid, true);
   const defaults = app.call("buildStatementImportPlan", example, ledger, config());
   assert.equal(defaults.valid, true, JSON.stringify(defaults.errors));
@@ -118,12 +166,14 @@ test("reviewed statement rules assign new rows and respect category and tag over
 
 test("direct upload assignments preserve a category provided in the file and add distinct tags", () => {
   const app = harness();
-  const ledger = app.call("normalizeState", { ...state(), assignmentRules: [assignmentRule("sample cafe")] });
+  const rule = assignmentRule("");
+  Object.assign(rule.match, { mode: "phrases", conditions: ["sample cafe", "cafe partners"].map(text => ({ operator: "contains", text })) });
+  const ledger = app.call("normalizeState", { ...state(), assignmentRules: [rule] });
   app.context.savedRuleLedger = JSON.stringify(ledger);
   vm.runInContext("state = JSON.parse(savedRuleLedger)", app.context);
   const rows = [
     { description: "Sample Cafe", type: "expense", accountId: "icici", amount: 70 },
-    { description: "Sample Cafe", type: "expense", accountId: "icici", amount: 80, category: "Other", tags: "food,travel" }
+    { description: "Cafe Partners", type: "expense", accountId: "icici", amount: 80, category: "Other", tags: "food,travel" }
   ];
   const uploaded = app.call("parseTransactionUpload", JSON.stringify(rows), "synthetic.json");
   assert.equal(uploaded.transactions[0].category, ledger.transactionCategories.find(item => item.id === "cat_food").name);
